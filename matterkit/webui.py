@@ -32,7 +32,7 @@ from socketserver import TCPServer, ThreadingMixIn
 from urllib.parse import parse_qs
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
-from . import amendments, caselaw, cases, credentials, deadlines, facts, ingest, store, subcase
+from . import amendments, caselaw, cases, credentials, deadlines, facts, ingest, store, subcase, witnesses
 from . import packet as pk
 
 API = "/api/v0"
@@ -326,6 +326,7 @@ def h_status(app, req, case):
     with _store(app, case) as (conn, pin):
         data = pk.status_data(conn, pin.path)
         data["amendments_open"] = amendments.counts(conn)["open"]  # 0 on a store that predates the tables
+        data["witnesses_open"] = witnesses.counts(conn)["open"]  # likewise
     for k in ("matter_dir", "parent_line", "children_lines"):  # paths, and other cases' summaries
         data.pop(k, None)
     return {"case": _as_seen(app, req, case), "status": data}
@@ -533,6 +534,82 @@ def h_amendment_status(app, req, case):
         return {"amendment": amendments.get(conn, item_id)}
 
 
+def _typed_documents(docs_in):
+    if not isinstance(docs_in, list):
+        raise HttpError(400, "documents must be a list")
+    out = []
+    for d in docs_in:
+        if not isinstance(d, dict) or not isinstance(d.get("document_id"), str):
+            raise HttpError(400, "each document needs a document_id")
+        out.append((d["document_id"], d.get("locator")))  # the page or place is checked by witnesses
+    return out
+
+
+def _list_of(body, key, what):
+    value = body.get(key, [])
+    if not isinstance(value, list):
+        raise HttpError(400, f"{key} must be a list of {what}")
+    return value
+
+
+def h_witnesses(app, req, case):
+    """The witness list without contact details (has_contact says whether some are on file)."""
+    with _store(app, case) as (conn, pin):
+        try:
+            items = witnesses.list_(conn, req.query.get("status", "open"))
+        except witnesses.WitnessError as e:
+            raise HttpError(400, str(e)) from None
+        return {"witnesses": items, "counts": witnesses.counts(conn)}
+
+
+def h_witness_add(app, req, case):
+    body = req.json()
+    facts_in, leads = _list_of(body, "facts", "fact ids"), _list_of(body, "leads", "notes")
+    pairs = _typed_documents(body.get("documents", []))
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            made = witnesses.add(conn, body.get("name"), body.get("description"), body.get("role"),
+                                 body.get("knowledge"), body.get("subjects"), body.get("when"), body.get("stance"),
+                                 body.get("supports"), body.get("status"), facts_in, pairs, leads,
+                                 body.get("contact"), by=store.attribution(req.identity.author), matter_dir=pin.path)
+        except (witnesses.WitnessError, subcase.SubcaseError) as e:
+            raise HttpError(400, str(e)) from None
+        return {"witness": made}
+
+
+def h_witness_update(app, req, case):
+    body = req.json()
+    keys = {"name": "name", "description": "description", "role": "role", "knowledge": "knowledge",
+            "subjects": "subjects", "when": "when_text", "stance": "stance", "supports": "supports"}
+    fields = {field: body[k] for k, field in keys.items() if k in body}
+    facts_in, leads = _list_of(body, "facts", "fact ids"), _list_of(body, "leads", "notes")
+    pairs = _typed_documents(body.get("documents", []))
+    contact = body["contact"] if "contact" in body else witnesses._UNSET
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            made = witnesses.update(conn, req.params["witness"], store.attribution(req.identity.author),
+                                    body.get("status"), body.get("note"), fields, facts_in, pairs, leads, contact,
+                                    matter_dir=pin.path)
+        except (witnesses.WitnessError, subcase.SubcaseError) as e:
+            raise HttpError(404 if e.kind == "not-found" else 400, str(e)) from None
+        return {"witness": made}
+
+
+def h_witness_contact(app, req, case):
+    """One witness's contact details, asked for on purpose; never part of a list."""
+    with _store(app, case) as (conn, pin):
+        if witnesses.get(conn, req.params["witness"]) is None:
+            raise HttpError(404, "No such witness in this case.")
+        return {"contact": witnesses.get_contact(conn, req.params["witness"])}
+
+
+def h_witness_disclosure(app, req, case):
+    with _store(app, case) as (conn, pin):
+        md, warnings = witnesses.disclosure_markdown(conn, req.query.get("unidentified") in ("1", "true"),
+                                                     case_title=case.get("title"))
+    return {"markdown": md, "warnings": warnings}
+
+
 def _drafts(root):
     out = []
     for fp in ingest.walk_files(root):
@@ -614,6 +691,7 @@ def h_courtlistener_key(app, req, case):
 
 CASE = r"/cases/(?P<case>[0-9a-f]{16})"
 ITEM = r"(?P<item>am_[0-9a-f]{12})"  # an amendment-list item id
+WITNESS = r"(?P<witness>w_[0-9a-f]{12})"  # a witness-list entry id
 # (method, path under /api/v0, action, handler). Every API route is here, and App.handle runs
 # the policy before any handler, so no route can skip authorization.
 ROUTES = [
@@ -631,6 +709,11 @@ ROUTES = [
     ("GET", CASE + r"/amendments", "read", h_amendments),
     ("POST", CASE + r"/amendments", "write", h_amendment_add),
     ("POST", CASE + r"/amendments/" + ITEM + r"/status", "write", h_amendment_status),
+    ("GET", CASE + r"/witnesses", "read", h_witnesses),
+    ("POST", CASE + r"/witnesses", "write", h_witness_add),
+    ("GET", CASE + r"/witnesses/disclosure", "read", h_witness_disclosure),
+    ("POST", CASE + r"/witnesses/" + WITNESS, "write", h_witness_update),
+    ("GET", CASE + r"/witnesses/" + WITNESS + r"/contact", "read", h_witness_contact),
     ("GET", CASE + r"/drafts", "read", h_drafts),
     ("POST", CASE + r"/brief-check", "read", h_brief_check),
     ("GET", CASE + r"/packet", "read", h_packet),

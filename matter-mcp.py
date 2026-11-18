@@ -42,6 +42,34 @@ TOOLS = [
                                     "directed_by": {"type": "string", "description": "Person who directed the agent to do this work (not an approval). Requires created_by 'agent:<model>'."}}}},
     {"name": "matter.amend_list", "description": "List the amendment list with each change's status, paragraphs, text, reason, linked facts and documents, and history. status: 'open' (default: proposed + approved, approved first), 'all', or one of proposed|approved|incorporated|dropped. target limits it to one pleading. Read-only.",
      "inputSchema": {"type": "object", "properties": {"status": {"type": "string"}, "target": {"type": "string"}}}},
+    {"name": "matter.witness_add", "description": "Add a potential witness to the case's witness list: a name, or a description while the name is unknown (e.g. 'driver of the blue van across the street; name unknown'), role or affiliation, what they saw or heard (knowledge: kept in the case, never exported), a one-line disclosure-ready subjects line, the event or date window, stance (friendly|adverse|neutral|unknown), the pleading paragraphs or claims they support, leads for identifying or finding them, and the facts (assertion ids) and registered documents ('rel_path@page', split on the last '@') that point to them. Status starts at 'identified' with a name and 'unidentified' without. There is deliberately no contact-details field here: addresses and phone numbers are entered by a person with `matter.py witness set --contact` or in the browser UI and never pass through this tool. Refuses an entry with neither a name nor a description, an unknown fact id and an unregistered document; changes nothing when it refuses.",
+     "inputSchema": {"type": "object",
+                     "properties": {"name": {"type": "string"}, "description": {"type": "string"},
+                                    "role": {"type": "string"}, "knowledge": {"type": "string"},
+                                    "subjects": {"type": "string"}, "when": {"type": "string"},
+                                    "stance": {"enum": ["friendly", "adverse", "neutral", "unknown"]},
+                                    "supports": {"type": "string", "description": "e.g. '¶¶ 12-15; Count I'"},
+                                    "facts": {"type": "array", "items": {"type": "string"}},
+                                    "sources": {"type": "array", "items": {"type": "string"}},
+                                    "leads": {"type": "array", "items": {"type": "string"}},
+                                    "created_by": {"type": "string"},
+                                    "directed_by": {"type": "string", "description": "Person who directed the agent to do this work (not an approval). Requires created_by 'agent:<model>'."}}}},
+    {"name": "matter.witness_note", "description": "Add to an existing potential witness: more leads, facts (assertion ids) or registered documents ('rel_path@page'), or fill in fields (name, description, role, knowledge, subjects, when, stance, supports). Each call writes a history row. It cannot change the status (whether someone was located, contacted or interviewed is a person's record, made with `matter.py witness set` or in the browser UI) and cannot read or write contact details.",
+     "inputSchema": {"type": "object", "required": ["witness_id"],
+                     "properties": {"witness_id": {"type": "string"},
+                                    "name": {"type": "string"}, "description": {"type": "string"},
+                                    "role": {"type": "string"}, "knowledge": {"type": "string"},
+                                    "subjects": {"type": "string"}, "when": {"type": "string"},
+                                    "stance": {"enum": ["friendly", "adverse", "neutral", "unknown"]},
+                                    "supports": {"type": "string"},
+                                    "facts": {"type": "array", "items": {"type": "string"}},
+                                    "sources": {"type": "array", "items": {"type": "string"}},
+                                    "leads": {"type": "array", "items": {"type": "string"}},
+                                    "note": {"type": "string"},
+                                    "created_by": {"type": "string"},
+                                    "directed_by": {"type": "string"}}}},
+    {"name": "matter.witness_list", "description": "List potential witnesses with status, stance, what they know, leads, linked facts and documents and history. Contact details are never included (has_contact says only whether some are on file). status: 'open' (default: everyone still in play), 'all', or one status name as `matter.py witness list --help` lists them. Read-only.",
+     "inputSchema": {"type": "object", "properties": {"status": {"type": "string"}, "stance": {"type": "string"}}}},
     {"name": "matter.deadline_list", "description": "List deadlines (open only unless all=true) with confidence, verification status and owner (who must act: ours, theirs or court; null when not set). owner limits the list to one owner. Open deadlines dated before today carry overdue=true and marker '⚠ OVERDUE'.",
      "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean"},
                                                       "owner": {"enum": ["ours", "theirs", "court"]}}}},
@@ -257,6 +285,32 @@ def call(name: str, args: dict):
     if name == "matter.amend_list":
         from matterkit import amendments
         return json.dumps(amendments.list_(conn, args.get("status", "open"), args.get("target")), indent=1)
+    if name in ("matter.witness_add", "matter.witness_note"):
+        from matterkit import witnesses as wi
+        by = store.attribution(args.get("created_by"), args.get("directed_by"), default="agent")  # raises -> isError
+        if "contact" in args:
+            raise ValueError("contact details are entered by a person (matter.py witness set --contact or the "
+                             "browser UI), never through this tool")
+        for key in ("sources", "facts", "leads"):
+            if not isinstance(args.get(key) or [], list):
+                raise ValueError(f"{key} must be a list")
+        documents = [wi.resolve_source(conn, ref) for ref in args.get("sources") or []]  # raises -> isError
+        if name == "matter.witness_add":
+            w = wi.add(conn, args.get("name"), args.get("description"), args.get("role"), args.get("knowledge"),
+                       args.get("subjects"), args.get("when"), args.get("stance"), args.get("supports"), None,
+                       args.get("facts") or [], documents, args.get("leads") or [], None, by, matter_dir=MATTER_DIR)
+        else:
+            if "status" in args:
+                raise ValueError("a witness's status is a person's record: use matter.py witness set or the browser UI")
+            keys = {"name": "name", "description": "description", "role": "role", "knowledge": "knowledge",
+                    "subjects": "subjects", "when": "when_text", "stance": "stance", "supports": "supports"}
+            fields = {field: args[k] for k, field in keys.items() if k in args}
+            w = wi.update(conn, args.get("witness_id"), by, None, args.get("note"), fields, args.get("facts") or [],
+                          documents, args.get("leads") or [], matter_dir=MATTER_DIR)
+        return f"{w['id']} [{w['status_label']}] {w['display_name']} by {w['history'][-1]['recorded_by']}"
+    if name == "matter.witness_list":
+        from matterkit import witnesses as wi
+        return json.dumps(wi.list_(conn, args.get("status", "open"), args.get("stance")), indent=1)
     if name == "matter.deadline_list":
         from matterkit import deadlines as dl
         rows = []

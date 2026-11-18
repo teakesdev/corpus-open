@@ -117,6 +117,9 @@ class TestUiUnderHarness(unittest.TestCase):
         status, made = self.call("POST", c + "/amendments", {"text": "Synthetic change"})
         self.assertEqual(status, 200, made)
         item = made["amendment"]["id"]
+        status, made = self.call("POST", c + "/witnesses", {"description": "Synthetic onlooker; name unknown"})
+        self.assertEqual(status, 200, made)
+        wid = made["witness"]["id"]
         calls = [("GET", "/session", None, None), ("GET", "/cases", None, None),
                  ("POST", "/cases", {"name": "Gamma v. County"}, None),
                  ("GET", c + "/status", None, None), ("GET", c + "/documents", None, None),
@@ -130,10 +133,15 @@ class TestUiUnderHarness(unittest.TestCase):
                  ("GET", c + "/amendments?status=all", None, None),
                  ("POST", c + "/amendments", {"text": "Another synthetic change", "paragraphs": "para 1"}, None),
                  ("POST", c + f"/amendments/{item}/status", {"status": "approved", "note": "ok"}, None),
+                 ("GET", c + "/witnesses?status=all", None, None),
+                 ("POST", c + "/witnesses", {"name": "Sample Person", "contact": "synthetic contact"}, None),
+                 ("GET", c + "/witnesses/disclosure", None, None),
+                 ("POST", c + f"/witnesses/{wid}", {"name": "Sam Sample", "status": "identified"}, None),
+                 ("GET", c + f"/witnesses/{wid}/contact", None, None),
                  ("GET", c + "/caselaw", None, None), ("POST", c + "/caselaw", {"on": True}, None),
                  ("POST", "/courtlistener-key", {"key": "0123456789abcdef0123456789abcdef01234567"}, None)]
         # every route in the table is exercised here
-        exercised = {(m, re.sub(r"\?.*$", "", p).replace(c, webui.CASE).replace(item, webui.ITEM))
+        exercised = {(m, re.sub(r"\?.*$", "", p).replace(c, webui.CASE).replace(item, webui.ITEM).replace(wid, webui.WITNESS))
                      for m, p, _, _ in calls}
         self.assertEqual(exercised, {(m, p) for m, p, _, _ in webui.ROUTES})
         for method, path, body, raw in calls:

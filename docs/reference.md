@@ -67,6 +67,10 @@ a case, and subcases show under their parent. In the browser you can:
   tab): add a change with the facts and documents behind it, then approve it,
   mark it "in the draft", drop it or reopen it, with a note if you like. The
   overview says how many are still queued;
+- keep a list of potential witnesses (the "Witnesses" tab), including people
+  known only by description: what they saw or heard, leads for finding them,
+  where the effort stands, and contact details that are shown only on request
+  and never listed or exported; draft the initial-disclosure list from it;
 - run brief check on a `.md` or `.txt` draft;
 - turn case law lookups on or off for a case, and save your free CourtListener
   key (the "Case law lookups" tab; see below);
@@ -211,6 +215,7 @@ outreach.
 
 Tools: `matter.status` · `matter.fact_add` · `matter.fact_list` ·
 `matter.amend_add` · `matter.amend_list` ·
+`matter.witness_add` · `matter.witness_note` · `matter.witness_list` ·
 `matter.deadline_list` · `matter.trigger_list` · `matter.trigger_fire` ·
 `matter.packet_render` · `matter.cite_extract` ·
 `matter.ingest_path` · `matter.verify` · `matter.hold_render` ·
@@ -227,7 +232,9 @@ prints absolute `root=` and ok/changed/missing; it does not send network.
 `matter.hold_render` takes a `notice_id` and returns a filtered custodian packet.
 MCP cannot approve a notice, record mailing, or send it. `matter.amend_add`
 can only propose a change to the amendment list; approving or dropping one is a
-person's step (CLI or browser).
+person's step (CLI or browser). The witness tools can add people, leads and
+links, but cannot change where the effort stands (located, contacted,
+interviewed) and never read or write contact details.
 
 ## Hermes plugin (citation guard, source guard, deadline brief, Deadline Watch, /matter)
 
@@ -621,6 +628,40 @@ optional note; nothing is ever deleted. `add` and `set` take
 changes (proposed and approved) unless `--status` asks for `all` or one status,
 and it never writes to the case. The list only records changes: it does not
 edit a draft, and brief check does not read it.
+
+## Potential witnesses
+
+```bash
+python3 matter.py witness add ~/cases/my-case \
+  --description "driver of the blue van parked across the street; name unknown" \
+  --role "bystander" --knowledge "watched the stop from the van; heard what the officers said" \
+  --subjects "the stop and what the officers said" --when "one evening" \
+  --stance friendly --supports "¶¶ 12-15; Count I" \
+  --fact a_0123456789ab --source "Evidence/photos.pdf@p. 3" --lead "parking permit list for that block"
+python3 matter.py witness list ~/cases/my-case                     # everyone not declined or unavailable
+python3 matter.py witness set ~/cases/my-case w_0123456789ab --name "Sam Sample" --status identified \
+  --note "named on the permit list"
+python3 matter.py witness set ~/cases/my-case w_0123456789ab --contact "address and phone"   # stored apart
+python3 matter.py witness show ~/cases/my-case w_0123456789ab --contact                      # local only
+python3 matter.py witness export ~/cases/my-case --out Filings/drafts/initial-disclosures-witnesses.md
+```
+
+A potential witness can start as a description and get a name later. Status
+runs `unidentified` → `identified` → `located` → `contacted` → `interviewed`,
+or `declined` / `unavailable`; any move is allowed, every change writes a
+history row (who, when, which fields changed, optional note) and nothing is
+deleted. Every status after `unidentified` except `unavailable` needs a name.
+`--knowledge` is your working account of what they saw or heard; `--subjects`
+is the one disclosure-ready line. Contact details sit in their own table:
+`list`, the MCP tools, the browser list and every export leave them out, and
+the history records only that they changed. `export` prints names, roles and
+subjects as Markdown for Rule 26(a)(1)(A)(i)-style initial disclosures, with a
+note to add addresses and phone numbers by hand; it never prints working
+notes, leads, stance, status or sources. `--include-unidentified` adds people
+known only by description. `add` and `set` take
+`--author agent:MODEL [--directed-by PERSON]` like `fact add`. The tables are
+added the first time a case is opened for writing; `list`, `show` and `export`
+open the store read-only and never write to it.
 
 ## Court rules attached to a case
 

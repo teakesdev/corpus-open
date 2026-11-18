@@ -11,13 +11,13 @@ const LABELS = [
 ];
 const LABEL_NAME = Object.fromEntries(LABELS.map(([k, name]) => [k, name]));
 const TABS = [
-  ["overview", "Overview"], ["documents", "Documents"], ["facts", "Facts"], ["amend", "Next amendment"],
+  ["overview", "Overview"], ["documents", "Documents"], ["facts", "Facts"], ["amend", "Next amendment"], ["witnesses", "Witnesses"],
   ["deadlines", "Deadlines"], ["brief", "Brief check"], ["caselaw", "Case law lookups"], ["packet", "Packet"],
 ];
 const LAYER_NAMES = { "30s": "30-second view", "3min": "3-minute view", "15min": "15-minute view" };
 
 let token = null;
-const state = { session: null, cases: [], caseId: null, tab: "overview", layer: "3min", factFilter: "all", amendFilter: "open" };
+const state = { session: null, cases: [], caseId: null, tab: "overview", layer: "3min", factFilter: "all", amendFilter: "open", witnessFilter: "open" };
 const $ = (id) => document.getElementById(id);
 
 class ApiError extends Error {
@@ -286,7 +286,7 @@ async function render() {
   const panel = el("div");
   main.append(banner, panel);
   pastDueBanner(banner, c.id);
-  const views = { overview: viewOverview, documents: viewDocuments, facts: viewFacts, amend: viewAmend,
+  const views = { overview: viewOverview, documents: viewDocuments, facts: viewFacts, amend: viewAmend, witnesses: viewWitnesses,
                   deadlines: viewDeadlines, brief: viewBrief, caselaw: viewCaselaw, packet: viewPacket };
   try {
     await views[state.tab](panel, c, alive);
@@ -346,6 +346,11 @@ async function viewOverview(panel, c) {
   if (queued) {
     items.push(el("li", {}, el("span", { text: `${plural(queued, "change", "changes")} queued for the next amended pleading` }),
       el("a", { href: caseHref(c.id, "amend"), text: "Review them" })));
+  }
+  const people = status.witnesses_open || 0;
+  if (people) {
+    items.push(el("li", {}, el("span", { text: `${plural(people, "potential witness", "potential witnesses")} still in play` }),
+      el("a", { href: caseHref(c.id, "witnesses"), text: "Witnesses" })));
   }
   const verifyOut = el("span");
   items.push(el("li", {}, el("span", {}, `${plural(status.documents_total, "document", "documents")} registered. `, verifyOut),
@@ -664,6 +669,210 @@ function amendForm(c, facts, documents, alive) {
       el("div", { class: "pick-list", role: "group", "aria-label": "Facts in this case" }, picks.map((p) => p.row)))
       : el("p", { class: "hint", text: "This case has no facts yet. Add facts first if you want to point to them here." })),
   el("fieldset", {}, el("legend", { text: "Documents behind it (optional)" }),
+    documents.length ? docs : el("p", { class: "hint", text: "Add documents to this case first; then you can point to them here." }),
+    documents.length ? el("button", { class: "btn quiet", type: "button", text: "Add another document", onclick: addDoc }) : null),
+  err, submit);
+  return form;
+}
+
+// --- witnesses: people who may know something, named or known only by description ---
+const WITNESS_STATUS = { unidentified: "Not yet identified", identified: "Identified", located: "Located", contacted: "Contacted",
+  interviewed: "Interviewed", declined: "Declined", unavailable: "Unavailable" };
+const WITNESS_STANCE = { friendly: "Friendly", adverse: "Adverse", neutral: "Neutral", unknown: "Stance unknown" };
+const WITNESS_FILTERS = [["open", "Still in play"], ["all", "Everyone"]];
+const WITNESS_FIELD = { name: "name", description: "description", role: "role", knowledge: "what they know", subjects: "subjects",
+  when_text: "when", stance: "stance", supports: "supports", leads: "leads", links: "facts or documents", contact: "contact details" };
+
+async function viewWitnesses(panel, c, alive) {
+  const [{ facts }, { documents }] = await Promise.all([api("GET", `/cases/${c.id}/facts`), api("GET", `/cases/${c.id}/documents`)]);
+  const heading = el("h2", { tabindex: "-1" });
+  const toggles = WITNESS_FILTERS.map(([k, name]) => el("button", { type: "button", text: name, onclick: () => { state.witnessFilter = k; draw(false); } }));
+  const bar = el("div", { class: "segmented", role: "group", "aria-label": "Show" }, toggles);
+  const list = el("ul", { class: "amend-list witness-list" });
+  const out = el("div", { "aria-live": "polite" });
+  const exportBtn = el("button", { class: "btn quiet", type: "button", text: "Draft the initial-disclosure list",
+    onclick: async () => {
+      exportBtn.disabled = true;
+      try {
+        const { markdown, warnings } = await api("GET", `/cases/${c.id}/witnesses/disclosure`);
+        if (!alive()) return;
+        clear(out).append(
+          el("p", { class: "hint", text: "Names, roles and subjects only. Contact details and your notes are left out. Review it before you serve anything." }),
+          ...warnings.map((w) => el("p", { class: "error", text: w })),
+          el("pre", { class: "witness-export", tabindex: "0", text: markdown }));
+      } catch (ex) {
+        if (alive()) clear(out).append(el("p", { class: "error", role: "alert", text: ex.message }));
+      }
+      exportBtn.disabled = false;
+    } });
+  let latest = 0;
+  const draw = async (keepFocus) => {
+    const mine = ++latest;
+    toggles.forEach((b, i) => b.setAttribute("aria-pressed", String(WITNESS_FILTERS[i][0] === state.witnessFilter)));
+    try {
+      const { witnesses } = await api("GET", `/cases/${c.id}/witnesses?status=${encodeURIComponent(state.witnessFilter)}`);
+      if (mine !== latest || !alive()) return;
+      heading.textContent = state.witnessFilter === "all" ? `Everyone (${witnesses.length})` : `Still in play (${witnesses.length})`;
+      clear(list).append(...(witnesses.length ? witnesses.map((w) => witnessItem(c, w, () => draw(true), alive))
+        : [el("li", { class: "muted", text: state.witnessFilter === "all" ? "No one has been added yet." : "No one is in play. Add someone above, or choose Everyone to see people who declined or can't be reached." })]));
+    } catch (ex) {
+      if (mine === latest && alive()) clear(list).append(el("li", { class: "error", role: "alert", text: ex.message }));
+      return;
+    }
+    if (keepFocus) heading.focus();
+  };
+  panel.append(el("section", {}, el("h2", { text: "Add a potential witness" }),
+    el("p", { class: "lede", text: "List anyone who may know something, even if you don't know their name yet. Describe them (“the driver of the blue van across the street”), say what they saw or heard, and how you might find them. Contact details stay on this computer and are never put in a list or an export." }),
+    witnessForm(c, facts, documents, alive)),
+  el("section", {}, heading, bar, list),
+  el("section", {}, el("h2", { text: "Initial disclosures" }), exportBtn, out));
+  await draw(false);
+}
+
+function witnessHistoryLine(h) {
+  const to = WITNESS_STATUS[h.to_status] || h.to_status;
+  const what = !h.from_status ? `Added as ${to}` : h.from_status !== h.to_status ? `${WITNESS_STATUS[h.from_status] || h.from_status} → ${to}` : "Updated";
+  const fields = (h.changes || []).map((ch) => WITNESS_FIELD[ch.field] || ch.field);
+  return `${what}${fields.length ? ` (${fields.join(", ")})` : ""}, by ${who(h.recorded_by)}, ${fmtWhen(h.created_at)}${h.note ? `. Note: ${h.note}` : ""}`;
+}
+
+function witnessItem(c, w, redraw, alive) {
+  const nameId = `witness-name-${w.id}`;
+  const err = el("p", { class: "error", role: "alert" });
+  const status = el("select", { id: `witness-status-${w.id}`, "aria-describedby": nameId },
+    Object.entries(WITNESS_STATUS).map(([k, name]) => el("option", { value: k, text: name, selected: k === w.status || null })));
+  const newName = el("input", { type: "text", id: `witness-newname-${w.id}`, maxlength: 200, autocomplete: "off", value: w.name || "" });
+  const lead = el("input", { type: "text", id: `witness-lead-${w.id}`, maxlength: 500, autocomplete: "off" });
+  const note = el("input", { type: "text", id: `witness-note-${w.id}`, maxlength: 500, autocomplete: "off" });
+  const contactBox = el("div");
+  const save = el("button", { class: "btn", type: "submit", text: "Save", "aria-describedby": nameId });
+  const form = el("form", { class: "witness-update",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (save.disabled) return;
+      err.textContent = "";
+      const body = { note: note.value.trim() };
+      if (status.value !== w.status) body.status = status.value;
+      if (newName.value.trim() !== (w.name || "")) body.name = newName.value.trim();
+      if (lead.value.trim()) body.leads = [lead.value.trim()];
+      save.disabled = true;
+      try {
+        await api("POST", `/cases/${c.id}/witnesses/${w.id}`, body);
+        toast(`Saved in ${c.title}.`);
+        if (alive()) await redraw();
+      } catch (ex) {
+        if (alive()) err.textContent = ex.message;
+        else toast(`Couldn't save the change in ${c.title}: ${ex.message}`);
+      }
+      save.disabled = false;
+    } },
+    el("div", { class: "field" }, el("label", { for: newName.id, text: "Name" }), newName),
+    el("div", { class: "field" }, el("label", { for: status.id, text: "Where it stands" }), status),
+    el("div", { class: "field" }, el("label", { for: lead.id, text: "Add a lead (optional)" }), lead),
+    el("div", { class: "field" }, el("label", { for: note.id, text: "Note (optional)" }), note),
+    save, err);
+  const showContact = el("button", { class: "btn quiet", type: "button", text: "Show contact details",
+    onclick: async () => {
+      try {
+        const { contact } = await api("GET", `/cases/${c.id}/witnesses/${w.id}/contact`);
+        if (alive()) clear(contactBox).append(el("p", { class: "witness-contact", text: contact || "None on file." }));
+      } catch (ex) { if (alive()) clear(contactBox).append(el("p", { class: "error", text: ex.message })); }
+    } });
+  const factLinks = w.links.facts.map((f) => el("li", {}, el("span", { class: "label", text: LABEL_NAME[f.label] || f.label || "Unknown" }), " ", f.text || ""));
+  const docLinks = w.links.documents.map((d) => el("li", { text: (d.rel_path || d.id) + (d.locator ? `, ${d.locator}` : "") }));
+  const line = (label, value) => value ? el("p", { class: "amend-reason" }, el("b", { text: `${label}: ` }), value) : null;
+  return el("li", { class: "amend witness", "data-status": w.status },
+    el("p", { class: "amend-head" },
+      el("span", { class: "amend-status", text: WITNESS_STATUS[w.status] || w.status }),
+      el("span", { class: "witness-stance", text: WITNESS_STANCE[w.stance] || w.stance }),
+      w.supports ? el("span", { class: "amend-paras", text: w.supports }) : null),
+    el("p", { class: "amend-text", id: nameId, text: w.name || `Not yet named: ${w.description || ""}` }),
+    w.name && w.description ? line("Description", w.description) : null,
+    line("Role", w.role), line("When", w.when_text), line("What they saw or heard", w.knowledge),
+    line("Subjects (for disclosures)", w.subjects),
+    w.leads.length ? el("div", {}, el("p", { class: "amend-label", text: "Leads" }), el("ul", { class: "amend-links" }, w.leads.map((l) => el("li", { text: l.text })))) : null,
+    factLinks.length ? el("div", {}, el("p", { class: "amend-label", text: "Facts" }), el("ul", { class: "amend-links" }, factLinks)) : null,
+    docLinks.length ? el("div", {}, el("p", { class: "amend-label", text: "Documents" }), el("ul", { class: "amend-links" }, docLinks)) : null,
+    w.has_contact ? el("div", {}, showContact, contactBox) : null,
+    el("p", { class: "fact-meta", text: `Added by ${who(w.created_by)}, ${fmtWhen(w.created_at)}` }),
+    el("details", { class: "amend-history" }, el("summary", { text: `History (${w.history.length})` }),
+      el("ol", {}, w.history.map((h) => el("li", { text: witnessHistoryLine(h) })))),
+    el("details", { class: "witness-edit" }, el("summary", { text: "Update" }), form));
+}
+
+function witnessForm(c, facts, documents, alive) {
+  const err = el("p", { class: "error", role: "alert" });
+  const f = {
+    name: el("input", { type: "text", id: "witness-name", maxlength: 200, autocomplete: "off" }),
+    description: el("textarea", { id: "witness-description", class: "short" }),
+    role: el("input", { type: "text", id: "witness-role", maxlength: 200, autocomplete: "off" }),
+    knowledge: el("textarea", { id: "witness-knowledge" }),
+    subjects: el("input", { type: "text", id: "witness-subjects", maxlength: 200, autocomplete: "off" }),
+    when: el("input", { type: "text", id: "witness-when", maxlength: 200, autocomplete: "off" }),
+    supports: el("input", { type: "text", id: "witness-supports", maxlength: 200, autocomplete: "off" }),
+    stance: el("select", { id: "witness-stance" }, Object.entries(WITNESS_STANCE).map(([k, name]) => el("option", { value: k, text: name, selected: k === "unknown" || null }))),
+    leads: el("textarea", { id: "witness-leads", class: "short" }),
+    contact: el("textarea", { id: "witness-contact", class: "short", autocomplete: "off" }),
+  };
+  const find = el("input", { type: "text", id: "witness-find", autocomplete: "off" });
+  const picks = facts.map((x) => ({ x, row: el("label", { class: "choice" }, el("input", { type: "checkbox", name: "witness-fact", value: x.id }),
+    el("span", {}, el("b", { text: LABEL_NAME[x.status] || x.status }), ` ${x.text}`)) }));
+  find.addEventListener("input", () => {
+    const q = find.value.trim().toLowerCase();
+    picks.forEach(({ x, row }) => { row.hidden = !!q && !x.text.toLowerCase().includes(q); });
+  });
+  const docs = el("div");
+  const addDoc = () => {
+    const row = el("div", { class: "source-row" },
+      el("select", { "aria-label": "Document" }, el("option", { value: "", text: "Pick a document…" }),
+        documents.map((d) => el("option", { value: d.id, text: d.rel_path }))),
+      el("input", { type: "text", "aria-label": "Page or place in the document", placeholder: "Page or ¶", maxlength: 200 }),
+      el("button", { class: "btn quiet", type: "button", text: "Remove", onclick: () => row.remove() }));
+    docs.append(row);
+  };
+  if (documents.length) addDoc();
+  const submit = el("button", { class: "btn", type: "submit", text: "Add to the list" });
+  const field = (input, label, hint) => el("div", { class: "field" }, el("label", { for: input.id, text: label }), input,
+    hint ? el("p", { class: "hint", text: hint }) : null);
+  const form = el("form", { class: "form-panel",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (submit.disabled) return;
+      err.textContent = "";
+      if (!f.name.value.trim() && !f.description.value.trim()) { err.textContent = "Give a name, or describe the person if you don't know the name yet."; f.name.focus(); return; }
+      submit.disabled = true;
+      try {
+        await api("POST", `/cases/${c.id}/witnesses`, {
+          name: f.name.value.trim(), description: f.description.value.trim(), role: f.role.value.trim(),
+          knowledge: f.knowledge.value.trim(), subjects: f.subjects.value.trim(), when: f.when.value.trim(),
+          supports: f.supports.value.trim(), stance: f.stance.value, contact: f.contact.value.trim(),
+          leads: f.leads.value.split("\n").map((l) => l.trim()).filter(Boolean),
+          facts: [...form.querySelectorAll("input[name=witness-fact]:checked")].map((i) => i.value),
+          documents: [...docs.querySelectorAll(".source-row")].map((r) => ({
+            document_id: r.querySelector("select").value, locator: r.querySelector("input").value.trim() })).filter((d) => d.document_id) });
+        toast(`Witness added to ${c.title}.`);
+        if (alive()) render();
+      } catch (ex) {
+        if (alive()) err.textContent = ex.message;
+        else toast(`Couldn't add the witness to ${c.title}: ${ex.message}`);
+      }
+      submit.disabled = false;
+    } },
+  field(f.name, "Name (if known)"),
+  field(f.description, "Who are they? (if there's no name yet)", "For example: the driver of the blue van parked across the street"),
+  field(f.role, "Role or affiliation (optional)", "For example: bystander, store clerk, neighbor"),
+  field(f.knowledge, "What did they see or hear? (optional)", "Your working notes. This stays in the case and is never exported."),
+  field(f.subjects, "Subjects, in one line (optional)", "What goes on the initial-disclosure list, for example: what the officers said at the corner that evening"),
+  field(f.when, "When? (optional)", "A date or a window"),
+  field(f.stance, "Likely to help, hurt or neither?"),
+  field(f.supports, "Which paragraphs or claims? (optional)", "For example: ¶¶ 12–15; Count I"),
+  field(f.leads, "Leads for finding them (optional, one per line)", "For example: the parking permit list for that block"),
+  field(f.contact, "Contact details (optional, kept on this computer only)", "Never shown in a list or put in an export. Use Show contact details on the entry to see them."),
+  el("fieldset", {}, el("legend", { text: "Facts that point to them (optional)" }),
+    facts.length ? el("div", {}, el("label", { for: "witness-find", text: "Find a fact" }), find,
+      el("div", { class: "pick-list", role: "group", "aria-label": "Facts in this case" }, picks.map((p) => p.row)))
+      : el("p", { class: "hint", text: "This case has no facts yet." })),
+  el("fieldset", {}, el("legend", { text: "Documents that mention them (optional)" }),
     documents.length ? docs : el("p", { class: "hint", text: "Add documents to this case first; then you can point to them here." }),
     documents.length ? el("button", { class: "btn quiet", type: "button", text: "Add another document", onclick: addDoc }) : null),
   err, submit);
