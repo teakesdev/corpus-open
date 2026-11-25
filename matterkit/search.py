@@ -99,6 +99,8 @@ def manual_search(matter_dir: str, caller_id: str, text: str,
         rows = saved_search(matter_dir, provider, text, limit, jurisdiction)
         if rows is not None:
             return rows
+    if provider in consent.CASE_DEFAULTS:
+        consent.ensure_defaults(matter_dir, [provider])  # a never-chosen case: its default, once
     adapter = build_adapter(provider, matter_dir, caller_id, auth_mode=auth_mode)
     rows = adapter.search(SearchQuery(text=text, source_type="case",
                                       jurisdiction=jurisdiction, limit=limit),
