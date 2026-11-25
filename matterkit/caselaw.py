@@ -8,14 +8,15 @@ Three checks, each per case (design 2026-11-09, decisions 2026-11-10):
   (corpuslaw.us), through matterkit.statutelookup.
 - Case law search: query text to www.courtlistener.com.
 
-The two cite checks are on for a case nobody has chosen for: cases.init writes their default grants
-(consent.CASE_DEFAULTS, citation_strings only), and an older case gets them on first use
-(consent.ensure_defaults). A person turns either off for the case and it stays off (a "declined"
-record). Search is never on by default: only a person turns it on, with the browser UI's button or
-`matter.py courtlistener on`, which asks at the terminal and turns case cite checking back on too.
-Nothing here is reachable from the MCP server except the read-only status, the lookups themselves
-(which re-check the grant before every request and log each one hash-only) and the case default
-those lookups write for a never-chosen case. Every CourtListener answer is kept in the case
+All three are on for a case nobody has chosen for (case law search since 2026-11-25): cases.init and
+subcase.init write their default grants (consent.CASE_DEFAULTS: citation_strings for the two cite
+checks, query_text for search), and an older case gets each on first use (consent.ensure_defaults).
+A person turns a check off for the case and it stays off (a "declined" record): `matter.py
+courtlistener off` and the browser UI's Turn off switch search and case cite checking off together;
+`courtlistener on`, which asks at the terminal, turns both back on. Nothing turns search off but a
+person. Nothing here is reachable from the MCP server except the read-only status, the lookups
+themselves (which re-check the grant before every request and log each one hash-only) and the case
+default those lookups write for a never-chosen case. Every CourtListener answer is kept in the case
 (matterkit.saved_lookups), so asking again sends nothing and works even with lookups off; `fresh`
 asks again.
 """
@@ -28,7 +29,7 @@ from .citations import now_iso
 
 SEARCH_PROVIDER = "courtlistener-free"
 SEARCH_HOST = "www.courtlistener.com"  # matterkit.adapters.courtlistener.ENDPOINT_HOST; no adapter import here
-SEARCH_BUDGET = 500
+SEARCH_BUDGET = consent.CASE_DEFAULTS[SEARCH_PROVIDER][1]  # 500 a day
 CITE_BUDGET = consent.CASE_DEFAULTS[citelookup.PROVIDER][1]  # CourtListener's free tier: about 125 a day
 
 # scope -> (provider, endpoints, payload types, daily budget): the CourtListener switch
@@ -40,32 +41,34 @@ STATUTE_SCOPE = (statutelookup.PROVIDER, [statutelookup.ENDPOINT], [statutelooku
                  statutelookup.DAILY_BUDGET)
 
 KEY_URL = "https://www.courtlistener.com/profile/api/"
-BY_DEFAULT = ("Cite checking is on for every case unless a person turns it off. Bare case cites such as "
-              "\"550 U.S. 544\" go to CourtListener (a free, nonprofit case law site), only once a CourtListener "
-              "key is set. Bare statute and code cites such as \"42 U.S.C. § 2000e-3(a)\" go to Corpus "
+BY_DEFAULT = ("Case law search and cite checking are on for every case unless a person turns them off. Search "
+              "words your agents choose go to CourtListener (a free, nonprofit case law site), and they can "
+              "describe your facts. Bare case cites such as "
+              "\"550 U.S. 544\" go to CourtListener too. Both need a CourtListener key, and nothing is sent "
+              "to CourtListener without one. Bare statute and code cites such as \"42 U.S.C. § 2000e-3(a)\" go to Corpus "
               "(corpuslaw.us), and so do city code cites such as \"Austin City Code § 25-2-551\", with the city's Corpus "
-              "code (TX-AUSTIN), when the cite or the case names the city. Nothing else goes anywhere: no case names, "
-              "facts, documents or drafts. Each check "
+              "code (TX-AUSTIN), when the cite or the case names the city. Nothing else goes anywhere: no "
+              "documents or drafts. Each check "
               "can be turned off for a case, and off stays off. Every request is logged in the case's "
               ".matter/egress.jsonl.")
-WHAT_IS_SENT = ("Turning this on lets Matter Kit, and the AI agents you use with it, search case law on "
+WHAT_IS_SENT = ("Turning this back on lets Matter Kit, and the AI agents you use with it, search case law on "
                 "CourtListener (a free, nonprofit case law site) for this case. Search words are sent, and they "
-                "can describe your facts. It also turns case cite checking back on if it was off; for that, only "
+                "can describe your facts. It also turns case cite checking back on; for that, only "
                 "case citations such as \"550 U.S. 544\" are sent. Your documents and drafts never are. Every "
                 "request is logged in the case's .matter/egress.jsonl.")
-SEARCH_QUESTION = ("Also let your agents search case law for this case? Search words are sent to CourtListener, "
-                   "and they can describe your facts. [y/N]")
 SEARCH_NEEDS_KEY = ("case law search requires a free CourtListener key (CourtListener refuses searches "
                     f"without one), saved in Matter Kit's Case law lookups panel or set as COURTLISTENER_TOKEN; "
                     f"get one at {KEY_URL} — refusing egress")
 HOW_TO_TURN_ON = (
-    "A person turns case law search on, once per case, in one of two ways:\n"
+    "A person turns case law search back on for a case in one of two ways:\n"
     "- In Matter Kit's browser window (`python3 matter.py ui <workspace>`): open the case, then "
-    "\"Case law lookups\", then \"Turn on case law search\". Paste a free CourtListener key there too (get one at "
+    "\"Case law lookups\", then the Turn on button. Paste a free CourtListener key there too (get one at "
     f"{KEY_URL}); search and case cite checking need it.\n"
     "- Or in a terminal: `python3 matter.py courtlistener on <case folder>`.")
 CASE_OFF = "`matter.py courtlistener off <case folder>`"
-CASE_BACK_ON = "`matter.py courtlistener on <case folder>` (it asks you to type yes, and turns case law search on too)"
+CASE_BACK_ON = ("`matter.py courtlistener on <case folder>` (it asks you to type yes), or in Matter Kit's browser "
+                "window open the case, then Case law lookups, then the Turn on button; either turns case law "
+                "search and case cite checking back on together")
 STATUTE_OFF = "`matter.py consent decline <case folder> --scope statute-lookup`"
 STATUTE_BACK_ON = "`matter.py consent activate <case folder> --scope statute-lookup` (it asks you to type ACTIVATE)"
 
@@ -129,8 +132,9 @@ def statute_check_on(matter_dir: str) -> bool:
 
 
 def search_on(matter_dir: str) -> bool:
-    """A person turned case law search on for this case."""
-    return check_state(matter_dir, SEARCH_PROVIDER) == "on"
+    """Search words for this case may go to CourtListener: on by default, or a person turned it on (a key
+    is a separate question)."""
+    return check_state(matter_dir, SEARCH_PROVIDER) in ("on", "default")
 
 
 def turn_on(matter_dir: str, issuer: str, via: str) -> list[dict]:
@@ -145,12 +149,14 @@ def turn_on(matter_dir: str, issuer: str, via: str) -> list[dict]:
 
 
 def turn_off(matter_dir: str, by: str = "a person", via: str = "cli") -> int:
-    """The person's off switch: search and case cite checking, and case cite checking stays off (a
-    declined record) until a person turns it on again. Returns how many grants were dropped."""
+    """The person's off switch: search and case cite checking, and both stay off (a declined record
+    each) until a person turns them on again. Returns how many grants were dropped."""
     if not os.path.isdir(os.path.join(matter_dir, ".matter")):
         raise ValueError(f"{matter_dir} is not a case folder (no .matter/)")
-    n = consent.revoke(matter_dir, [p for p, *_ in SCOPES.values()])
-    consent.write_declined(matter_dir, citelookup.PROVIDER, by, via)
+    providers = [p for p, *_ in SCOPES.values()]
+    n = consent.revoke(matter_dir, providers)
+    for provider in providers:
+        consent.write_declined(matter_dir, provider, by, via)
     return n
 
 
@@ -218,12 +224,15 @@ def describe(matter_dir: str) -> str:
         why = "turned off for this case by a person" if law["state"] == "declined" else "off"
         lines.append(f"- Statute and code cite checking: {why}. To turn it back on: {STATUTE_BACK_ON}.")
     if search_["on"]:
-        lines.append(f"- Case law search: on; {_use(search_)}. Search words go to CourtListener. "
-                     f"To turn it off: {CASE_OFF} (this turns case cite checking off too).")
+        lines.append(f"- Case law search: on{' (the default)' if search_['by_default'] else ''}; {_use(search_)}. "
+                     f"Search words go to CourtListener, once a key is set, and can describe your facts. "
+                     f"To turn it off for this case: {CASE_OFF} (this turns case cite checking off too).")
+    elif search_["state"] == "declined":
+        lines.append(f"- Case law search: turned off for this case by a person. To turn it back on: {CASE_BACK_ON}.")
     else:
-        lines.append("- Case law search: off. Search words go to CourtListener and can describe your facts. "
-                     + HOW_TO_TURN_ON)
-    lines.append("Nothing else is sent: no case names, facts, documents or drafts.")
+        lines.append("- Case law search: off for most callers (a person's grant for this case names only some "
+                     "callers, or has run out). " + HOW_TO_TURN_ON)
+    lines.append("Nothing else is sent: no documents or drafts.")
     n = st["saved"]
     lines.append(f"Saved in this case: {n['searches']} search{'es' if n['searches'] != 1 else ''}, "
                  f"{n['cites']} citation answer{'s' if n['cites'] != 1 else ''}. Asking these again sends nothing, "
@@ -237,15 +246,14 @@ def describe(matter_dir: str) -> str:
     return "\n".join(lines)
 
 
-def first_run(matter_dir: str, issuer: str, ask, ask_key, say=print) -> None:
-    """`matter.py init`'s two questions on a terminal (design §2), asked once: the CourtListener key if
-    none is saved on this computer, then whether to turn case law search on. `ask(question)` returns
-    the person's answer; `ask_key()` reads the key without echoing it. Search goes on only for an
-    answer of y or yes; the cite checks are on either way."""
+def first_run(ask_key, say=print) -> None:
+    """`matter.py init` on a terminal (design §2), once: what is on by default, then the CourtListener
+    key if none is saved on this computer. `ask_key()` reads the key without echoing it. Search and the
+    cite checks are on either way; nothing here turns anything off."""
     say(BY_DEFAULT)
     if not credentials.courtlistener_token():
-        say(f"Checking case cites needs a free CourtListener key, kept on this computer and never in a case "
-            f"folder. Get one at {KEY_URL}, then paste it here, or press Enter to skip:")
+        say(f"Case law search and checking case cites need a free CourtListener key, kept on this computer "
+            f"and never in a case folder. Get one at {KEY_URL}, then paste it here, or press Enter to skip:")
         key = (ask_key() or "").strip()
         if key:
             try:
@@ -254,13 +262,9 @@ def first_run(matter_dir: str, issuer: str, ask, ask_key, say=print) -> None:
             except ValueError as e:
                 say(f"{e}. Nothing saved; `matter.py courtlistener key` adds it later.")
         else:
-            say("No key saved. Case cites are listed but not looked up until one is "
-                "(`matter.py courtlistener key` adds it later).")
-    if (ask(SEARCH_QUESTION) or "").strip().lower() in ("y", "yes"):
-        turn_on(matter_dir, issuer, "tty")
-        say("Case law search is on for this case.")
-    else:
-        say("Case law search stays off. `matter.py courtlistener on <case folder>` turns it on later.")
+            say("No key saved. Nothing goes to CourtListener until one is: case cites are listed but not "
+                "looked up, and searches are refused (`matter.py courtlistener key` adds it later).")
+    say(f"Case law search is on for this case. To turn it off: {CASE_OFF}.")
 
 
 def search(matter_dir: str, caller_id: str, query: str, limit: int = 5, fresh: bool = False) -> list:
@@ -273,6 +277,7 @@ def search(matter_dir: str, caller_id: str, query: str, limit: int = 5, fresh: b
         rows = S.saved_search(matter_dir, provider, query, limit)
         if rows is not None:
             return rows
+    consent.ensure_defaults(matter_dir, [provider])  # a never-chosen case: its default, once
     consent.authorize(matter_dir, provider, endpoints[0], payloads[0], caller_id)  # before any network code loads
     if not credentials.courtlistener_token():
         # CourtListener answers search without a key with 401 (seen 2026-11-06): don't send it.

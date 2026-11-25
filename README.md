@@ -123,8 +123,9 @@ Only bare citations, and only to check them:
 No reply text, facts, file names or documents are sent. Every request is logged in your case
 folder (`.matter/egress.jsonl`). You can turn each check off for a case from a terminal, and
 off sticks: no tool and no AI can turn it back on. Setting `citation_guard` to `local` keeps
-every cite on your computer in every case. Case law search, which sends words you type, is
-never on unless you turn it on yourself. Deadline Watch sends the case folder's name and your
+every cite on your computer in every case. Case law search (`matter.search`), which sends the
+words your agent searches for, is on for every case once a key is saved, and `courtlistener off`
+turns it off with the case cites. Deadline Watch sends the case folder's name and your
 deadline names and dates through Hermes, and only if you create that job. The full table is
 under
 [Network calls](docs/reference.md#hermes-plugin-citation-guard-source-guard-deadline-brief-deadline-watch-matter).

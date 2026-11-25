@@ -92,39 +92,40 @@ access rules, and none of that is built yet: see
 
 Your AI agent can search case law and check that the cases your draft cites
 are real, using [CourtListener](https://www.courtlistener.com/), a free case
-law site run by the nonprofit Free Law Project. Checking a draft's case cites
-is on for every case once a key is saved, and a person can turn it off for a
-case. Case law search stays off until a person turns it on, because search
-words can describe your facts.
+law site run by the nonprofit Free Law Project. Both are on for every case
+once a key is saved, and a person can turn them off for a case. Search words
+can describe your facts, so every search is logged (hash only) in the case.
 
 **In the browser** (`matter.py ui`): open the case and click **Case law
 lookups**. Paste your free CourtListener key there. To get one, sign up at
 CourtListener, then copy the key from
 [your API page](https://www.courtlistener.com/profile/api/). Both search and
-checking citations need the key: CourtListener refuses searches without one.
-To let your agents search case law as well, click **Turn on case law search**.
+checking citations need the key: CourtListener refuses searches without one,
+and Matter Kit sends nothing to CourtListener without it.
 Searches and citations saved in the case still answer without a key.
 
 **In a terminal**, the same:
 
 ```bash
 python3 matter.py courtlistener key [--forget]           # save, replace or remove the key (not shown as you paste it)
-python3 matter.py courtlistener on ~/cases/my-case       # turn case law search on: asks you to type yes
 python3 matter.py courtlistener status ~/cases/my-case   # what is on, today's use, whether a key is saved
 python3 matter.py courtlistener off ~/cases/my-case      # search and case cite checks off for this case; off stays off
+python3 matter.py consent decline ~/cases/my-case --scope search   # search alone off (you use another source)
+python3 matter.py courtlistener on ~/cases/my-case       # both back on after an off: asks you to type yes
 ```
 
-`matter.py init`, run by a person at a terminal, asks for the key and whether
-to turn search on.
+`matter.py init`, run by a person at a terminal, asks for the key if this
+computer has none.
 
-- **What is sent:** case citations such as `550 U.S. 544`, and search words
-  once a person has turned search on. Your documents, facts and drafts are
-  never sent. Every request is logged (hash only) in the case's
+- **What is sent:** case citations such as `550 U.S. 544`, and the search
+  words your agent chooses, which can describe your facts. Your documents and
+  drafts are never sent. Every request is logged (hash only) in the case's
   `.matter/egress.jsonl`.
-- **Who may use it:** cite checks are on for any AI agent or command working on
-  the case. Only a person can turn search on, or turn a check back on after a
-  person turned it off: the browser button, or typing `yes` at the terminal.
-  No MCP tool can do either.
+- **Who may use it:** search and cite checks are on for any AI agent or command
+  working on the case. Only a person can turn them off, or back on after a
+  person turned them off: the browser button, or typing `yes` at the terminal.
+  No MCP tool can do either. A case whose lookups were turned off with a Matter
+  Kit from before search was on by default keeps search off too.
 - **Limits:** 500 searches and 100 citation checks a day per case. CourtListener's
   free account allows about 125 citation lookups a day and throttles past its own
   limits; a throttled lookup stops and says so.
@@ -275,8 +276,8 @@ checked; see [Case timeline](#case-timeline-dated-facts).
 nothing; see [Checking a filing for private information](#checking-a-filing-for-private-information-rule-52).
 `matter.cite_lookup` and `matter.brief_check` send a draft's bare case cites to
 CourtListener unless a person turned that check off for the case;
-`matter.search` reaches CourtListener only once a person has turned search on
-(see above). When a check is off or there is no key, the tools send nothing and
+`matter.search` reaches CourtListener unless a person turned search off for
+the case (see above). When a check is off or there is no key, the tools send nothing and
 reply with the steps, for the agent to pass on. `matter.caselaw_status` says
 what is on.
 The `matter.research_*` tools never reach the network: `research_log` and
@@ -432,8 +433,9 @@ case and both carrying only bare cites: case cites from the citation guard, `/ma
 `matter_cite_check` and `matter_brief_check`; statute and code cites from the first three. A
 person can turn each off for a case from a terminal (`courtlistener off`,
 `consent decline --scope statute-lookup`), and off sticks: no tool and no agent can turn a check
-back on, and a grant an agent writes is refused. Case law search (free text) is never on by
-default:
+back on, and a grant an agent writes is refused. The plugin itself never searches case law;
+`matter.search`, the MCP tool, is on by default for each case and sends search words to
+CourtListener only with a key (see [Case law lookups](#case-law-lookups-courtlistener)):
 
 | To | What is sent | Limit |
 |---|---|---|
@@ -490,10 +492,11 @@ citation-lookup API. They run from the CLI, the browser UI and the MCP server's
 `matter.search`, `matter.cite_lookup` and `matter.brief_check`. Cite lookup and
 brief check use the case's default grant for bare case cites in
 `.matter/consent.json` (`kind: "default"`) unless a person turned it off, which
-leaves a `declined` record that only a person's own grant removes. Search needs
-a grant that a person turned on (`kind: "human"`): the browser UI's Case law
-lookups switch or `courtlistener on` grant every caller on the case;
-`consent activate` writes a narrower grant naming its callers. Agent-authored
+leaves a `declined` record that only a person's own grant removes. Search works
+the same way: its default grant carries search words (`query_text`) and nothing
+else, and sends only with a CourtListener key. The browser UI's Case law lookups
+switch and `courtlistener on` grant every caller on the case (`kind: "human"`);
+`consent activate --caller` writes a narrower grant naming its callers. Agent-authored
 grants are inert proposals. Each request is logged hash-only to
 `.matter/egress.jsonl`. All outbound code lives in `matterkit/adapters/`;
 everything else, including `verify`, makes no outbound calls.
@@ -954,7 +957,7 @@ explained. `matter.py <command> -h` prints its options.
 | `matter.py correspondence add` · `list` · `render` · `manifest` · `export` · `status` | custodian notices; `render` prints one notice's packet, `manifest` its hashes for review before signing | `python3 matter.py correspondence render ~/cases/my-case "$notice"`; [Custodian correspondence](#custodian-correspondence) |
 | `matter.py capture` | save a web page into the case with a hash | [Capturing a web page](#capturing-a-web-page) |
 | `matter.py courtlistener on` · `off` · `status` · `key` | case law lookups for a case, and the saved key | [Case law lookups](#case-law-lookups-courtlistener) |
-| `matter.py search` | search CourtListener's case law, once a person turned search on | `python3 matter.py search ~/cases/my-case "inherent authority docket" --limit 5` |
+| `matter.py search` | search CourtListener's case law, unless a person turned search off for the case | `python3 matter.py search ~/cases/my-case "inherent authority docket" --limit 5` |
 | `matter.py research log` · `list` · `save` · `leads` · `due` · `set` · `where` | the case law research log and saved leads | [Case law research log](#case-law-research-log) |
 | `matter.py consent propose` · `activate` · `decline` | network grants: an agent can only propose (inert); a person activates or declines | `python3 matter.py consent decline ~/cases/my-case --scope statute-lookup`; [Hermes plugin](#hermes-plugin-citation-guard-source-guard-deadline-brief-deadline-watch-matter) |
 | `matter.py outreach` | counsel outreach ledger (nosend) | [RFC 0002](../rfcs/0002-counsel-outreach.md) |
