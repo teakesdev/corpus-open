@@ -4,10 +4,9 @@
 Set MATTER_DIR to the case workspace root before launching. Tools are deliberately
 read-mostly: agents can register facts, keep a case law research log and render packets,
 but nothing here files or contacts anyone. What leaves the machine goes to CourtListener:
-bare case cites (matter.cite_lookup, matter.brief_check), on for every case unless a person
-turned that check off, and query text (matter.search), only after a person turned search
-on. The research log (matter.research_*) sends nothing. No tool here can turn a check on,
-or undo a person's off.
+bare case cites (matter.cite_lookup, matter.brief_check) and query text (matter.search),
+each on for every case unless a person turned it off. The research log (matter.research_*)
+sends nothing. No tool here can turn a check on or off, or undo a person's off.
 """
 import contextlib
 import io
@@ -122,9 +121,9 @@ TOOLS = [
                      "properties": {"cite": {"type": "string"}, "pack": {"type": "string", "description": "pack id"}}}},
     {"name": "matter.correspondence_list", "description": "Read the custodian notice ledger, including status, exhibit hashes, confirmation dates, and receipt evidence. No network.",
      "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "matter.caselaw_status", "description": "Which lookups are on for this case, today's use against each daily limit, and whether a CourtListener key is saved. Case cite checking (bare case cites to CourtListener) and statute and code cite checking (bare cites to Corpus, corpuslaw.us) are on for every case unless a person turned them off; case law search (query words to CourtListener) is on only when a person turned it on. The text says exactly how the person turns each on or off: tell them that in plain words. Read-only. No network.",
+    {"name": "matter.caselaw_status", "description": "Which lookups are on for this case, today's use against each daily limit, and whether a CourtListener key is saved. Case cite checking (bare case cites to CourtListener), statute and code cite checking (bare cites to Corpus, corpuslaw.us) and case law search (query words to CourtListener) are on for every case unless a person turned them off. The text says exactly how the person turns each on or off: tell them that in plain words. Read-only. No network.",
      "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "matter.search", "description": "Search CourtListener's case law (court opinions) for a question or phrase, e.g. 'inherent authority to manage docket'. Sends only the query text; returns case names, citations, CourtListener links and snippets. Results are leads, not good law and not source-checked: read the opinion before relying on one. Needs case law search turned on by the person: it is off by default (if off, the reply explains how; pass that on). Uses the saved CourtListener key when there is one. A search asked before is answered from the case's saved lookups: nothing is sent and it works even with lookups off.",
+    {"name": "matter.search", "description": "Search CourtListener's case law (court opinions) for a question or phrase, e.g. 'inherent authority to manage docket'. Sends only the query text; returns case names, citations, CourtListener links and snippets. Results are leads, not good law and not source-checked: read the opinion before relying on one. Case law search is on for every case unless a person turned it off (if off, or there is no key, the reply explains how; pass that on). Uses the saved CourtListener key when there is one. A search asked before is answered from the case's saved lookups: nothing is sent and it works even with lookups off.",
      "inputSchema": {"type": "object", "required": ["query"],
                      "properties": {"query": {"type": "string"},
                                     "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "default 5"},

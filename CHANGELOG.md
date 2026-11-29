@@ -7,6 +7,21 @@ version below names the state of `main` between two bumps, not a download.
 Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Commit ids are on
 `main`.
 
+## [Unreleased]
+
+### Changed
+
+- **Case law search is on by default** for every case, as the cite checks are. A new case and a
+  new subcase get its default grant (search words to CourtListener, `query_text` only, 500 a
+  day, sent only with a CourtListener key); a case made earlier gets it on its first search. A
+  person turns it off with `courtlistener off` or the browser's Turn off button, which now
+  record search's off as well as the case cites', and off stays off. Someone who uses another
+  source turns off search alone with `matter.py consent decline <case folder> --scope search`.
+  A case turned off with an earlier version keeps search off. `matter.py init` and the browser's new-case form no longer
+  ask whether to turn search on, and `consent activate --scope search` opens search to every
+  caller unless callers are named. Searches are still logged hash-only and saved searches still
+  answer without sending. `consent.json` now carries a `version`.
+
 ## [0.7.0] (2026-11-28)
 
 ### Added

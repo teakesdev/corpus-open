@@ -12,7 +12,7 @@ import shutil
 import sqlite3
 from collections import namedtuple
 
-from . import deadlines, ingest, store
+from . import consent, deadlines, ingest, store
 from .ingest import PARENT_PREFIX
 from .store import new_id, now_iso
 
@@ -61,6 +61,7 @@ def init(parent_dir, slug, title, by, folders):
         for f in folders:
             os.makedirs(os.path.join(path, f), exist_ok=True)
         store.connect(path).close()
+        consent.ensure_defaults(path, note=False)  # its own case: the same defaults a new case gets
         manifest = {"parent": "../..", "relation": "subcase", "title": title.strip(),
                     "created_at": now_iso(), "created_by": by}
         with open(os.path.join(path, MANIFEST), "w") as f:

@@ -121,12 +121,12 @@ class TestAnyCaller(unittest.TestCase):
 
 
 class TestSwitch(IsolatedConfig):
-    def test_off_by_default(self):
-        # Search is off by default; the two bare-cite checks are on (design 2026-11-09).
-        self.assertFalse(caselaw.search_on(self.dir))
-        self.assertFalse(caselaw.state(self.dir)["on"])
+    def test_on_by_default(self):
+        # Search is on by default (2026-11-25), as the two bare-cite checks are (design 2026-11-09).
+        self.assertTrue(caselaw.search_on(self.dir))
+        self.assertTrue(caselaw.state(self.dir)["on"])
         self.assertTrue(caselaw.cite_check_on(self.dir))
-        self.assertIn("Case law search: off", caselaw.describe(self.dir))
+        self.assertIn("Case law search: on (the default)", caselaw.describe(self.dir))
 
     def test_turn_on_writes_both_grants_with_liberal_limits(self):
         caselaw.turn_on(self.dir, "ty", "web-ui")
@@ -153,8 +153,10 @@ class TestSwitch(IsolatedConfig):
         self.assertEqual(caselaw.turn_off(self.dir), 2)
         self.assertFalse(caselaw.state(self.dir)["on"])
         self.assertFalse(caselaw.cite_check_on(self.dir))  # off sticks: a declined record, not just no grant
+        self.assertFalse(caselaw.search_on(self.dir))
         self.assertEqual([(g["provider"], g["kind"]) for g in consent.load_grants(self.dir)],
-                         [("other", "human"), (citelookup.PROVIDER, consent.DECLINED)])
+                         [("other", "human"), (caselaw.SEARCH_PROVIDER, consent.DECLINED),
+                          (citelookup.PROVIDER, consent.DECLINED)])
 
     def test_not_a_case_folder(self):
         with self.assertRaises(ValueError):
@@ -215,9 +217,11 @@ class TestLookupsInProcess(IsolatedConfig):
 
     def test_cli_search_on_auto_with_lookups_off_says_turn_on(self):
         from matterkit import search as S
+        caselaw.turn_off(self.dir)
         with self.assertRaises(consent.ConsentError) as ctx:
             S.manual_search(self.dir, "cli", "q", auth_mode="auto")
         self.assertNotIn("free CourtListener key", str(ctx.exception))
+        self.assertIn("courtlistener on", str(ctx.exception))
         self.assertEqual(self.egress_lines(), [])
 
     def test_explicit_anonymous_is_still_sent(self):
@@ -302,6 +306,7 @@ class TestMcp(IsolatedConfig):
             self.assertNotRegex(name, r"consent|activate|turn_on|grant|caselaw_set|key")
 
     def test_off_replies_explain_and_send_nothing(self):
+        caselaw.turn_off(self.dir)  # search and case cites are on by default: a person turned them off
         with open(os.path.join(self.dir, "draft.md"), "w") as f:
             f.write(DRAFT)
         out = self.mcp(("matter.caselaw_status", {}), ("matter.search", {"query": "docket control"}),
@@ -312,11 +317,21 @@ class TestMcp(IsolatedConfig):
                 self.assertIn("Turn on", self.text(out, i))
                 self.assertIn("matter.py courtlistener on", self.text(out, i))
         self.assertIn("Nothing was sent", self.text(out, 2))
-        # Nothing was sent. Case cite checking is on by default, so cite_lookup wrote this never-chosen
-        # case's default (and a note saying so, which is not a request) before refusing for want of a key.
+        self.assertIn("Nothing was sent", self.text(out, 3))
+        # Nothing was sent and nothing was written: off stays off.
+        self.assertEqual(self.egress_lines(), [])
+        self.assertEqual(sorted((g["provider"], g["kind"]) for g in consent.load_grants(self.dir)),
+                         sorted([(citelookup.PROVIDER, consent.DECLINED), (caselaw.SEARCH_PROVIDER, consent.DECLINED)]))
+
+    def test_never_chosen_search_without_a_key_asks_for_the_key(self):
+        out = self.mcp(("matter.caselaw_status", {}), ("matter.search", {"query": "docket control"}))
+        self.assertIn("Case law search: on (the default)", self.text(out, 1))
+        self.assertIn("Nothing was sent", self.text(out, 2))
+        self.assertIn("free CourtListener key", self.text(out, 2))
+        # The never-chosen case got its search default (and a note saying so, which is not a request).
         self.assertEqual([json.loads(ln).get("event") for ln in self.egress_lines()], ["case-default-written"])
         self.assertEqual([(g["provider"], g["kind"]) for g in consent.load_grants(self.dir)],
-                         [(citelookup.PROVIDER, consent.DEFAULT)])
+                         [(caselaw.SEARCH_PROVIDER, consent.DEFAULT)])
 
     def test_on_without_key_cite_lookup_asks_for_the_key(self):
         caselaw.turn_on(self.dir, "ty", "tty")
@@ -353,6 +368,7 @@ class TestCli(IsolatedConfig):
                               start_new_session=True, timeout=60)  # no controlling terminal
 
     def test_on_needs_a_person_at_a_terminal(self):
+        caselaw.turn_off(self.dir)
         r = self.cli("on", self.dir)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("TTY", r.stderr)
@@ -385,7 +401,8 @@ class TestBrowserSwitch(ServerCase):
         path = self.case_path("Alpha v. City", "/caselaw")
         status, _, data = self.api("GET", path)
         self.assertEqual(status, 200)
-        self.assertFalse(data["caselaw"]["on"])
+        self.assertTrue(data["caselaw"]["on"])  # on by default, search too
+        self.assertTrue(data["caselaw"]["scopes"]["search"]["by_default"])
         status, _, data = self.api("POST", path, {"on": True})
         self.assertEqual(status, 200)
         self.assertTrue(data["caselaw"]["on"])
@@ -394,12 +411,15 @@ class TestBrowserSwitch(ServerCase):
         for g in humans:
             self.assertEqual((g["created_by"], g["activated_via"], g["authorized_callers"]),
                              ("Pat Example", "web-ui", ["*"]))
-        self.assertFalse(caselaw.state(self.beta)["on"])  # one case at a time
+        self.assertEqual([g for g in consent.load_grants(self.beta) if g["kind"] == "human"], [])  # one case at a time
         status, _, data = self.api("POST", path, {"on": False})
         self.assertFalse(data["caselaw"]["on"])
-        # Off: no person's grant is left, case cite checking stays off, and the statute default is untouched.
+        self.assertFalse(data["caselaw"]["search_on"])
+        # Off: no person's grant is left, search and case cite checking stay off, and the statute default
+        # is untouched.
         self.assertEqual(sorted((g["provider"], g["kind"]) for g in consent.load_grants(self.alpha)),
-                         sorted([(citelookup.PROVIDER, consent.DECLINED), (statutelookup.PROVIDER, consent.DEFAULT)]))
+                         sorted([(citelookup.PROVIDER, consent.DECLINED), (caselaw.SEARCH_PROVIDER, consent.DECLINED),
+                                 (statutelookup.PROVIDER, consent.DEFAULT)]))
 
     def test_body_cannot_name_the_issuer_or_send_junk(self):
         path = self.case_path("Alpha v. City", "/caselaw")

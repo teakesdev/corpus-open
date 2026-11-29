@@ -29,16 +29,24 @@ grant for them authorizes nothing else. Query text is itself matter-derived;
 passage/document payloads are excluded from any default grant pattern and
 refuse at call time when not granted.
 
-CASE DEFAULTS (2026-11-10): a case nobody has chosen for gets two grants of
-kind "default", one per CASE_DEFAULTS provider, open to every caller and
-covering citation_strings only. `authorize` honors a default grant only for a
-CASE_DEFAULTS provider and endpoint, only for a sensitivity-0 payload, and
-never while that provider has a "declined" record. A person turns a check off
-by writing a declined record (`courtlistener off`, `consent decline`, the
-browser UI's Turn off); `revoke` keeps it, `ensure_defaults` never writes over
-it, and only a person's own grant (write_human_grant) removes it. Agent
-proposals are not a choice: they neither stop nor replace the default. Nothing
-here changes how a person's own grant is checked.
+CASE DEFAULTS (2026-11-10; case law search added 2026-11-25): a case nobody has
+chosen for gets one grant of kind "default" per CASE_DEFAULTS provider, open to
+every caller: the two bare-cite checks (citation_strings only) and CourtListener
+case law search (query_text only). `authorize` honors a default grant only for a
+CASE_DEFAULTS provider and endpoint, only for the payload type CASE_DEFAULTS
+lists for it, never above query_text, and never while that provider has a
+"declined" record. A person turns a check off by writing a declined record
+(`courtlistener off`, `consent decline`, the browser UI's Turn off); `revoke`
+keeps it, `ensure_defaults` never writes over it, and only a person's own grant
+(write_human_grant) removes it. Agent proposals are not a choice: they neither
+stop nor replace the default. Nothing here changes how a person's own grant is
+checked.
+
+consent.json carries a "version" (FILE_VERSION). A file without one was written
+before search was on by default, when `courtlistener off` turned search and case
+cite checking off together but could record only the case cites. Reading such a
+file carries that off over to search (_carry_old_off), so upgrading the kit never
+turns on a search a person turned off.
 """
 import datetime as _dt
 import json
@@ -48,17 +56,24 @@ SENSITIVITY = {"citation_strings": 0, "query_text": 1, "passage_text": 2, "docum
 ANY_CALLER = "*"
 DEFAULT, DECLINED = "default", "declined"  # grant kinds besides "human" and "agent"
 DEFAULT_ISSUER, DEFAULT_VIA = "matter-kit default", "case-default"
-# The bare-citation checks a case gets until a person turns them off: provider -> (endpoints, daily
-# budget). Each carries citation_strings and nothing else. matterkit.citelookup and
-# matterkit.statutelookup name the same providers and endpoints (a test keeps them in step); they are
-# spelled out here so this module imports nothing of the kit's.
+# What a case gets until a person turns it off: provider -> (endpoints, daily budget, payload types).
+# The two bare-citation checks carry citation_strings and nothing else; CourtListener case law search
+# carries query_text (search words, which can describe the facts) and nothing else. matterkit.citelookup,
+# matterkit.statutelookup and matterkit.caselaw name the same providers and endpoints (a test keeps
+# them in step); they are spelled out here so this module imports nothing of the kit's.
 CASE_DEFAULTS = {
-    "courtlistener-citation-lookup": (["www.courtlistener.com/api/rest/v4/citation-lookup/"], 100),
-    "corpus-statute-lookup": (["corpuslaw.us"], 50),
+    "courtlistener-citation-lookup": (["www.courtlistener.com/api/rest/v4/citation-lookup/"], 100,
+                                      ["citation_strings"]),
+    "corpus-statute-lookup": (["corpuslaw.us"], 50, ["citation_strings"]),
+    "courtlistener-free": (["www.courtlistener.com"], 500, ["query_text"]),
 }
-TURN_ON_HINT = ("Checking bare case and statute cites is on for a case until a person turns it off; case law "
-                "search, and anything else, needs a person to turn it on. To turn case law lookups on: in "
-                "Matter Kit's browser window open the case, then Case law lookups, then Turn on case law search; "
+DEFAULT_MAX_PAYLOAD = "query_text"  # no default ever carries passage or document text
+FILE_VERSION = 2  # consent.json's format; a file without a version is read through _carry_old_off
+# An off that an older kit could record for only one of two providers it turned off together.
+_OLD_OFF_CARRIES = {"courtlistener-citation-lookup": "courtlistener-free"}
+TURN_ON_HINT = ("Checking bare case and statute cites, and case law search, are on for a case until a person "
+                "turns them off; anything else needs a person to turn it on. To turn case law lookups back on: "
+                "in Matter Kit's browser window open the case, then Case law lookups, then the Turn on button; "
                 "or run `matter.py courtlistener on <case folder>`.")
 
 
@@ -87,7 +102,29 @@ def load_grants(matter_dir: str) -> list[dict]:
     if not isinstance(data, dict):
         return []
     grants = data.get("grants", [])
-    return [g for g in grants if isinstance(g, dict)]
+    if not isinstance(grants, list):
+        return []
+    grants = [g for g in grants if isinstance(g, dict)]
+    version = data.get("version")
+    if not isinstance(version, int) or isinstance(version, bool) or version < FILE_VERSION:
+        grants = _carry_old_off(grants)
+    return grants
+
+
+def _carry_old_off(grants: list[dict]) -> list[dict]:
+    """A file from before search was on by default: its case-cite off (the old `courtlistener off`,
+    which turned search off too) also keeps search off, unless the file records a choice about search
+    itself. In memory only; the next save writes it down."""
+    out = list(grants)
+    for recorded, carried in _OLD_OFF_CARRIES.items():
+        off = next((g for g in grants if g.get("provider") == recorded and g.get("kind") == DECLINED), None)
+        if off is None or any(g.get("provider") == carried and g.get("kind") in ("human", DEFAULT, DECLINED)
+                              for g in grants):
+            continue
+        out.append({"provider": carried, "kind": DECLINED, "created_by": off.get("created_by"),
+                    "created_at": off.get("created_at"), "activated_via": off.get("activated_via"),
+                    "carried_from": recorded})
+    return out
 
 
 def _today_usage(matter_dir: str, provider: str) -> int:
@@ -155,10 +192,13 @@ def authorize(matter_dir: str, provider: str, endpoint: str, payload_type: str,
             refusals.append(f"payload {payload_type!r} outside grant scope")
             continue
         if g.get("kind") == DEFAULT:
-            # The case's own default: bare citations to a CASE_DEFAULTS endpoint, every caller,
-            # and only while no person has turned it off. Never anything a person issued.
-            if endpoint not in CASE_DEFAULTS.get(provider, ([], 0))[0] or SENSITIVITY[payload_type] != 0:
-                refusals.append("a case's default covers bare citations only")
+            # The case's own default: what CASE_DEFAULTS lists for the provider (bare citations, or
+            # search words for case law search) to its endpoint, every caller, and only while no
+            # person has turned it off. Never anything a person issued, never passages or documents.
+            endpoints, _budget, payloads = CASE_DEFAULTS.get(provider, ([], 0, []))
+            if (endpoint not in endpoints or payload_type not in payloads
+                    or SENSITIVITY[payload_type] > SENSITIVITY[DEFAULT_MAX_PAYLOAD]):
+                refusals.append("a case's default covers only bare citations and case law search words")
                 continue
             if turned_off:
                 continue  # the declined record speaks for itself below
@@ -201,7 +241,7 @@ def save_grants(matter_dir: str, grants: list[dict]) -> None:
     path = consent_path(matter_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
-        json.dump({"grants": grants}, f, indent=2)
+        json.dump({"version": FILE_VERSION, "grants": grants}, f, indent=2)
         f.write("\n")
 
 
@@ -328,10 +368,10 @@ def ensure_defaults(matter_dir: str, providers=None, note: bool = True) -> list[
     grants = load_grants(matter_dir)
     written = []
     for provider in (CASE_DEFAULTS if providers is None else providers):
-        endpoints, budget = CASE_DEFAULTS[provider]
+        endpoints, budget, payloads = CASE_DEFAULTS[provider]
         if any(g.get("provider") == provider and g.get("kind") in ("human", DEFAULT, DECLINED) for g in grants):
             continue
-        g = {"provider": provider, "endpoints": list(endpoints), "payload_types": ["citation_strings"],
+        g = {"provider": provider, "endpoints": list(endpoints), "payload_types": list(payloads),
              "daily_budget": budget, "created_by": DEFAULT_ISSUER, "kind": DEFAULT,
              "authorized_callers": [ANY_CALLER], "created_at": now_iso(), "activated_via": DEFAULT_VIA,
              "status": "active"}
@@ -345,7 +385,7 @@ def ensure_defaults(matter_dir: str, providers=None, note: bool = True) -> list[
             for g in written:
                 f.write(json.dumps({"ts": g["created_at"], "event": "case-default-written",
                                     "grant_provider": g["provider"], "endpoint": g["endpoints"][0],
-                                    "payload_type": "citation_strings"}) + "\n")
+                                    "payload_type": g["payload_types"][0]}) + "\n")
     return written
 
 
