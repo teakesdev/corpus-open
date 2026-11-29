@@ -7,6 +7,18 @@ version below names the state of `main` between two bumps, not a download.
 Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Commit ids are on
 `main`.
 
+## [Unreleased]
+
+### Added
+
+- **formbook export.** `matter.py formbook export` writes a Markdown draft that passed brief
+  check as the input file of a [formbook](https://github.com/davidawad/formbook) court template
+  (David Awad and contributors, GPL-3.0), and `matter.py formbook caption` writes the caption
+  file to fill in. First template: the S.D. Miss. memorandum brief in support of a motion. The
+  export refuses a draft brief check blocks, renders nothing and copies no formbook file; you
+  render it with `just render-filing` in your own formbook checkout. A `pro_se` caption option
+  signs without a bar number or firm.
+
 ## [0.7.0] (2026-11-28)
 
 ### Added

@@ -557,6 +557,53 @@ subheading, and one naming a non-fact section ("2. Argument.") ends it. A fact
 section never narrows: "I. FACTS" stays open through "A." and "B." subsections
 until a heading at its own level or higher.
 
+## Formatting a brief for the court (formbook)
+
+`matter.py formbook export` turns a Markdown draft that passed brief check into
+the input file of a [formbook](https://github.com/davidawad/formbook) court
+template. formbook (David Awad and contributors, GPL-3.0) is a separate project:
+Typst templates that lay a filing out the way one court's rules ask. Corpus Open
+copies none of its files and renders nothing; you render the exported file in
+your own formbook checkout. formbook's templates are machine-checked against
+filed examples, not reviewed by a lawyer, and they check neither arguments nor
+cites.
+
+One template so far: the memorandum brief in support of a motion in the U.S.
+District Court for the Southern District of Mississippi (`--court mssd --doc
+motion-brief`, the defaults).
+
+```bash
+python3 matter.py formbook caption ~/cases/my-case     # writes Drafts/formbook/caption.json to fill in
+python3 matter.py formbook export ~/cases/my-case Drafts/response.md
+# then, in your formbook checkout:
+just render-filing courts/fifth-circuit/mississippi/federal/southern-district/motion-brief \
+  ~/cases/my-case/Drafts/formbook/response.mssd-motion-brief.md response.pdf
+```
+
+The export runs brief check first, with the same options (`--offline`,
+`--mode`, `--no-pdftotext`), and refuses a draft with any blocking finding.
+Items brief check leaves for a person are listed, and the export goes ahead.
+
+The caption file is JSON: `case_number`, `division` (optional), `parties`
+(each `{"names": [...], "designation": "PLAINTIFF"}`), `brief_title`
+(optional when the draft starts with a single `# ` title), `signature`
+(`date`, `signer`, `bar_no`, `firm`, `address` as a list of lines,
+`telephone`, `fax` ("None" if you have none), `email`) and `certificate`
+(`date`, `text`; the signer comes from `signature`). `formbook caption` fills
+the parties from the case and example text everywhere else, and the export
+refuses while any example text is left. `"pro_se": true` signs as
+"NAME, PRO SE" with no bar number or firm: the template is written for lawyers
+(L.U.Civ.R. 11(a)), so check that block against the court's rules.
+
+In the body the export drops HTML comments and fact tags, takes a lone first
+`# ` heading as the title and moves the other headings up a level, renumbers
+footnotes 1, 2, 3, escapes star pages (`at \*3`), and puts in italics the case
+name in front of each full case cite (L.U.Civ.R. 7(b)(5)(C)). Short forms,
+signals and "Id." stay as written. It refuses tables, images, raw HTML, code
+blocks and headings deeper than three levels. This template has no table of
+contents or table of authorities. The output goes to `Drafts/formbook/` and is
+never replaced without `--force`.
+
 ## Checking a filing for private information (Rule 5.2)
 
 ```bash
@@ -939,6 +986,7 @@ explained. `matter.py <command> -h` prints its options.
 | `matter.py timeline` | dated facts oldest first, each quote checked now | [Case timeline](#case-timeline-dated-facts) |
 | `matter.py amend add` · `list` · `set` | changes queued for the next amended pleading | [Changes for the next amended pleading](#changes-for-the-next-amended-pleading) |
 | `matter.py brief check` | check a draft's record cites, quotations and authorities | [Checking a brief](#checking-a-brief-before-it-is-filed) |
+| `matter.py formbook caption` · `formbook export` | a brief-checked draft as the input of a formbook court template (S.D. Miss. motion brief); renders nothing | [Formatting a brief](#formatting-a-brief-for-the-court-formbook) |
 | `matter.py privacy check` | Rule 5.2 filing privacy check, masked report | [Rule 5.2](#checking-a-filing-for-private-information-rule-52) |
 | `matter.py cite extract` · `list` · `lookup` | cites found in a document; case cites checked on CourtListener | [Citations](#citations-and-stages-v02-rfc-0001), [cited cases](#checking-that-cited-cases-exist) |
 | `matter.py city` | set the case's city for city code cites; `--list` finds a code | `python3 matter.py city ~/cases/my-case TX-AUSTIN`; [City code cites](#city-code-cites) |
