@@ -7,7 +7,7 @@ version below names the state of `main` between two bumps, not a download.
 Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Commit ids are on
 `main`.
 
-## [0.7.0] (unreleased)
+## [0.7.0] (2026-11-28)
 
 ### Added
 
@@ -152,7 +152,7 @@ steps:
 - Trigger deadlines that count Fed. R. Civ. P. 6(a) and 6(d) days, cite lookup against
   CourtListener, brief check on Word and PDF drafts, and the leak scanner (2026-11-01).
 
-[0.7.0]: https://github.com/teakesdev/corpus-open/compare/1d5d29f...main
+[0.7.0]: https://github.com/teakesdev/corpus-open/compare/1d5d29f...v0.7.0
 [0.6.0]: https://github.com/teakesdev/corpus-open/commit/c83d285
 [0.5.0]: https://github.com/teakesdev/corpus-open/commit/bb7d176
 [0.4.0]: https://github.com/teakesdev/corpus-open/commit/dbbc75d
