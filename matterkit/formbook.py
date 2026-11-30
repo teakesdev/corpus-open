@@ -124,13 +124,13 @@ def caption_skeleton(conn, template: Template) -> dict:
                       "address": ["Street address", "City, MS 00000"], "telephone": "(000) 000-0000",
                       "fax": "None", "email": "you@example.com"},
         "certificate": {"date": "January 1, 2027",
-                        "text": "I hereby certify that on January 1, 2027, I ..."},
+                        "text": "I hereby certify that on January 1, 2027, I mailed a copy of the foregoing by United States mail to ..."},
     }
 
 
 PLACEHOLDERS = {"3:26-cv-00000-XXX-XXX", "PLAINTIFF NAME", "DEFENDANT NAME", "MEMORANDUM BRIEF IN SUPPORT OF ...",
                 "1st day of January, 2027", "Your Name", "Street address", "City, MS 00000", "(000) 000-0000",
-                "you@example.com", "January 1, 2027", "I hereby certify that on January 1, 2027, I ..."}
+                "you@example.com", "January 1, 2027", "I hereby certify that on January 1, 2027, I mailed a copy of the foregoing by United States mail to ..."}
 
 
 def _placeholders(v, path="") -> list:
@@ -205,9 +205,12 @@ def check_caption(cap: dict, template: Template, title_from_draft: str | None) -
             sig["bar_no"] = PRO_SE_BAR_NO
         if "firm" not in sig:
             sig["firm"] = ""
-        notes.append("pro se: the signature block reads \"<NAME>, PRO SE\" in place of a bar number. The "
-                     "template is written for attorneys (L.U.Civ.R. 11(a)); check the block against the "
-                     "court's rules for a party without a lawyer.")
+        notes.append("pro se: L.U.Civ.R. 11(a) asks a party without a lawyer for name, address, telephone, fax "
+                     "and e-mail, and no bar number; the block reads \"<NAME>, PRO SE\" in its place. In S.D. "
+                     "Miss. a pro se party files on paper, not through ECF (Administrative Procedures, March 2025, "
+                     "1.E and 6.A.3), so sign the printed page by hand: the template prints \"s/ <name>\", the "
+                     "electronic-filing form. The certificate of service should say how you served each party "
+                     "(for example by U.S. mail), not that the clerk's ECF system sent notice.")
     for k in template.signature_keys:
         v = sig.get(k)
         if k == "address":

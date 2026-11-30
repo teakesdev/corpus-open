@@ -95,7 +95,7 @@ class ExportTest(Base):
         self.assertIn('    - names: ["PAT EXAMPLE"]', lines)
         self.assertIn('      designation: "PLAINTIFF"', lines)
         self.assertIn('brief_title: "Plaintiff\'s Memorandum Brief in Opposition to the Motion to Dismiss"', lines)
-        self.assertIn('  bar_no: "Pro Se"', lines)  # pro se fills what L.U.Civ.R. 11(a) asks a lawyer for
+        self.assertIn('  bar_no: "Pro Se"', lines)  # a bar number is for counsel only (L.U.Civ.R. 11(a)); this fills the template's field
         self.assertIn('  firm: ""', lines)
         self.assertIn('  address: ["100 Example Street", "Exampleton, MS 39000"]', lines)
         cert = lines.index("certificate:")
@@ -172,6 +172,11 @@ class RefusalTest(Base):
         msg = str(cm.exception)
         for frag in ("unknown field 'colour'", "signature.bar_no", "signature.firm"):
             self.assertIn(frag, msg)
+
+    def test_pro_se_note_says_to_file_on_paper_and_sign_by_hand(self):
+        note = next(n for n in self.export().notes if n.startswith("pro se"))
+        for frag in ("no bar number", "files on paper", "sign the printed page by hand", "how you served"):
+            self.assertIn(frag, note)
 
     def test_a_lawyer_caption_needs_no_pro_se(self):
         sig = dict(CAPTION["signature"], bar_no="MSB# 100000", firm="EXAMPLE LAW, PLLC")

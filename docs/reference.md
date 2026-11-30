@@ -592,8 +592,12 @@ The caption file is JSON: `case_number`, `division` (optional), `parties`
 (`date`, `text`; the signer comes from `signature`). `formbook caption` fills
 the parties from the case and example text everywhere else, and the export
 refuses while any example text is left. `"pro_se": true` signs as
-"NAME, PRO SE" with no bar number or firm: the template is written for lawyers
-(L.U.Civ.R. 11(a)), so check that block against the court's rules.
+"NAME, PRO SE" with no bar number or firm. L.U.Civ.R. 11(a) asks a party
+without a lawyer for name, address, telephone, fax and e-mail, and no bar
+number. In S.D. Miss. a pro se party files on paper, not through ECF
+(Administrative Procedures for Electronic Case Filing, March 2025, 1.E), so
+sign the printed page by hand where the template prints "s/ name", and say in
+the certificate of service how you served each party (for example by mail).
 
 In the body the export drops HTML comments and fact tags, takes a lone first
 `# ` heading as the title and moves the other headings up a level, renumbers
