@@ -306,6 +306,35 @@ class TestGuard(PluginCase):
         self.assertIn("Carson", res.rows[1].detail)
         self.assertEqual(rec.calls, [])
 
+    def test_jackson_requires_a_matching_case_city_before_lookup(self):
+        self.grant_all()
+        rec = self.answer([])
+        cite = "Jackson City Code § 2-1"
+        for case_city in (None, "TX-AUSTIN"):
+            if case_city:
+                municipal.set_case_city(self.dir, case_city, "ty", "test")
+            res = self.check(cite)
+            self.assertEqual(res.rows[0].outcome, "NOT LOOKED UP")
+            for code in ("MI-JACKSON", "MS-JACKSON", "TN-JACKSON", "WY-JACKSON"):
+                self.assertIn(code, res.rows[0].detail)
+        self.assertEqual(rec.calls, [])
+        municipal.set_case_city(self.dir, "MI-JACKSON", "ty", "test")
+        self.check(cite)
+        self.assertEqual(rec.calls, [{"query": cite, "limit": statutelookup.LIMIT,
+                                      "jurisdiction": "MI-JACKSON"}])
+
+    def test_refreshed_snapshot_scopes_canton_and_excludes_placeholders(self):
+        self.grant_all()
+        rec = self.answer([])
+        municipal.set_case_city(self.dir, "MS-CANTON", "ty", "test")
+        self.check("Canton City Code § 2-1")
+        self.assertEqual(rec.calls[0]["jurisdiction"], "MS-CANTON")
+        with self.assertRaises(ValueError):
+            municipal.set_case_city(self.dir, "MS-OCEANSPRINGS", "ty", "test")
+        res = self.check("Ocean Springs City Code § 2-1")
+        self.assertEqual(res.rows[0].outcome, "NOT LOOKED UP")
+        self.assertEqual(len(rec.calls), 1)
+
     def test_search_that_did_not_finish_is_not_a_miss(self):
         self.grant_all()
         self.answer([("25-2-551", PARTIAL), ("89-7-27", PARTIAL)])
