@@ -272,7 +272,7 @@ class TestCitationGuard(PluginCase):
         self.grant_all()
         p = self.plugin(secrets={"COURTLISTENER_TOKEN": TOKEN})
         block = p.on_reply(response_text=REPLY)[len(REPLY):]
-        self.assertIn("Citation check: 2 of 4 to check by hand", block)
+        self.assertIn("Citation check: 2 flagged · 2 matched", block)
         self.assertIn("✓ **FOUND** · [Smith v. Jones, 123 F.4th 456](https://www.courtlistener.com/opinion/9001/", block)
         self.assertIn("**NOT FOUND** · Doe v. Roe Corp., 501 U.S. 1001", block)
         self.assertIn("✓ **IN CORPUS** · [Miss. Code Ann. § 89-7-27]"

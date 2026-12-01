@@ -127,7 +127,7 @@ class TestNoLookup(GuardCase):
     def test_the_block_prints_it_as_a_problem_first(self):
         block = guard.render(guard.check_text(DRAFT, lookup=False))
         lines = block.splitlines()
-        self.assertIn("**Citation check: 1 of 3 to check by hand**", lines)
+        self.assertIn("**Citation check: 1 flagged · 2 not looked up**", lines)
         first = [ln for ln in lines if ln.startswith("- ")][0]
         self.assertEqual(first, f"- ⚠ **NO SUCH VOLUME** · Harlow v. Demo Freight Lines, Inc., {HARLOW}: {SENTENCE}")
         self.assertNotIn("fake", block.lower())
@@ -238,7 +238,7 @@ class TestPlugin(GuardCase):
     def test_matter_check_with_lookups_off(self):
         out = self.plugin(citation_guard="local").command(f"check {DRAFT_REL}")
         self.assertIn(f"- ⚠ **NO SUCH VOLUME** · Harlow v. Demo Freight Lines, Inc., {HARLOW}: {SENTENCE}", out)
-        self.assertIn("**Citation check: 1 of 3 to check by hand**", out)
+        self.assertIn("**Citation check: 1 flagged · 2 not looked up**", out)
 
     def test_matter_check_with_no_key(self):
         out = self.plugin().command(f"check {DRAFT_REL}")

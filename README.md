@@ -35,11 +35,11 @@ Then, in Hermes, type these two lines:
 `/matter demo` makes a practice case in `~/cases/corpus-open-demo`. Nothing in it is real. Its
 draft has three planted mistakes: a case that does not exist, a quotation that is not in the
 record, and a real quotation cited to the wrong page. `/matter check` finds all three. It needs
-no account and no key. These lines are from a real run; `...` stands for the draft's two real
+no account and no key. With citation checks set to local, `...` stands for the draft's two real
 cites and the notes under them:
 
 ```
-Citation check: 1 of 3 to check by hand
+Citation check: 1 flagged · 2 not looked up
 - ⚠ NO SUCH VOLUME · Harlow v. Demo Freight Lines, Inc., 812 F.4th 1099: F.4th has no volume 812 (it had about 161 volumes in November 2025). This cite is likely made up or mistyped. Check it by hand.
 ...
 Quotations and page cites: 2 of 3 to fix
@@ -160,6 +160,10 @@ python3 matter.py ui ~/cases/my-case         # the same case in a browser, on th
 One difference matters. The checks that run on every turn and can refuse a write are Hermes
 hooks. Another client gets the same tools and commands, but there the AI decides when to call
 them, and no check runs on its own.
+
+In the local browser, open **Review an order** to register a scheduling order, read each page,
+and save its stated dates. Each date saved this way links from **Deadlines** back to the original page.
+PDF review uses Poppler on your computer. Plain text and Markdown work without it.
 
 ## Reference
 

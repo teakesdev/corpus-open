@@ -32,7 +32,7 @@ NEXT = {
     "papers": 'Next: papers. Copy them into Filings or Evidence; say "register my files".',
     "cites": "Next: cite checks. /matter grant shows what is sent and how to turn them on.",
 }
-COMPLETE = "Next: nothing is missing from intake. Type /matter to see the case."
+COMPLETE = "Your case folder is set up."
 
 
 class Step(NamedTuple):
@@ -42,6 +42,9 @@ class Step(NamedTuple):
     detail: str
     sub: str = ""     # a second line under the step (the next deadline), or ""
     needed: bool = True  # False: shown, but intake is complete without it
+
+    follow_up: str = ""
+    overdue: bool = False
 
 
 def _plural(n: int, one: str, many: str | None = None) -> str:
@@ -61,7 +64,8 @@ def _facts(conn) -> Step:
         return Step("facts", "What happened", False, "no facts recorded yet")
     bare = sum(1 for r in rows if r["unsupported"])
     tail = f"{bare} with no source yet" if bare else "each with a source"
-    return Step("facts", "What happened", True, f"{_plural(len(rows), 'fact')} recorded, {tail}")
+    return Step("facts", "What happened", True, f"{_plural(len(rows), 'fact')} recorded, {tail}",
+                follow_up="Find a source for the unsupported facts." if bare else "")
 
 
 def _dates(conn, today: _dt.date) -> Step:
@@ -81,7 +85,14 @@ def _dates(conn, today: _dt.date) -> Step:
     ahead = sorted((d, r["label"]) for r in rows
                    if (d := dl.parse_date(r["due_date"])) is not None and d >= today)
     sub = f"next: {ahead[0][0].isoformat()} {ahead[0][1]}" if ahead else ""
-    return Step("dates", "Deadlines", True, ", ".join(parts), sub)
+    follow_up = ""
+    if overdue:
+        follow_up = "Review the overdue date against its source."
+    elif any(r["verification_status"] != "verified-official" for r in rows):
+        follow_up = "Check the unconfirmed dates against their sources."
+    elif waiting:
+        follow_up = "Check which event starts the waiting deadline."
+    return Step("dates", "Deadlines", True, ", ".join(parts), sub, follow_up=follow_up, overdue=bool(overdue))
 
 
 def _papers(conn) -> Step:
@@ -138,10 +149,14 @@ def steps(matter_dir: str, today: _dt.date | None = None, guard_mode: str = "loo
 
 
 def next_line(items: list[Step]) -> str:
-    for s in items:
-        if s.needed and not s.done:
-            return NEXT.get(s.key, COMPLETE)
-    return COMPLETE
+    missing = next((s for s in items if s.needed and not s.done), None)
+    dates = next((s for s in items if s.key == "dates"), None)
+    if missing:
+        if dates and dates.overdue:
+            return "Next: " + dates.follow_up
+        return NEXT.get(missing.key, COMPLETE)
+    follow_up = (dates and dates.follow_up) or next((s.follow_up for s in items if s.follow_up), "")
+    return f"{COMPLETE} {follow_up or 'Type /matter to see the case.'}"
 
 
 def _fit(line: str) -> str:

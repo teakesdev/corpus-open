@@ -224,3 +224,11 @@ tr.overdue td:first-child { color: var(--alarm); font-weight: 600; }
   .source-row { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+.order-review { display: grid; grid-template-columns: minmax(0, 3fr) minmax(17rem, 2fr); gap: 1.5rem; align-items: start; }
+.order-page { width: 100%; height: auto; border: 1px solid var(--rule); }
+.order-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.order-form { display: grid; gap: .8rem; padding: 1rem; background: var(--surface); border: 1px solid var(--rule); }
+.order-form [hidden] { display: none; }
+.order-form label > :is(input:not([type=checkbox]), textarea) { display: block; width: 100%; }
+@media (max-width: 760px) { .order-review { grid-template-columns: 1fr; } }
