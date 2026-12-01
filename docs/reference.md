@@ -61,6 +61,7 @@ a case, and subcases show under their parent. In the browser you can:
 - create a case;
 - add files by dragging them in, or register files you copied into the folder;
 - check that no file has changed;
+- review a scheduling order and save stated dates, with a link back to each source page;
 - see deadlines, with any that have passed shown first;
 - add facts with a label and the document and page they come from;
 - keep the list of changes for the next amended pleading (the "Next amendment"
@@ -72,8 +73,15 @@ a case, and subcases show under their parent. In the browser you can:
   key (the "Case law lookups" tab; see below);
 - read, copy or save the counsel packet.
 
-Everything else, including adding or changing deadlines, stays in the CLI for
-now. In the browser page, Word and PDF drafts still need a `.txt` copy before
+Under **Review an order**, choose a registered document or drop a PDF, Markdown, or plain text
+file into Filings. PDF review uses the local Poppler tools `pdfinfo`, `pdftotext`, and
+`pdftoppm`. Text files can mark pages with a form feed or `<!-- PAGEBREAK -->`.
+Read the page, choose or transcribe a calendar date, and record who must act and what the
+order asks them to do. Check the confirmation box and save each date individually. For a
+scanned PDF, read the displayed page image. Relative instructions stay on the page until
+the event and rule can be checked. Saving creates an ordinary unverified deadline and
+records the operator and source. Open its page link under **Deadlines** to review the same
+registered version later. Other deadline additions and updates are available in the CLI. In the browser page, Word and PDF drafts still need a `.txt` copy before
 brief check can read them; the command line reads `.docx` and `.pdf` drafts
 directly (see "Word and PDF drafts" below).
 
@@ -1024,7 +1032,7 @@ still works.
 
 ## Status
 
-Version 0.7.1 (see [CHANGELOG.md](../CHANGELOG.md)). Still young: the case store's schema may
+Version 0.8.0 (see [CHANGELOG.md](../CHANGELOG.md)). Still young: the case store's schema may
 change between versions; file hashing is stable.
 
 License: Apache-2.0. Not affiliated with any bar association; nothing here is

@@ -113,7 +113,7 @@ class TestDemoCase(PluginCase):
         self.assertIn("- ✓ Papers: 3 registered, each with a fingerprint", out)
         self.assertIn("- ✓ Cite checks: on for case cites and statutes", out)
         self.assertIn("- ✓ Draft (optional): /matter check Drafts/response_draft_synthetic.md", out)
-        self.assertIn(intake.COMPLETE, out)
+        self.assertIn("Your case folder is set up. Review the overdue date against its source.", out)
         self.assertNotIn("- · ", out)
         fits(self, out)
 
@@ -187,7 +187,7 @@ class TestNextLine(PluginCase):
         items = intake.steps(self.dir, today=TODAY)
         # Only the optional draft is left, and intake does not wait for it.
         self.assertFalse(by_key(items)["draft"].done)
-        self.assertEqual(intake.next_line(items), intake.COMPLETE)
+        self.assertIn("waiting deadline", intake.next_line(items))
 
     def test_only_overdue_deadlines_have_no_next_line(self):
         conn = store.connect(self.dir)

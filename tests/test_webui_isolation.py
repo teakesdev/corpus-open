@@ -4,6 +4,7 @@ a loopback-only socket harness while the parent drives every API route.
 Design: docs/superpowers/specs/2026-10-31-local-frontend-design.md §4, §6 task 6. Synthetic data only.
 Run: python3 -m unittest discover -s tests -v
 """
+import hashlib
 import http.client
 import json
 import os
@@ -113,7 +114,9 @@ class TestUiUnderHarness(unittest.TestCase):
         cid = {c["rel"]: c["id"] for c in cases.discover(self.ws)}["Alpha v. City"]
         c = f"/cases/{cid}"
         with open(os.path.join(self.alpha, "Correspondence", "letter.txt"), "w") as f:
-            f.write("synthetic letter\n")
+            f.write("Respond by January 8, 2027.")
+        digest = hashlib.sha256(b"Respond by January 8, 2027.").hexdigest()
+        page = c + f"/orders/{digest}/1"
         status, made = self.call("POST", c + "/amendments", {"text": "Synthetic change"})
         self.assertEqual(status, 200, made)
         item = made["amendment"]["id"]
@@ -122,6 +125,9 @@ class TestUiUnderHarness(unittest.TestCase):
                  ("GET", c + "/status", None, None), ("GET", c + "/documents", None, None),
                  ("POST", c + "/verify", {}, None), ("POST", c + "/scan", {}, None),
                  ("PUT", c + "/files?folder=Evidence&name=upload.txt", None, b"synthetic upload\n"),
+                 ("GET", page, None, None),
+                 ("POST", page + "/dates", {"date": "2027-01-08", "instruction": "Respond",
+                                            "actor": "Both parties", "confirmed": True}, None),
                  ("GET", c + "/deadlines?all=1", None, None), ("GET", c + "/facts", None, None),
                  ("POST", c + "/facts", {"text": "Synthetic fact", "status": "UNKNOWN"}, None),
                  ("GET", c + "/drafts", None, None),
@@ -133,7 +139,7 @@ class TestUiUnderHarness(unittest.TestCase):
                  ("GET", c + "/caselaw", None, None), ("POST", c + "/caselaw", {"on": True}, None),
                  ("POST", "/courtlistener-key", {"key": "0123456789abcdef0123456789abcdef01234567"}, None)]
         # every route in the table is exercised here
-        exercised = {(m, re.sub(r"\?.*$", "", p).replace(c, webui.CASE).replace(item, webui.ITEM))
+        exercised = {(m, re.sub(r"\?.*$", "", p).replace(page, webui.ORDER_PAGE).replace(c, webui.CASE).replace(item, webui.ITEM))
                      for m, p, _, _ in calls}
         self.assertEqual(exercised, {(m, p) for m, p, _, _ in webui.ROUTES})
         for method, path, body, raw in calls:

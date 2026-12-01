@@ -200,6 +200,7 @@ def route_samples(case_id):
     """One concrete request per API route, for 'every route' tests."""
     out = []
     for method, pattern, _, _ in webui.ROUTES:
+        pattern = pattern.replace(webui.ORDER_PAGE, webui.CASE + "/orders/" + "0" * 64 + "/1")
         path = webui.API + pattern.replace(webui.CASE, f"/cases/{case_id}").replace(webui.ITEM, "am_000000000000")
         if method == "PUT":
             path += "?folder=Evidence&name=x.txt"

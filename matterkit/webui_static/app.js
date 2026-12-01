@@ -12,7 +12,7 @@ const LABELS = [
 const LABEL_NAME = Object.fromEntries(LABELS.map(([k, name]) => [k, name]));
 const TABS = [
   ["overview", "Overview"], ["documents", "Documents"], ["facts", "Facts"], ["amend", "Next amendment"],
-  ["deadlines", "Deadlines"], ["brief", "Brief check"], ["caselaw", "Case law lookups"], ["packet", "Packet"],
+  ["deadlines", "Deadlines"], ["orders", "Review an order"], ["brief", "Brief check"], ["caselaw", "Case law lookups"], ["packet", "Packet"],
 ];
 const LAYER_NAMES = { "30s": "30-second view", "3min": "3-minute view", "15min": "15-minute view" };
 
@@ -287,7 +287,7 @@ async function render() {
   main.append(banner, panel);
   pastDueBanner(banner, c.id);
   const views = { overview: viewOverview, documents: viewDocuments, facts: viewFacts, amend: viewAmend,
-                  deadlines: viewDeadlines, brief: viewBrief, caselaw: viewCaselaw, packet: viewPacket };
+                  deadlines: viewDeadlines, orders: viewOrder, brief: viewBrief, caselaw: viewCaselaw, packet: viewPacket };
   try {
     await views[state.tab](panel, c, alive);
   } catch (ex) {
@@ -670,7 +670,7 @@ function amendForm(c, facts, documents, alive) {
   return form;
 }
 
-// --- deadlines (read-only in this version) ---
+// --- deadlines ---
 async function viewDeadlines(panel, c) {
   const { deadlines } = await api("GET", `/cases/${c.id}/deadlines?all=1`);
   const box = el("div", { class: "wrap" });
@@ -678,12 +678,121 @@ async function viewDeadlines(panel, c) {
   else box.append(el("table", {}, el("thead", {}, el("tr", {}, ["Due", "What", "How sure", "Rule", "State"].map((h) => el("th", { scope: "col", text: h })))),
     el("tbody", {}, deadlines.map((d) => el("tr", { class: d.overdue ? "overdue" : null },
       el("td", { class: "num", text: fmtDate(d.due_date) + (d.overdue ? " (passed)" : "") }),
-      el("td", { text: d.label }),
+      el("td", {}, d.label, d.order && el("div", { class: "hint", text: d.order.actor })),
       el("td", { text: `${d.confidence === "hard" ? "Firm date" : "Estimate"}, ${VERIFICATION[d.verification] || d.verification}` }),
-      el("td", { text: d.rule_source || "" }),
+      el("td", {}, d.order ? el("a", { href: orderHref(c.id, d.order.sha256, d.order.page),
+        text: d.rule_source + (d.order.stated_date === d.due_date ? "" : " (original date " + d.order.stated_date + ")") })
+        : d.rule_source || ""),
       el("td", { text: d.state }))))));
   panel.append(el("section", {}, el("h2", { text: "Deadlines" }),
-    el("p", { class: "lede", text: "Dates here are only as good as their source. Check every date against the court's order or rule before you rely on it. Adding and changing deadlines isn't in this version yet." }), box));
+    el("p", { class: "lede", text: "Dates here are only as good as their source. Check every date against the court's order or rule before you rely on it. Open the source to review a date saved from an order." }),
+    el("a", { href: caseHref(c.id, "orders"), text: "Review a scheduling order" }), box));
+}
+
+// --- scheduling orders ---
+const orderHref = (caseId, digest, page) => caseHref(caseId, "orders") + `/${digest}/${page}`;
+
+async function viewOrder(panel, c, alive) {
+  const [, , , , digest, page] = location.hash.split("/");
+  if (digest || page) {
+    if (!/^[a-f0-9]{64}$/.test(digest) || !/^[1-9][0-9]{0,6}$/.test(page))
+      throw new Error("This order page link is incomplete. Choose the order again.");
+    const path = `/cases/${c.id}/orders/${digest}/${page}`;
+    const data = await api("GET", path);
+    if (!alive()) return;
+    const nav = el("nav", { class: "row", "aria-label": "Order pages" },
+      data.page > 1 && el("a", { href: orderHref(c.id, digest, data.page - 1), text: "Previous page" }),
+      el("strong", { text: `Page ${data.page} of ${data.count}` }),
+      data.page < data.count && el("a", { href: orderHref(c.id, digest, data.page + 1), text: "Next page" }));
+    const original = el("section", {}, el("h3", { text: "Original page" }));
+    if (data.image) original.append(el("img", { class: "order-page", src: "data:image/png;base64," + data.image,
+      alt: `Original page ${data.page} of ${data.path}` }));
+    if (data.text.trim()) {
+      const text = el("pre", { class: "order-text", text: data.text });
+      original.append(data.image ? el("details", {}, el("summary", { text: "Read or select the page text" }), text) : text);
+    } else {
+      original.append(el("p", { class: "hint", text: "This page has no readable text layer. Read the image and enter a written date by hand." }));
+    }
+    if (data.conditional.length) original.append(el("h4", { text: "Timing that depends on an event" }),
+      ...data.conditional.map(words => el("blockquote", { text: words })),
+      el("p", { text: "Find the date of the event named in this passage before counting any days." }));
+    panel.append(el("a", { href: caseHref(c.id, "orders"), text: "Choose another order" }),
+      el("h2", { text: data.path }), nav, el("div", { class: "order-review" }, original, orderForm(c, path, data, alive)));
+    return;
+  }
+  const { documents } = await api("GET", `/cases/${c.id}/documents`);
+  if (!alive()) return;
+  const supported = (name) => /\.(pdf|md|txt)$/i.test(name);
+  const files = documents.filter(d => supported(d.rel_path) && !d.rel_path.startsWith("parent:"));
+  const picker = el("input", { type: "file", accept: ".pdf,.md,.txt", id: "order-upload" });
+  const status = el("p", { role: "status" });
+  const upload = async (file) => {
+    if (!file || picker.disabled) return;
+    if (!supported(file.name)) { status.textContent = "Choose a PDF, plain text, or Markdown file."; return; }
+    picker.disabled = true;
+    status.textContent = "Registering the order in Filings…";
+    try {
+      const saved = await api("PUT", `/cases/${c.id}/files?folder=Filings&name=${encodeURIComponent(file.name)}`, undefined, file);
+      if (alive()) go(orderHref(c.id, saved.sha256, 1));
+    } catch (err) { status.textContent = err.message; }
+    finally { picker.disabled = false; picker.value = ""; }
+  };
+  picker.addEventListener("change", () => upload(picker.files[0]));
+  const drop = el("div", { class: "drop" },
+    el("label", { for: "order-upload", text: "Drop or choose a scheduling order" }), picker, status);
+  drop.addEventListener("dragover", e => e.preventDefault());
+  drop.addEventListener("drop", e => { e.preventDefault(); upload(e.dataTransfer.files[0]); });
+  panel.append(el("h2", { text: "Review a scheduling order" }),
+    el("p", { class: "lede", text: "Read each page, identify who must act, and save dates stated by the court." }), drop,
+    el("h3", { text: "Already in this case" }), files.length
+      ? el("ul", {}, files.map(d => el("li", {}, el("a", { href: orderHref(c.id, d.sha256, 1), text: d.rel_path }))))
+      : el("p", { class: "muted", text: "No registered PDF or text orders to choose from." }));
+}
+
+function orderForm(c, path, data, alive) {
+  const choices = Object.entries(data.dates);
+  const manual = el("input", { type: "date", id: "order-date" });
+  const choice = el("select", { id: "order-choice", required: true },
+    choices.length > 0 && el("option", { value: "", text: "Choose a date" }),
+    choices.map(([iso, written]) => el("option", { value: iso, text: written })),
+    el("option", { value: "manual", text: "Enter a date I can read on this page" }));
+  if (!choices.length) choice.value = "manual";
+  const manualField = el("label", { hidden: choice.value !== "manual" }, "Date written on the page", manual);
+  const actor = el("input", { type: "text", required: true, maxlength: 120 });
+  const task = el("textarea", { required: true, maxlength: 500, rows: 2 });
+  const confirm = el("input", { type: "checkbox", required: true });
+  const sync = () => {
+    manualField.hidden = choice.value !== "manual";
+    manual.required = !manualField.hidden;
+    confirm.checked = false;
+  };
+  choice.addEventListener("change", sync);
+  manual.addEventListener("input", () => { confirm.checked = false; });
+  sync();
+  const result = el("p", { role: "status" });
+  const save = el("button", { class: "btn", type: "submit", text: "Save date" });
+  const form = el("form", { class: "order-form" }, el("h3", { text: "Record a date" }),
+    el("label", { for: "order-choice", text: "Calendar date on this page" }), choice, manualField,
+    el("label", {}, "Who must act or attend?", actor), el("label", {}, "What does the order ask them to do?", task),
+    el("p", { class: "hint", text: "If the order says “after service,” first find when service occurred. Leave the date open until the event and counting rule can be checked." }),
+    el("label", {}, confirm, " I checked this page. It states this date for this hearing or task."),
+    save, result, el("a", { href: caseHref(c.id, "deadlines"), text: "View saved deadlines" }));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    const transcribed = choice.value === "manual";
+    const date = transcribed ? manual.value : choice.value;
+    try {
+      await api("POST", path + "/dates", { date, actor: actor.value, instruction: task.value, confirmed: confirm.checked, transcribed });
+      if (!alive()) return;
+      result.textContent = `Saved ${fmtDate(date)} with its link to page ${data.page}. You can record another date.`;
+      form.reset();
+      sync();
+    } catch (err) { result.textContent = err.message; }
+    finally { save.disabled = false; }
+  });
+  return form;
 }
 
 // --- brief check ---

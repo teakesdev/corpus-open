@@ -109,7 +109,7 @@ class TestMatterInTheTerminal(PluginCase):
     def test_the_words_are_the_same(self):
         p = self.demo()
         out = p.command(f"check {DRAFT}", platform="cli")
-        for words in ("Citation check: 1 of 3 to check by hand",
+        for words in ("Citation check: 1 flagged · 2 not looked up",
                       "- ⚠ NO SUCH VOLUME · Harlow v. Demo Freight Lines, Inc., 812 F.4th 1099: F.4th has no volume 812",
                       "- · NOT LOOKED UP · Ashcroft v. Iqbal, 556 U.S. 662",
                       "Quotations and page cites: 2 of 3 to fix", "- ⚠ not found: ", "- ⚠ wrong page: ",
@@ -178,7 +178,7 @@ class TestTheBlockUnderAReply(PluginCase):
             block = self.reply(platform=platform)[1][len(REPLY):]
             self.assertEqual(marks(block), [], platform)
             self.assertNotIn("](", block, platform)
-            for words in ("\n\n---\nCitation check: 2 of 4 to check by hand\n",
+            for words in ("\n\n---\nCitation check: 2 flagged · 2 matched\n",
                           "- ✓ FOUND · Smith v. Jones, 123 F.4th 456 <https://www.courtlistener.com/opinion/9001/",
                           "- ⚠ NOT FOUND · Doe v. Roe Corp., 501 U.S. 1001",
                           "- ✓ IN CORPUS · Miss. Code Ann. § 89-7-27 "
@@ -219,7 +219,7 @@ class TestTheBlockUnderAReply(PluginCase):
             text = f.read()
         block = p.on_reply(response_text=text, platform="cli")[len(text):]
         self.assertEqual(marks(block), [])
-        self.assertIn("Citation check: 1 of 3 to check by hand", block)
+        self.assertIn("Citation check: 1 flagged · 2 not looked up", block)
         self.assertIn("- ⚠ NO SUCH VOLUME · Harlow v. Demo Freight Lines, Inc., 812 F.4th 1099: "
                       "F.4th has no volume 812", block)
 
