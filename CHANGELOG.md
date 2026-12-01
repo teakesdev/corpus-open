@@ -7,6 +7,14 @@ version below names the state of `main` between two bumps, not a download.
 Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Commit ids are on
 `main`.
 
+## [0.7.1] (2026-12-01)
+
+### Fixed
+
+- Refresh the offline municipal citation map from Corpus coverage (295 to 673 city and county codes).
+  An unqualified Jackson city-code cite now requires a case city instead of defaulting to Mississippi.
+  Unindexed placeholders are still excluded, and no lookup occurs for unresolved citations.
+
 ## [0.7.0] (2026-11-28)
 
 ### Added
@@ -156,3 +164,5 @@ steps:
 [0.6.0]: https://github.com/teakesdev/corpus-open/commit/c83d285
 [0.5.0]: https://github.com/teakesdev/corpus-open/commit/bb7d176
 [0.4.0]: https://github.com/teakesdev/corpus-open/commit/dbbc75d
+
+[0.7.1]: https://github.com/teakesdev/corpus-open/compare/v0.7.0...v0.7.1
