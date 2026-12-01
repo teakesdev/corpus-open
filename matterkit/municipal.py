@@ -1,6 +1,6 @@
 """City and county code cites, and which Corpus jurisdiction each one names. No network.
 
-Corpus (corpuslaw.us) holds the codes of about 300 cities and counties, each under a jurisdiction
+Corpus (corpuslaw.us) holds codes for hundreds of cities and counties, each under a jurisdiction
 code such as TX-AUSTIN or MO-STLOUIS. The list Matter Kit knows is a snapshot of Corpus's
 `law.list_coverage`, kept in matterkit/data/corpus_cities.json and rebuilt with
 scripts/refresh-corpus-cities.py. Placeholder rows (listed by Corpus, not yet searchable) are left out.

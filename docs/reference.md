@@ -1076,7 +1076,7 @@ still works.
 
 ## Status
 
-Version 0.7.0 (see [CHANGELOG.md](../CHANGELOG.md)). Still young: the case store's schema may
+Version 0.7.1 (see [CHANGELOG.md](../CHANGELOG.md)). Still young: the case store's schema may
 change between versions; file hashing is stable.
 
 License: Apache-2.0. Not affiliated with any bar association; nothing here is

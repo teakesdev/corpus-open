@@ -17,7 +17,16 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   file to fill in. First template: the S.D. Miss. memorandum brief in support of a motion. The
   export refuses a draft brief check blocks, renders nothing and copies no formbook file; you
   render it with `just render-filing` in your own formbook checkout. A `pro_se` caption option
-  signs without a bar number or firm.
+  signs without a bar number or firm, and the export says to sign by hand: in S.D. Miss. a party
+  without a lawyer files on paper, not through ECF.
+
+## [0.7.1] (2026-12-01)
+
+### Fixed
+
+- Refresh the offline municipal citation map from Corpus coverage (295 to 673 city and county codes).
+  An unqualified Jackson city-code cite now requires a case city instead of defaulting to Mississippi.
+  Unindexed placeholders are still excluded, and no lookup occurs for unresolved citations.
 
 ## [0.7.0] (2026-11-28)
 
@@ -168,3 +177,5 @@ steps:
 [0.6.0]: https://github.com/teakesdev/corpus-open/commit/c83d285
 [0.5.0]: https://github.com/teakesdev/corpus-open/commit/bb7d176
 [0.4.0]: https://github.com/teakesdev/corpus-open/commit/dbbc75d
+
+[0.7.1]: https://github.com/teakesdev/corpus-open/compare/v0.7.0...v0.7.1
