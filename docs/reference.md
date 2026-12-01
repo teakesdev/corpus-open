@@ -79,7 +79,8 @@ file into Filings. PDF review uses the local Poppler tools `pdfinfo`, `pdftotext
 Read the page, choose or transcribe a calendar date, and record who must act and what the
 order asks them to do. Check the confirmation box and save each date individually. For a
 scanned PDF, read the displayed page image. Relative instructions stay on the page until
-the event and rule can be checked. Saving creates an ordinary unverified deadline and
+the event and rule can be checked. For service, find the date and method. The order page
+explains how to request a dry run of a matching federal civil deadline trigger in Hermes. Saving creates an ordinary unverified deadline and
 records the operator and source. Open its page link under **Deadlines** to review the same
 registered version later. Other deadline additions and updates are available in the CLI. In the browser page, Word and PDF drafts still need a `.txt` copy before
 brief check can read them; the command line reads `.docx` and `.pdf` drafts

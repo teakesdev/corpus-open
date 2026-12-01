@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from webui_helpers import OPERATOR, build_workspace, call, direct_app
 from draft_builders import text_pdf
-from matterkit import cases, ingest, order_review, store
+from matterkit import cases, deadlines, ingest, order_review, store
 
 
 class TestOrderReview(unittest.TestCase):
@@ -52,6 +52,17 @@ class TestOrderReview(unittest.TestCase):
             self.assertEqual(event["actors"], "human:" + OPERATOR)
             self.assertIn("Filings/order.txt@p. 2", event["sources"])
         self.assertEqual(self.save(actor="Court")[0], 200)
+
+    def test_retry_reports_the_current_deadline_after_a_change(self):
+        _, saved = self.save()
+        with closing(store.connect(self.case)) as conn:
+            deadlines.update(conn, self.case, saved["id"], "Court continued hearing", "human:Reviewer",
+                             due="2027-03-01")
+        status, moved = self.save()
+        self.assertEqual((status, moved), (200, {**saved, "due_date": "2027-03-01"}))
+        with closing(store.connect(self.case)) as conn:
+            deadlines.update(conn, self.case, saved["id"], "Order vacated", "human:Reviewer", state="vacated")
+        self.assertEqual(self.save(), (200, {**moved, "state": "vacated"}))
 
     def test_refusals(self):
         self.assertEqual(self.save(confirmed=False)[0], 400)

@@ -671,6 +671,11 @@ function amendForm(c, facts, documents, alive) {
 }
 
 // --- deadlines ---
+function deadlineBasis(d) {
+  let basis = d.confidence === "hard" ? "Firm date" : "Estimate";
+  if (d.order && d.order.stated_date === d.due_date) basis = "Date stated on the order";
+  return `${basis}, ${VERIFICATION[d.verification] || d.verification}`;
+}
 async function viewDeadlines(panel, c) {
   const { deadlines } = await api("GET", `/cases/${c.id}/deadlines?all=1`);
   const box = el("div", { class: "wrap" });
@@ -679,7 +684,7 @@ async function viewDeadlines(panel, c) {
     el("tbody", {}, deadlines.map((d) => el("tr", { class: d.overdue ? "overdue" : null },
       el("td", { class: "num", text: fmtDate(d.due_date) + (d.overdue ? " (passed)" : "") }),
       el("td", {}, d.label, d.order && el("div", { class: "hint", text: d.order.actor })),
-      el("td", { text: `${d.confidence === "hard" ? "Firm date" : "Estimate"}, ${VERIFICATION[d.verification] || d.verification}` }),
+      el("td", { text: deadlineBasis(d) }),
       el("td", {}, d.order ? el("a", { href: orderHref(c.id, d.order.sha256, d.order.page),
         text: d.rule_source + (d.order.stated_date === d.due_date ? "" : " (original date " + d.order.stated_date + ")") })
         : d.rule_source || ""),
@@ -715,7 +720,7 @@ async function viewOrder(panel, c, alive) {
     }
     if (data.conditional.length) original.append(el("h4", { text: "Timing that depends on an event" }),
       ...data.conditional.map(words => el("blockquote", { text: words })),
-      el("p", { text: "Find the date of the event named in this passage before counting any days." }));
+      orderTimingHelp());
     panel.append(el("a", { href: caseHref(c.id, "orders"), text: "Choose another order" }),
       el("h2", { text: data.path }), nav, el("div", { class: "order-review" }, original, orderForm(c, path, data, alive)));
     return;
@@ -749,6 +754,12 @@ async function viewOrder(panel, c, alive) {
       : el("p", { class: "muted", text: "No registered PDF or text orders to choose from." }));
 }
 
+function orderTimingHelp() {
+  return el("details", {}, el("summary", { text: "How do I check a date that depends on an event?" }),
+    el("p", { text: "Find the paper that records when the event happened. For service, check the date and how the paper was served. Identify the counting rule that applies to this order." }),
+    el("p", { text: "For a federal civil period counted forward in days, you can preview an existing deadline trigger. In Hermes, open this case and ask: “Show my waiting deadline triggers.” Pick the one that matches the order. Give the event date and service method and ask for a dry run. Review its counting steps before recording a deadline." }));
+}
+
 function orderForm(c, path, data, alive) {
   const choices = Object.entries(data.dates);
   const manual = el("input", { type: "date", id: "order-date" });
@@ -774,7 +785,7 @@ function orderForm(c, path, data, alive) {
   const form = el("form", { class: "order-form" }, el("h3", { text: "Record a date" }),
     el("label", { for: "order-choice", text: "Calendar date on this page" }), choice, manualField,
     el("label", {}, "Who must act or attend?", actor), el("label", {}, "What does the order ask them to do?", task),
-    el("p", { class: "hint", text: "If the order says “after service,” first find when service occurred. Leave the date open until the event and counting rule can be checked." }),
+    !data.conditional.length && orderTimingHelp(),
     el("label", {}, confirm, " I checked this page. It states this date for this hearing or task."),
     save, result, el("a", { href: caseHref(c.id, "deadlines"), text: "View saved deadlines" }));
   form.addEventListener("submit", async (e) => {
@@ -784,9 +795,13 @@ function orderForm(c, path, data, alive) {
     const transcribed = choice.value === "manual";
     const date = transcribed ? manual.value : choice.value;
     try {
-      await api("POST", path + "/dates", { date, actor: actor.value, instruction: task.value, confirmed: confirm.checked, transcribed });
+      const saved = await api("POST", path + "/dates", { date, actor: actor.value, instruction: task.value, confirmed: confirm.checked, transcribed });
       if (!alive()) return;
-      result.textContent = `Saved ${fmtDate(date)} with its link to page ${data.page}. You can record another date.`;
+      if (saved.state !== "open" || saved.due_date !== date) {
+        result.textContent = `This order date was already recorded. The deadline is marked ${saved.state} and lists ${fmtDate(saved.due_date)}. See its entry under Deadlines.`;
+      } else {
+        result.textContent = `Saved ${fmtDate(date)} with its link to page ${data.page}. You can record another date.`;
+      }
       form.reset();
       sync();
     } catch (err) { result.textContent = err.message; }

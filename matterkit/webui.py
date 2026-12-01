@@ -488,7 +488,8 @@ def h_order_date(app, req, case):
         source = f"{doc['rel_path']}@p. {data['page']}"
         did = deadlines.add(conn, label.strip(), due, req.identity.author, rule=source,
                             order_source=(doc["id"], doc["sha256"], data["page"], actor.strip()))
-        return {"id": did}
+        row = conn.execute("SELECT id, due_date, state FROM deadlines WHERE id=?", (did,)).fetchone()
+        return dict(row)
 
 
 def h_deadlines(app, req, case):
