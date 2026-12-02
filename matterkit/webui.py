@@ -32,7 +32,7 @@ from socketserver import TCPServer, ThreadingMixIn
 from urllib.parse import parse_qs
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
-from . import amendments, caselaw, cases, credentials, deadlines, facts, ingest, store, subcase
+from . import amendments, caselaw, cases, credentials, deadlines, facts, ingest, order_review, store, subcase
 from . import packet as pk
 
 API = "/api/v0"
@@ -40,7 +40,7 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webui_sta
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8")}
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 SECURITY_HEADERS = [("Content-Security-Policy", CSP), ("X-Content-Type-Options", "nosniff"),
                     ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"),
@@ -446,14 +446,65 @@ def h_upload(app, req, case):
             incoming.unlink_if(part, made)
 
 
+def _order_page(conn, pin, req, preview):
+    digest, page = req.params["digest"], int(req.params["page"])
+    doc = conn.execute("SELECT * FROM documents WHERE sha256=?", (digest,)).fetchone()
+    if doc is None:
+        raise HttpError(404, "This version of the order is no longer registered in this case.")
+    rel = doc["rel_path"]
+    path = ingest.resolve_document_path(pin.path, rel)
+    if (not path or rel.startswith(ingest.PARENT_PREFIX) or any(p.startswith(".") for p in rel.split("/"))
+            or ingest.nested_matter_root(path, pin.path)):
+        raise HttpError(404, "Choose an order registered in this case.")
+    raw = pin.read(rel)
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise HttpError(409, "The order has changed since registration. Find the original before reviewing this date.")
+    try:
+        data = order_review.read_page(raw, rel, page, preview=preview)
+    except order_review.OrderError as e:
+        raise HttpError(400, str(e)) from None
+    pin.check()
+    return doc, data
+
+
+def h_order_page(app, req, case):
+    with _store(app, case) as (conn, pin):
+        doc, data = _order_page(conn, pin, req, preview=True)
+        return {**data, "path": doc["rel_path"]}
+
+
+def h_order_date(app, req, case):
+    body = req.json()
+    if body.get("confirmed") is not True or not deadlines.parse_date(body.get("date")):
+        raise HttpError(400, "Confirm a calendar date written on this page.")
+    label, actor = body.get("instruction"), body.get("actor")
+    if not all(isinstance(v, str) and 0 < len(v.strip()) <= n for v, n in ((label, 500), (actor, 120))):
+        raise HttpError(400, "Enter who must act and what the order asks them to do.")
+    with _store(app, case, write=True) as (conn, pin):
+        doc, data = _order_page(conn, pin, req, preview=False)
+        due = body["date"]
+        if due not in data["dates"] and body.get("transcribed") is not True:
+            raise HttpError(400, "Read the date on the original page and confirm the transcription.")
+        source = f"{doc['rel_path']}@p. {data['page']}"
+        did = deadlines.add(conn, label.strip(), due, req.identity.author, rule=source,
+                            order_source=(doc["id"], doc["sha256"], data["page"], actor.strip()))
+        row = conn.execute("SELECT id, due_date, state FROM deadlines WHERE id=?", (did,)).fetchone()
+        return dict(row)
+
+
 def h_deadlines(app, req, case):
     show_all = req.query.get("all") in ("1", "true")
     with _store(app, case) as (conn, pin):
         rows = conn.execute("SELECT * FROM deadlines" + ("" if show_all else " WHERE state='open'")
                             + " ORDER BY due_date").fetchall()
+        sources = {}
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deadline_order_sources'").fetchone():
+            sources = {r["deadline_id"]: dict(r) for r in conn.execute("SELECT * FROM deadline_order_sources")}
     return {"deadlines": [{"id": r["id"], "label": r["label"], "due_date": r["due_date"],
                            "rule_source": r["rule_source"], "confidence": r["confidence"],
-                           "verification": r["verification_status"], "state": r["state"], "owner": r["owner"],
+                           "verification": r["verification_status"], "state": r["state"],
+                           "owner": r["owner"] if "owner" in r.keys() else None,
+                           "order": sources.get(r["id"]),
                            "overdue": deadlines.is_overdue(r["due_date"], r["state"])} for r in rows]}
 
 
@@ -613,6 +664,7 @@ def h_courtlistener_key(app, req, case):
 
 
 CASE = r"/cases/(?P<case>[0-9a-f]{16})"
+ORDER_PAGE = CASE + r"/orders/(?P<digest>[0-9a-f]{64})/(?P<page>[1-9][0-9]{0,6})"
 ITEM = r"(?P<item>am_[0-9a-f]{12})"  # an amendment-list item id
 # (method, path under /api/v0, action, handler). Every API route is here, and App.handle runs
 # the policy before any handler, so no route can skip authorization.
@@ -625,6 +677,8 @@ ROUTES = [
     ("POST", CASE + r"/verify", "read", h_verify),
     ("POST", CASE + r"/scan", "write", h_scan),
     ("PUT", CASE + r"/files", "write", h_upload),
+    ("GET", ORDER_PAGE, "read", h_order_page),
+    ("POST", ORDER_PAGE + "/dates", "write", h_order_date),
     ("GET", CASE + r"/deadlines", "read", h_deadlines),
     ("GET", CASE + r"/facts", "read", h_facts),
     ("POST", CASE + r"/facts", "write", h_fact_add),

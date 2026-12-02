@@ -20,6 +20,13 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   signs without a bar number or firm, and the export says to sign by hand: in S.D. Miss. a party
   without a lawyer files on paper, not through ECF.
 
+## [0.8.0] (unreleased)
+
+- Review a registered scheduling order one page at a time in the local browser. Each date
+  the reader saves carries the original file fingerprint, page, responsible person, and task.
+- Intake now leads with an overdue date when one needs attention. Citation summaries show
+  separate counts for flagged citations, matches, and citations left unlooked-up.
+
 ## [0.7.1] (2026-12-01)
 
 ### Fixed

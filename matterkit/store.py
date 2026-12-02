@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS deadlines (
   verification_status TEXT DEFAULT 'unverified', state TEXT DEFAULT 'open',
   owner TEXT
 );
+CREATE TABLE IF NOT EXISTS deadline_order_sources (
+  deadline_id TEXT PRIMARY KEY REFERENCES deadlines(id), document_id TEXT NOT NULL REFERENCES documents(id),
+  sha256 TEXT NOT NULL, page INTEGER NOT NULL, stated_date TEXT NOT NULL,
+  actor TEXT NOT NULL, instruction TEXT NOT NULL,
+  UNIQUE(document_id, sha256, page, stated_date, actor, instruction)
+);
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY, occurred_on TEXT NOT NULL, text TEXT NOT NULL,
   actors TEXT, sources TEXT

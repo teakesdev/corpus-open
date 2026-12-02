@@ -488,8 +488,9 @@ def render(check: Check, *, footer: bool = True) -> str:
     order = {o: i for i, o in enumerate((*PROBLEM, NOT_MATCHED, citelookup.NOT_LOOKED_UP, *GOOD))}
     rows = sorted(check.rows, key=lambda r: order.get(r.outcome, 99))
     n_bad = len(check.problems)
-    head = (f"**Citation check: {n_bad} of {len(rows)} to check by hand**" if n_bad else
-            f"**Citation check: {len(rows)} cite{'s' if len(rows) != 1 else ''}**")
+    matched = sum(r.outcome in GOOD for r in rows)
+    counts = ((n_bad, "flagged"), (len(rows) - n_bad - matched, "not looked up"), (matched, "matched"))
+    head = "**Citation check: " + " · ".join(f"{n} {label}" for n, label in counts if n) + "**"
     out = (["", "---"] if footer else []) + [head]
     for r in rows:
         mark = _MARK.get(r.outcome, "⚠")

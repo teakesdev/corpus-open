@@ -55,7 +55,8 @@ def select(conn, include_closed=False, owner=None):
                         + " ORDER BY due_date", [owner] if owner else []).fetchall()
 
 
-def add(conn, label, due, by, rule=None, confidence="working-estimate", verification="unverified", owner=None):
+def add(conn, label, due, by, rule=None, confidence="working-estimate", verification="unverified", owner=None,
+        *, order_source=None):
     """Insert a deadline plus its 'added' event atomically. Returns the deadline id."""
     if not (label or "").strip():
         raise DeadlineError("deadline add requires a non-empty --label")
@@ -69,9 +70,24 @@ def add(conn, label, due, by, rule=None, confidence="working-estimate", verifica
     if owner:
         text += f"; owner: {owner}"
     with conn:
+        sources = []
+        if order_source:
+            doc_id, digest, page, actor = order_source
+            values = (doc_id, digest, page, due, actor, label)
+            conn.execute("BEGIN IMMEDIATE")
+            previous = conn.execute("SELECT deadline_id FROM deadline_order_sources WHERE "
+                                    "(document_id, sha256, page, stated_date, actor, instruction) = (?,?,?,?,?,?)",
+                                    values).fetchone()
+            if previous:
+                return previous["deadline_id"]
+            sources = [rule]
         conn.execute("INSERT INTO deadlines (id,label,due_date,rule_source,confidence,verification_status,owner)"
                      " VALUES (?,?,?,?,?,?,?)", (did, label, due, rule, confidence, verification, owner))
-        _event(conn, text, by, [])
+        if order_source:
+            conn.execute("INSERT INTO deadline_order_sources "
+                         "(deadline_id, document_id, sha256, page, stated_date, actor, instruction) "
+                         "VALUES (?,?,?,?,?,?,?)", (did, *values))
+        _event(conn, text, by, sources)
     return did
 
 

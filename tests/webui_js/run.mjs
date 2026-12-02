@@ -418,3 +418,11 @@ test("case law panel: turning search on sends on:true and says what search sends
   assert.equal(env.main().querySelectorAll("button").filter((b) => /^Turn on/.test(b.textContent)).length, 0);
   assert.equal(env.toast(), "Case law search is on for this case.");
 });
+
+test("the deadline list distinguishes the order's stated date from a later estimate", async () => {
+  const env = await boot();
+  const row = { confidence: "working-estimate", verification: "unverified", due_date: "2027-02-03",
+    order: { stated_date: "2027-02-03" } };
+  assert.equal(env.call("deadlineBasis", row), "Date stated on the order, not checked");
+  assert.equal(env.call("deadlineBasis", { ...row, due_date: "2027-03-01" }), "Estimate, not checked");
+});
