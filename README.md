@@ -129,6 +129,8 @@ deadline names and dates through Hermes, and only if you create that job. The fu
 under
 [Network calls](docs/reference.md#hermes-plugin-citation-guard-source-guard-deadline-brief-deadline-watch-matter).
 
+The contract and invoice audit skills send nothing at all.
+
 ## What the labels mean
 
 | Label | What it means |
@@ -165,6 +167,43 @@ In the local browser, open **Review an order** to register a scheduling order, r
 and save its stated dates. Each date saved this way links from **Deadlines** back to the original page.
 PDF review uses Poppler on your computer. Plain text and Markdown work without it.
 
+## Contract and invoice audits, offline
+
+Corpus Open also ships two skills for business papers. They run entirely on your computer, so
+a client contract or a vendor's bill never leaves it: no network call, no key, no account. They
+work with a local model such as Qwen running in Hermes, because every date and every sum is done
+by a small script, not by the model's own arithmetic.
+
+- **contract-auditor** reads an NDA, a SaaS or vendor agreement, a master services agreement or a
+  freelance contract and writes a risk summary: auto-renewal traps (with the date notice is due),
+  uncapped or one-sided liability and indemnity, ownership of the work you pay for, fee
+  increases, termination rights and missing protections. Each finding has a severity, the exact
+  clause with its line, what it means, and a suggested redline.
+- **invoice-auditor** reads one invoice or a folder of them, PDFs or photos, and checks the line
+  math, subtotal, tax and total, repeated lines and invoices, changed payment details, and prices
+  above your contract's rate card. It writes a summary and a CSV ledger you can open in any
+  spreadsheet.
+
+Once the plugin is installed, ask in plain words:
+
+```
+Audit this contract before I sign it: ~/Documents/vendor-msa.pdf. I'm the customer.
+Check the invoices in ~/Documents/invoices against the rate schedule in that contract.
+```
+
+Practice papers with planted mistakes are in [`demo-audit/`](demo-audit/). Neither skill sends,
+signs, pays or approves anything, and neither is legal, accounting or tax advice. Details:
+[Contract and invoice audits](docs/reference.md#contract-and-invoice-audits) in the reference.
+
+### Forming the business itself
+
+Corpus also forms companies. The [Corpus plugin for Hermes](https://github.com/teakesdev/corpus-hermes)
+(`hermes plugins install teakesdev/corpus-hermes --no-enable`, then `hermes plugins enable corpus`)
+lets your agent run the intake for an LLC in any of the 50 states and DC, with live all-in prices
+and an optional EIN filing, and hands you a prefilled link to review and pay; it also searches
+current US law. To try it with no install, describe your business to the free
+[Formation Autopilot](https://corpuslaw.us/autopilot) and get a launch checklist.
+
 ## Reference
 
 Everything else is in **[docs/reference.md](docs/reference.md)**:
@@ -186,6 +225,8 @@ Everything else is in **[docs/reference.md](docs/reference.md)**:
 - [Case law lookups](docs/reference.md#case-law-lookups-courtlistener),
   [court rules](docs/reference.md#court-rules-attached-to-a-case) and
   [deadlines](docs/reference.md#deadlines-and-subcases)
+- [Contract and invoice audits](docs/reference.md#contract-and-invoice-audits), offline, and the
+  [demo answer key](docs/audit-demo.md)
 - [Command index](docs/reference.md#command-index): every `matter.py` and `/matter` command
 - [Design rules](docs/reference.md#design-rules) and [status](docs/reference.md#status)
 

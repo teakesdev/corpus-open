@@ -7,7 +7,20 @@ version below names the state of `main` between two bumps, not a download.
 Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Commit ids are on
 `main`.
 
-## [0.8.0] (unreleased)
+## [Unreleased]
+
+- Two offline skills for business papers. **contract-auditor** writes a risk summary of a
+  contract (auto-renewal windows with the date notice is due, uncapped or one-sided liability
+  and indemnity, IP ownership, fee increases, termination, missing protections), each finding
+  with a severity, the exact clause and line, and a suggested redline;
+  `scripts/scan_contract.py` makes the first pass with code. **invoice-auditor** has the model
+  copy invoices into JSON exactly as printed, and `scripts/audit_invoices.py` checks the math,
+  duplicates, rates against a contract's rate card and changed payment details in exact
+  decimals, writing a Markdown summary and a CSV ledger. Neither makes a network call. Both are
+  registered with Hermes beside the case skills. `demo-audit/` holds a synthetic contract and
+  invoice with planted mistakes; `docs/audit-demo.md` is the answer key.
+
+## [0.8.0] (2026-12-01)
 
 - Review a registered scheduling order one page at a time in the local browser. Each date
   the reader saves carries the original file fingerprint, page, responsible person, and task.

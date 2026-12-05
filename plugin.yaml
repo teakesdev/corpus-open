@@ -23,10 +23,15 @@ description: >-
   or the case names the city. Nothing else goes anywhere. Each check
   can be turned off per case, and off sticks; citation_guard local keeps every cite on this
   computer. Nothing is filed, sent or shared. Not a lawyer and not legal advice.
+  Two more skills audit business papers entirely offline, with nothing sent anywhere:
+  contract-auditor (auto-renewal windows, uncapped or one-sided liability and indemnity, IP
+  ownership grabs, fee escalators, a risk summary with exact quotes and suggested redlines) and
+  invoice-auditor (line math, duplicate charges and invoices, rates above the contract, changed
+  payment details, a Markdown summary and CSV ledger), each doing its arithmetic in a script.
 author: Corpus (teakesdev)
 license: Apache-2.0
 homepage: https://github.com/teakesdev/corpus-open
-tags: [legal, law, pro-se, self-represented, litigation, lawsuit, court, citations, case-law, statutes, legal-research, deadlines, hallucination, courtlistener, matter]
+tags: [legal, law, pro-se, self-represented, litigation, lawsuit, court, citations, case-law, statutes, legal-research, deadlines, hallucination, courtlistener, matter, contracts, contract-review, invoices, audit, offline]
 requires_hermes: ">=0.21.6"
 provides_tools:
   - matter_status

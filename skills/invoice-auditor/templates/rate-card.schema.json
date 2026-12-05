@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Rate card, from a contract, SOW or price list",
+  "description": "The prices a contract allows, for scripts/audit_invoices.py --rates. Copy each rate exactly as the contract prints it. 'source' says where in the contract it is, so a finding can cite it.",
+  "type": "object",
+  "required": ["rates"],
+  "properties": {
+    "source_file": {"type": "string"},
+    "vendor_name": {"type": ["string", "null"], "description": "The vendor as the contract names it."},
+    "currency": {"type": ["string", "null"]},
+    "rates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "rate"],
+        "properties": {
+          "key": {"type": "string", "description": "The contract's own key or row label (A-1, Item 3); make one up only if it has none."},
+          "description": {"type": "string"},
+          "unit": {"type": ["string", "null"], "description": "hour, month, each, user..."},
+          "rate": {"type": ["string", "number"]},
+          "max_quantity": {"type": ["string", "number", "null"], "description": "A cap per invoice, e.g. 40 for '40 hours a month'."},
+          "source": {"type": "string", "description": "Where it is, e.g. 'Exhibit A, row A-1'."}
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "source_file": "contracts/statement-of-work.pdf",
+      "vendor_name": "Example Design Studio LLC",
+      "currency": "USD",
+      "rates": [
+        {"key": "1", "description": "Designer", "unit": "hour", "rate": "$95.00", "max_quantity": "20", "source": "SOW §4, row 1 (20 hours a month)"},
+        {"key": "2", "description": "Stock image license", "unit": "each", "rate": "$25.00", "max_quantity": null, "source": "SOW §4, row 2"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "source_file": "contracts/vendor-services-agreement_synthetic.pdf",
+  "vendor_name": "Halcyon Ridge Analytics, LLC",
+  "currency": "USD",
+  "rates": [
+    {"key": "A-1", "description": "Senior Data Engineer", "unit": "hour", "rate": "150.00", "max_quantity": "40", "source": "Exhibit A, A-1 (40 hours a month cap)"},
+    {"key": "A-2", "description": "Analytics Consultant", "unit": "hour", "rate": "110.00", "max_quantity": null, "source": "Exhibit A, A-2"},
+    {"key": "A-3", "description": "Dashboard Hosting and Monitoring", "unit": "month", "rate": "450.00", "max_quantity": null, "source": "Exhibit A, A-3"},
+    {"key": "A-4", "description": "Data Pipeline Setup (one time)", "unit": "each", "rate": "1200.00", "max_quantity": null, "source": "Exhibit A, A-4"}
+  ]
+}

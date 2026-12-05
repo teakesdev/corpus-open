@@ -989,6 +989,41 @@ ln -s /path/to/matter-kit/skills/matter-kit ~/.hermes/skills/matter-kit
 `skills/case-intake/SKILL.md` is a first interview, one question at a time, that records what the
 person says as facts with no source and ends with `/matter intake`.
 
+### Contract and invoice audits
+
+Two more skills work on business papers rather than a case folder. Both run entirely on this
+computer: no network call, no key, no account, and nothing is sent, signed or paid. Hermes
+registers them with the plugin as `corpus-open:contract-auditor` and `corpus-open:invoice-auditor`;
+in another agent, copy the folder into its skills directory. Each SKILL.md loads its checklists
+and templates only when a step needs them.
+
+- **`skills/contract-auditor/`** reads a contract (`.md`, `.txt`, `.docx`, a PDF with a text
+  layer, or a photo the model reads first) and writes `<contract>-risk-summary.md`: each finding
+  with a severity, the exact clause and its line, what it means, and a suggested redline.
+  `scripts/scan_contract.py` does the first pass with code: where the renewal, liability,
+  indemnity, IP, fee and termination clauses are, the notice deadline as a date, which party a
+  cap or an indemnity names, which party pays, and which usual protections are absent.
+  `references/clause-checklist.md` holds the severity tables, `references/redline-library.md`
+  the starting redlines, `templates/risk-summary.md` the format.
+- **`skills/invoice-auditor/`** has the model copy each invoice, exactly as printed, into JSON
+  (`templates/invoice.schema.json`), and optionally a contract's rate table into
+  `templates/rate-card.schema.json`. `scripts/audit_invoices.py` then does all the arithmetic in
+  exact decimals: line math, subtotal, tax, total and balance, repeated lines, repeated invoice
+  numbers and dated charges across a folder, changed payment details, prices and quantities above
+  the rate card, missing fields, and text on an invoice aimed at an AI. It writes
+  `invoice-audit/audit-summary.md` and `invoice-audit/audit-ledger.csv`.
+  `references/audit-checks.md` explains every check code and its usual false alarms.
+
+```bash
+python3 skills/contract-auditor/scripts/scan_contract.py demo-audit/contracts/vendor-services-agreement_synthetic.pdf
+python3 skills/invoice-auditor/scripts/audit_invoices.py tests/fixtures/audit/INV-2026-1130.json \
+  --rates tests/fixtures/audit/rates.json --out /tmp/invoice-audit
+```
+
+The scripts need Python 3.9 or newer and the standard library; PDFs also need `pdftotext`
+(Poppler). `demo-audit/` holds a synthetic contract and invoice with planted mistakes; the answer
+key is in [audit-demo.md](audit-demo.md). These skills are not legal, accounting or tax advice.
+
 ## Design rules
 
 1. **Plain files + SQLite.** No server, no lock-in; any agent can read the store.
