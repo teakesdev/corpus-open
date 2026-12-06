@@ -36,6 +36,10 @@ class per finding:
 - F14 the marketplace text omits the formation products, or the README claims more than the
   sources show (TestDocs).
 - F15 the demo README names files that are not there (TestDocs).
+
+Found in the local Qwen 4 run of 2026-12-05: the risk summary's bottom line counted a missing
+protection as a finding the summary never showed a severity for, so its counts disagreed with
+its table (TestBottomLineCount).
 """
 import ast
 import csv
@@ -1182,6 +1186,52 @@ class TestSkillPreflight(unittest.TestCase):
         checks = self.read("invoice-auditor", "references", "audit-checks.md")
         for code in set(ai.ADVICE):
             self.assertIn(f"| {code} |", checks, code)
+
+
+
+class TestBottomLineCount(unittest.TestCase):
+    """The bottom line counts every finding the summary lists, with the severity shown beside it.
+
+    In the local Qwen 4 run of 2026-12-05 the model counted a missing protection as a Medium
+    finding, but the summary showed no severity for it, so "7 high, 2 medium, 2 low" disagreed
+    with a table of 7, 1 and 2. SKILL.md step 5 said the checklist gives the severity; it did not.
+    """
+
+    def read(self, *parts):
+        with open(os.path.join(SKILLS, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    @staticmethod
+    def section(text, heading):
+        return text.split(heading, 1)[1].split("\n## ", 1)[0]
+
+    def test_every_usual_protection_has_a_severity(self):
+        checklist = self.read("contract-auditor", "references", "clause-checklist.md")
+        section = self.section(checklist, "## Protections a commercial agreement usually has")
+        self.assertNotRegex(section, r"(?m)^- ", "a protection listed without a severity")
+        rows = [line for line in section.splitlines()
+                if line.startswith("|") and not line.startswith(("| Missing protection", "|---"))]
+        self.assertGreaterEqual(len(rows), 9)
+        for row in rows:
+            self.assertRegex(row.strip().strip("|").split("|")[-1].strip(), r"^(High|Medium|Low)\b", row)
+
+    def test_the_template_shows_each_missing_protections_severity_and_counts_it(self):
+        template = self.read("contract-auditor", "templates", "risk-summary.md")
+        bullets = [line for line in self.section(template, "## Missing protections").splitlines()
+                   if line.startswith("- ")]
+        self.assertTrue(bullets)
+        for bullet in bullets:
+            self.assertTrue(bullet.startswith("- **{Severity}.** "), bullet)
+        bottom = [line for line in template.splitlines() if line.startswith("**Bottom line:**")]
+        self.assertEqual(len(bottom), 1)
+        self.assertIn("counting the findings table and the missing protections", bottom[0])
+
+    def test_the_skill_takes_the_severity_from_the_checklist_table_and_counts_both_lists(self):
+        flat = " ".join(self.read("contract-auditor", "SKILL.md").split())
+        self.assertIn('give it the severity in the checklist\'s "Protections a commercial agreement usually has" table',
+                      flat)
+        self.assertIn("The bottom line counts every finding: each row of the findings table and each missing "
+                      "protection.", flat)
 
 
 class TestAuditRepliesAndTheCitationGuard(PluginCase):

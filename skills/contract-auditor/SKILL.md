@@ -157,7 +157,8 @@ finding at all. One finding per problem, not per sentence.
 For each item under "Not found anywhere in the text" in the scan, search for
 two or three other ways a contract might say it, with `--find` (for example
 "insurance", "insured" and "coverage"). If no line holds any of them, it is a
-finding (the checklist says how serious). Instead of a quote, give the evidence:
+finding: give it the severity in the checklist's "Protections a commercial
+agreement usually has" table. Instead of a quote, give the evidence:
 "Not found: searched the text of <file> for 'insurance', 'insured',
 'coverage'."
 
@@ -175,7 +176,9 @@ few words (for example "worth knowing; usual wording").
 
 Fill `templates/risk-summary.md` and save it beside the contract as
 `<contract name>-risk-summary.md`. Put only the dates you confirmed in step 4
-in the "Dates to act on" line. Show the person the summary.
+in the "Dates to act on" line. The bottom line counts every finding: each row of
+the findings table and each missing protection. Count each severity in both
+lists before you write the numbers. Show the person the summary.
 
 ## Severity, in one line each
 

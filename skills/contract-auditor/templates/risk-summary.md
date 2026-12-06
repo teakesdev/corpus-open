@@ -4,7 +4,7 @@
 **Other party:** {name}
 **Reviewed on:** {YYYY-MM-DD}, {"on this computer, with a local model; the contract was not sent anywhere." when step 0 was confirmed, or "not offline: <what was sent where>." when the person chose to go ahead without it}
 
-**Bottom line:** {High count} high, {Medium count} medium, {Low count} low.
+**Bottom line:** {High count} high, {Medium count} medium, {Low count} low, counting the findings table and the missing protections.
 {One or two plain sentences naming the biggest risks. No verdict on whether to sign.}
 
 **Dates to act on:** {only dates you checked line by line, e.g. "Notice to stop renewal is due by 2027-06-02 (90 days before the term ends 2027-08-31), by certified mail." Otherwise "Not worked out: check §x", or "None found."}
@@ -20,7 +20,9 @@ short ends in "[…]".
 
 ## Missing protections
 
-- {Protection}: not found. Searched the text of {file} for '{word}', '{word}', '{word}'. {Why it matters, one sentence.} {Suggested clause, or "No change proposed: <reason>".}
+List High first, then Medium, then Low.
+
+- **{Severity}.** {Protection}: not found. Searched the text of {file} for '{word}', '{word}', '{word}'. {Why it matters, one sentence.} {Suggested clause, or "No change proposed: <reason>".}
 
 ## Questions to ask the other party
 

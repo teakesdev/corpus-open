@@ -111,17 +111,21 @@ tools; the payer's data stays the payer's.
 
 ## Protections a commercial agreement usually has
 
-If one is missing, say so as a finding:
+If one is missing, it is a finding with this severity. The summary lists it
+under "Missing protections" with the severity, and the bottom line counts it.
 
-- A cap on liability that covers both sides
-- Termination for breach with a cure period, and a way out at renewal
-- Confidentiality for both sides
-- Who owns the deliverables and the data
-- A warranty that paid work meets a standard
-- Payment terms and a way to dispute an invoice
-- Governing law and where disputes are heard
-- For a vendor holding data: security duties, breach notice, data return or
-  deletion at the end
+| Missing protection | Severity |
+|---|---|
+| A cap on liability that covers both sides | Medium (High if the person handles their data or could cause large losses) |
+| Termination for breach with a cure period, and a way out at renewal | Medium |
+| Confidentiality for both sides | Medium |
+| Who owns the deliverables the person pays for | Medium |
+| That the person's own data stays theirs | Medium |
+| A warranty that paid work meets a standard | Medium |
+| Payment terms and a way to dispute an invoice | Low |
+| Governing law and where disputes are heard | Low |
+| For a vendor holding data: security duties and breach notice | Medium (High for personal or financial data) |
+| For a vendor holding data: data return or deletion at the end | Medium (High for a system of record) |
 
 ## By contract type
 
