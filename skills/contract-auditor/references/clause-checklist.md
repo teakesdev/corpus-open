@@ -14,10 +14,13 @@ helping (usually the party that pays). "They" below is the other party.
 | Auto-renewal with a 30-day window or less, any written notice | Low |
 | No auto-renewal | no finding |
 
-Always give the notice deadline as a date when the scan computed one, and tell
-the person to put it on a calendar. If the scan could not compute it, work it
-out with `python3 -c` from the effective date, the term and the notice days;
-never in your head.
+Give the notice deadline as a date only when the scan worked one out and you
+checked each line it used (effective date, first term, any end date, notice
+period) against the contract; then tell the person to put it on a calendar.
+Business days, a notice window ("no earlier than … and no later than …"), an
+initial term that differs from the renewal term, or two readings of any of
+these: give no date. Write "Not worked out: check §x" and say which wording
+needs a person or a lawyer to count. Never count days in your head.
 
 Balanced looks like: renews only by agreement, or auto-renews with 30 days'
 notice by email, and a renewal price increase is capped.

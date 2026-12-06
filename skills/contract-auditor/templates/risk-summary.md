@@ -2,24 +2,25 @@
 
 **Reviewed for:** {the party the person is, e.g. Customer (Copperleaf Studio LLC)}
 **Other party:** {name}
-**Reviewed on:** {YYYY-MM-DD}, on this computer; the contract was not sent anywhere.
+**Reviewed on:** {YYYY-MM-DD}, {"on this computer, with a local model; the contract was not sent anywhere." when step 0 was confirmed, or "not offline: <what was sent where>." when the person chose to go ahead without it}
 
 **Bottom line:** {High count} high, {Medium count} medium, {Low count} low.
 {One or two plain sentences naming the biggest risks. No verdict on whether to sign.}
 
-**Dates to act on:** {e.g. "Notice to stop renewal is due by 2027-06-02 (90 days before the term ends 2027-08-31), by certified mail." or "None found."}
+**Dates to act on:** {only dates you checked line by line, e.g. "Notice to stop renewal is due by 2027-06-02 (90 days before the term ends 2027-08-31), by certified mail." Otherwise "Not worked out: check §x", or "None found."}
 
 ## Findings
 
 | # | Severity | Area | Clause (exact quote, with line) | What it means for you | Suggested redline |
 |---|---|---|---|---|---|
-| 1 | High | {area} | "{exact words}" (L{n}, §{x}) | {plain English, one or two sentences} | {one or two sentences} |
+| 1 | High | {area} | "{exact words}" (L{n}, §{x}) | {plain English, one or two sentences} | {one or two sentences, or "No change proposed: <reason>" for a Low finding} |
 
-List High first, then Medium, then Low. One row per problem.
+List High first, then Medium, then Low. One row per problem. A quote you cut
+short ends in "[…]".
 
 ## Missing protections
 
-- {Protection}: not found anywhere in the contract. {Why it matters, one sentence.}
+- {Protection}: not found. Searched the text of {file} for '{word}', '{word}', '{word}'. {Why it matters, one sentence.} {Suggested clause, or "No change proposed: <reason>".}
 
 ## Questions to ask the other party
 
@@ -27,9 +28,11 @@ List High first, then Medium, then Low. One row per problem.
 
 ## How this was done
 
-The contract was scanned for clause types on this computer, the flagged
-passages were read and compared with a checklist, and every quote above was
-copied from the contract. Areas with nothing worth flagging: {list}.
+A script scanned the contract for clause types on this computer. Each passage
+it pointed to was read in full and compared with a checklist; the script's
+matches were leads, not conclusions. Every quote above was copied from the
+contract, and each missing protection names the words searched for. Areas with
+nothing worth flagging: {list}.
 
 > This is an automated first read, not legal advice, and it was not prepared by
 > a lawyer. It can miss things, and whether a clause can be enforced depends on

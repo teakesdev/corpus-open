@@ -9,16 +9,23 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ## [Unreleased]
 
-- Two offline skills for business papers. **contract-auditor** writes a risk summary of a
-  contract (auto-renewal windows with the date notice is due, uncapped or one-sided liability
-  and indemnity, IP ownership, fee increases, termination, missing protections), each finding
-  with a severity, the exact clause and line, and a suggested redline;
-  `scripts/scan_contract.py` makes the first pass with code. **invoice-auditor** has the model
-  copy invoices into JSON exactly as printed, and `scripts/audit_invoices.py` checks the math,
-  duplicates, rates against a contract's rate card and changed payment details in exact
-  decimals, writing a Markdown summary and a CSV ledger. Neither makes a network call. Both are
-  registered with Hermes beside the case skills. `demo-audit/` holds a synthetic contract and
-  invoice with planted mistakes; `docs/audit-demo.md` is the answer key.
+- Two skills for business papers. **contract-auditor** writes a risk summary of a contract
+  (auto-renewal windows, uncapped or one-sided liability and indemnity, IP ownership, fee
+  increases, termination, missing protections), each finding with a severity, the exact clause
+  and line, and a suggested redline. `scripts/scan_contract.py` makes the first pass with code and
+  reports candidates to confirm, not conclusions: a renewal notice date only when every operand
+  has one reading (with the line of each), none for business days or notice windows; `--find`
+  searches the same extracted text, including PDF and DOCX. **invoice-auditor** has the model copy
+  invoices into JSON exactly as printed (one extraction per source file, named after its path),
+  and `scripts/audit_invoices.py` checks the math, duplicates, rates and per-invoice or monthly
+  caps from a contract's rate card, and changed payment details in exact decimals. Prices are
+  compared only when currency, vendor and unit match; money is reported per currency, with
+  overbilling apart from possible repeat charges; a check that could not run is NOT CHECKED; CSV
+  text cells cannot run as spreadsheet formulas; malformed numbers stop the run with exit 2.
+  Neither script makes a network call, and both have size and time limits. Each skill asks the
+  person to confirm a local model and `citation_guard` `local` or `off` before it opens a paper.
+  Both are registered with Hermes beside the case skills. `demo-audit/` holds a synthetic
+  contract and invoice with planted mistakes; `docs/audit-demo.md` is the answer key.
 
 ## [0.8.0] (2026-12-01)
 

@@ -991,26 +991,53 @@ person says as facts with no source and ends with `/matter intake`.
 
 ### Contract and invoice audits
 
-Two more skills work on business papers rather than a case folder. Both run entirely on this
-computer: no network call, no key, no account, and nothing is sent, signed or paid. Hermes
-registers them with the plugin as `corpus-open:contract-auditor` and `corpus-open:invoice-auditor`;
-in another agent, copy the folder into its skills directory. Each SKILL.md loads its checklists
-and templates only when a step needs them.
+Two more skills work on business papers rather than a case folder. Hermes registers them with
+the plugin as `corpus-open:contract-auditor` and `corpus-open:invoice-auditor`; in another agent,
+copy the folder into its skills directory. Each SKILL.md loads its checklists and templates only
+when a step needs them. Nothing is signed, paid or approved.
+
+What stays on this computer, and what decides it:
+
+| Part | Guarantee |
+|---|---|
+| `scan_contract.py`, `audit_invoices.py` | Standard library only; no network client; the only program run is `pdftotext`. They read the files named and write only under `--out`. |
+| The model reading the papers | Local only if Hermes runs a local model (and a local vision model for photos and scans). A hosted model receives what it reads. |
+| The citation guard (`transform_llm_output`) | Runs on every reply, audits included. With a case folder and `citation_guard: lookup`, bare statute and case cites in a reply, and section numbers written like `§9.4`, are looked up as in [Network calls](#hermes-plugin-citation-guard-source-guard-deadline-brief-deadline-watch-matter); with `local`, `off` or no case folder, nothing is sent. |
+
+Step 0 of each skill asks the person to confirm the last two before any paper is opened, and stops
+if they cannot. A code-level block (for example, the guard skipping lookups while an audit skill
+is loaded) is not in place.
 
 - **`skills/contract-auditor/`** reads a contract (`.md`, `.txt`, `.docx`, a PDF with a text
   layer, or a photo the model reads first) and writes `<contract>-risk-summary.md`: each finding
   with a severity, the exact clause and its line, what it means, and a suggested redline.
-  `scripts/scan_contract.py` does the first pass with code: where the renewal, liability,
-  indemnity, IP, fee and termination clauses are, the notice deadline as a date, which party a
-  cap or an indemnity names, which party pays, and which usual protections are absent.
-  `references/clause-checklist.md` holds the severity tables, `references/redline-library.md`
-  the starting redlines, `templates/risk-summary.md` the format.
+  `scripts/scan_contract.py` does the first pass with code and reports candidates, not
+  conclusions: where the renewal, liability, indemnity, IP, fee and termination clauses are, the
+  parties a cap, an indemnity or an assignment seems to name, and which usual protections are
+  absent. It gives a notice deadline only when the effective date, the first term (or an explicit
+  end date) and a calendar-day notice period each have one reading, and lists the line of each so
+  the model can check them; business days, notice windows and ambiguous terms get no date. Quotes
+  longer than 600 characters end in `[…]`; `--find WORD` prints every line of the same extracted
+  text holding a word, which is also how a missing protection is searched for in a PDF or DOCX.
+  Limits: 50 MB per file and per DOCX part, 3 million characters of text, 120 seconds for
+  `pdftotext`. `references/clause-checklist.md` holds the severity tables,
+  `references/redline-library.md` the starting redlines, `templates/risk-summary.md` the format.
 - **`skills/invoice-auditor/`** has the model copy each invoice, exactly as printed, into JSON
   (`templates/invoice.schema.json`), and optionally a contract's rate table into
   `templates/rate-card.schema.json`. `scripts/audit_invoices.py` then does all the arithmetic in
   exact decimals: line math, subtotal, tax, total and balance, repeated lines, repeated invoice
-  numbers and dated charges across a folder, changed payment details, prices and quantities above
-  the rate card, missing fields, and text on an invoice aimed at an AI. It writes
+  numbers and dated charges across a folder, changed payment details, prices above the rate card,
+  quantity caps per invoice or per calendar month across invoices (`cap_period`), missing fields,
+  and text on an invoice aimed at an AI. Prices are compared only when the currency, vendor and
+  unit match; otherwise the check says why it did not run. Money is reported per currency in two
+  columns that never overlap: overbilling on charges billed once, and possible repeat charges. A
+  check that could not run is `NOT CHECKED`, never `OK`. Numbers must be whole tokens in one of
+  the documented forms (`1,950.00`, `$1,950.00`, `1,950.00 USD`, or `1.950,00` with
+  `"decimal_comma": true`); anything else stops the run with exit 2 and the file and field. Text
+  cells in the CSV that a spreadsheet would run as a formula get a leading apostrophe. With
+  `--sources <folder>` the summary compares the folder's files with the extractions'
+  `source_file`. Limits: 5 MB per extraction, 1,000 extractions, 5,000 lines per invoice. Exit
+  status: 0 ran, 2 bad input, 3 the report could not be written. It writes
   `invoice-audit/audit-summary.md` and `invoice-audit/audit-ledger.csv`.
   `references/audit-checks.md` explains every check code and its usual false alarms.
 
@@ -1019,6 +1046,9 @@ python3 skills/contract-auditor/scripts/scan_contract.py demo-audit/contracts/ve
 python3 skills/invoice-auditor/scripts/audit_invoices.py tests/fixtures/audit/INV-2026-1130.json \
   --rates tests/fixtures/audit/rates.json --out /tmp/invoice-audit
 ```
+
+The scripts are tested on the synthetic demo papers (`tests/test_audit_skills.py`). A full run of
+either skill with a local model has not been recorded yet.
 
 The scripts need Python 3.9 or newer and the standard library; PDFs also need `pdftotext`
 (Poppler). `demo-audit/` holds a synthetic contract and invoice with planted mistakes; the answer

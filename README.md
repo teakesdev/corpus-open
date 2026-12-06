@@ -129,7 +129,9 @@ deadline names and dates through Hermes, and only if you create that job. The fu
 under
 [Network calls](docs/reference.md#hermes-plugin-citation-guard-source-guard-deadline-brief-deadline-watch-matter).
 
-The contract and invoice audit skills send nothing at all.
+The contract and invoice audit scripts make no network calls. A whole audit stays on your
+computer when the model runs there too and `citation_guard` is `local` or `off` (or no case
+folder is set); each audit skill asks you to confirm both before it opens a paper.
 
 ## What the labels mean
 
@@ -169,20 +171,34 @@ PDF review uses Poppler on your computer. Plain text and Markdown work without i
 
 ## Contract and invoice audits, offline
 
-Corpus Open also ships two skills for business papers. They run entirely on your computer, so
-a client contract or a vendor's bill never leaves it: no network call, no key, no account. They
-work with a local model such as Qwen running in Hermes, because every date and every sum is done
-by a small script, not by the model's own arithmetic.
+Corpus Open also ships two skills for business papers, built for a local model such as Qwen
+running in Hermes: every date and every sum is done by a small script, not by the model's own
+arithmetic. The scripts read and write files on your computer and make no network calls, with no
+key and no account. A client contract or a vendor's bill stays on your computer when two more
+things hold, and each skill asks you to confirm them before it opens anything:
+
+- the model reading the papers (and, for photos and scans, the one reading images) runs on your
+  computer, not a hosted service;
+- Corpus Open's `citation_guard` is `local` or `off`, or no case folder is set. With a case folder
+  and `lookup`, a bare statute or case cite in a reply, such as one quoted from a contract, is
+  looked up as described in the table above, and so is a section number written like `§9.4`.
+
+What the skills do:
 
 - **contract-auditor** reads an NDA, a SaaS or vendor agreement, a master services agreement or a
-  freelance contract and writes a risk summary: auto-renewal traps (with the date notice is due),
-  uncapped or one-sided liability and indemnity, ownership of the work you pay for, fee
-  increases, termination rights and missing protections. Each finding has a severity, the exact
-  clause with its line, what it means, and a suggested redline.
+  freelance contract and writes a risk summary: auto-renewal traps (with the date notice is due,
+  when the contract states it plainly enough to count), uncapped or one-sided liability and
+  indemnity, ownership of the work you pay for, fee increases, termination rights and missing
+  protections. The scan points at candidate clauses; the model reads each one before it becomes a
+  finding with a severity, the exact clause and its line, what it means, and a suggested redline.
 - **invoice-auditor** reads one invoice or a folder of them, PDFs or photos, and checks the line
   math, subtotal, tax and total, repeated lines and invoices, changed payment details, and prices
-  above your contract's rate card. It writes a summary and a CSV ledger you can open in any
-  spreadsheet.
+  and caps from your contract's rate card. Money is reported per currency, with overbilling kept
+  apart from possible repeat charges, and a check that could not run is marked not checked. It
+  writes a summary and a CSV ledger you can open in any spreadsheet.
+
+So far the scripts are tested on the synthetic practice papers; a full run with a local model has
+not been recorded yet.
 
 Once the plugin is installed, ask in plain words:
 
@@ -199,10 +215,10 @@ signs, pays or approves anything, and neither is legal, accounting or tax advice
 
 Corpus also forms companies. The [Corpus plugin for Hermes](https://github.com/teakesdev/corpus-hermes)
 (`hermes plugins install teakesdev/corpus-hermes --no-enable`, then `hermes plugins enable corpus`)
-lets your agent run the intake for an LLC in any of the 50 states and DC, with live all-in prices
-and an optional EIN filing, and hands you a prefilled link to review and pay; it also searches
-current US law. To try it with no install, describe your business to the free
-[Formation Autopilot](https://corpuslaw.us/autopilot) and get a launch checklist.
+lets your agent run the intake for an LLC or a nonprofit and hands you a prefilled link to review
+and pay; it can also run Corpus's free law scan. To start with no install, the free
+[Formation Autopilot](https://corpuslaw.us/autopilot) is a founder intake that begins with a
+checklist and needs no account, card or commitment.
 
 ## Reference
 

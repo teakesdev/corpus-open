@@ -11,10 +11,10 @@
   "po_number": null,
   "payment_instructions": "ACH to First Example Bank, routing on file, account ending 0417",
   "line_items": [
-    {"line": 1, "description": "Senior Data Engineer: sales pipeline build", "service_date": "2026-11-03", "quantity": "12", "unit": "hour", "unit_price": "$150.00", "amount": "$1,800.00", "rate_key": "A-1"},
+    {"line": 1, "description": "Senior Data Engineer: sales pipeline build", "service_date": "2026-11-03", "service_end_date": "2026-11-07", "quantity": "12", "unit": "hour", "unit_price": "$150.00", "amount": "$1,800.00", "rate_key": "A-1"},
     {"line": 2, "description": "Analytics Consultant: KPI workshop", "service_date": "2026-11-10", "quantity": "6", "unit": "hour", "unit_price": "$110.00", "amount": "$660.00", "rate_key": "A-2"},
-    {"line": 3, "description": "Senior Data Engineer: dashboard build", "service_date": "2026-11-12", "quantity": "13", "unit": "hour", "unit_price": "$150.00", "amount": "$2,100.00", "rate_key": "A-1"},
-    {"line": 4, "description": "Dashboard Hosting and Monitoring", "service_date": "2026-11-01", "quantity": "1", "unit": "month", "unit_price": "$450.00", "amount": "$450.00", "rate_key": "A-3"},
+    {"line": 3, "description": "Senior Data Engineer: dashboard build", "service_date": "2026-11-12", "service_end_date": "2026-11-14", "quantity": "13", "unit": "hour", "unit_price": "$150.00", "amount": "$2,100.00", "rate_key": "A-1"},
+    {"line": 4, "description": "Dashboard Hosting and Monitoring", "service_date": "2026-11-01", "service_end_date": "2026-11-30", "quantity": "1", "unit": "month", "unit_price": "$450.00", "amount": "$450.00", "rate_key": "A-3"},
     {"line": 5, "description": "Analytics Consultant: KPI workshop", "service_date": "2026-11-10", "quantity": "6", "unit": "hour", "unit_price": "$110.00", "amount": "$660.00", "rate_key": "A-2"}
   ],
   "subtotal": "$5,670.00",
