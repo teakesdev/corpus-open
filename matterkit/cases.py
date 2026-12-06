@@ -34,8 +34,8 @@ class CaseChanged(CaseError):
 
 def init(case_dir):
     """Create the case folders and the store (idempotent). Returns how many documents are registered.
-    A new case gets its default bare-cite checks (consent.CASE_DEFAULTS); a check a person already
-    granted or turned off is left as it is."""
+    A new case gets its defaults (consent.CASE_DEFAULTS: the bare-cite checks and case law search); a
+    check a person already granted or turned off is left as it is."""
     from . import consent
     os.makedirs(case_dir, exist_ok=True)
     for f in FOLDERS:
