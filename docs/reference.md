@@ -1007,9 +1007,11 @@ What stays on this computer, and what decides it:
 | The model reading the papers | Local only if Hermes runs a local model (and a local vision model for photos and scans). A hosted model receives what it reads. |
 | The citation guard (`transform_llm_output`) | Runs on every reply, audits included. With a case folder and `citation_guard: lookup`, bare statute and case cites in a reply, and section numbers written like `§9.4`, are looked up as in [Network calls](#hermes-plugin-citation-guard-source-guard-deadline-brief-deadline-watch-matter); with `local`, `off` or no case folder, nothing is sent. |
 
-Step 0 of each skill asks the person to confirm the last two before any paper is opened, and stops
-if they cannot. A code-level block (for example, the guard skipping lookups while an audit skill
-is loaded) is not in place.
+Step 0 of each skill tells the person where the last two send the paper's text before any paper
+is opened, then goes on without waiting; it stops before opening the paper if the person says to
+stop, to switch to a local model or to change the setting. The summary's "Reviewed on" line says
+where the audit ran. A code-level block (for example, the guard skipping lookups while an audit
+skill is loaded) is not in place.
 
 - **`skills/contract-auditor/`** reads a contract (`.md`, `.txt`, `.docx`, a PDF with a text
   layer, or a photo the model reads first) and writes `<contract>-risk-summary.md`: each finding
@@ -1101,7 +1103,7 @@ still works.
 
 ## Status
 
-Version 0.8.0 (see [CHANGELOG.md](../CHANGELOG.md)). Still young: the case store's schema may
+Version 0.9.0 (see [CHANGELOG.md](../CHANGELOG.md)). Still young: the case store's schema may
 change between versions; file hashing is stable.
 
 License: Apache-2.0. Not affiliated with any bar association; nothing here is

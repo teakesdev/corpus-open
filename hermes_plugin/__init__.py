@@ -51,11 +51,13 @@ SKILLS = [
      "Start a new case with a person who has no lawyer: one plain question at a time, recorded as "
      "facts with no source until a paper backs them, then /matter intake for what is missing"),
     ("contract-auditor", os.path.join(KIT, "skills", "contract-auditor", "SKILL.md"),
-     "Audit a contract offline before signing or renewing: auto-renewal windows, uncapped liability, "
-     "IP grabs, fee escalators; a risk summary with exact quotes and suggested redlines"),
+     "Audit a contract privately before signing or renewing (offline with a local model): auto-renewal "
+     "windows, uncapped liability, IP grabs, fee escalators; a risk summary with exact quotes and "
+     "suggested redlines"),
     ("invoice-auditor", os.path.join(KIT, "skills", "invoice-auditor", "SKILL.md"),
-     "Audit invoices and receipts offline: math, duplicates, rates above the contract, changed payment "
-     "details; a Markdown summary and CSV ledger, all arithmetic done by code"),
+     "Audit invoices and receipts privately (offline with a local model): math, duplicates, rates above "
+     "the contract, changed payment details; a Markdown summary and CSV ledger, all arithmetic done "
+     "by code"),
 ]
 DEMO_SOURCE = os.path.join(KIT, "demo-matter")
 DEMO_DECLARATION = "Filings/12-declaration_synthetic.md"
