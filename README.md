@@ -132,7 +132,8 @@ under
 
 The contract and invoice audit scripts make no network calls. A whole audit stays on your
 computer when the model runs there too and `citation_guard` is `local` or `off` (or no case
-folder is set); each audit skill asks you to confirm both before it opens a paper.
+folder is set); each audit skill tells you which before it opens a paper. With a hosted model,
+that model's provider receives the paper's text.
 
 ## What the labels mean
 
@@ -170,13 +171,14 @@ In the local browser, open **Review an order** to register a scheduling order, r
 and save its stated dates. Each date saved this way links from **Deadlines** back to the original page.
 PDF review uses Poppler on your computer. Plain text and Markdown work without it.
 
-## Contract and invoice audits, offline
+## Contract and invoice audits, private by default
 
-Corpus Open also ships two skills for business papers, built for a local model such as Qwen
-running in Hermes: every date and every sum is done by a small script, not by the model's own
-arithmetic. The scripts read and write files on your computer and make no network calls, with no
-key and no account. A client contract or a vendor's bill stays on your computer when two more
-things hold, and each skill asks you to confirm them before it opens anything:
+Corpus Open also ships two skills for business papers. They work with any model, and a small
+local one such as Qwen running in Hermes keeps up, because every date and every sum is done by a
+small script, not by the model's own arithmetic. The scripts read and write files on your
+computer and make no network calls, with no key and no account. A client contract or a vendor's
+bill stays on your computer when two more things hold, and before it opens anything each skill
+tells you whether they do, then goes on (tell it to stop, and it stops):
 
 - the model reading the papers (and, for photos and scans, the one reading images) runs on your
   computer, not a hosted service;

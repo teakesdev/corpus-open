@@ -7,7 +7,7 @@ version below names the state of `main` between two bumps, not a download.
 Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Commit ids are on
 `main`.
 
-## [Unreleased]
+## [0.9.0] (2026-12-07)
 
 ### Added
 
@@ -24,14 +24,21 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   compared only when currency, vendor and unit match; money is reported per currency, with
   overbilling apart from possible repeat charges; a check that could not run is NOT CHECKED; CSV
   text cells cannot run as spreadsheet formulas; malformed numbers stop the run with exit 2.
-  Neither script makes a network call, and both have size and time limits. Each skill asks the
-  person to confirm a local model and `citation_guard` `local` or `off` before it opens a paper.
-  Both are registered with Hermes beside the case skills. `demo-audit/` holds a synthetic
-  contract and invoice with planted mistakes; `docs/audit-demo.md` is the answer key.
+  Neither script makes a network call, and both have size and time limits. Before it opens a
+  paper, each skill tells the person where the paper's text will go: it stays on this computer
+  with a local model, and a hosted model receives it; with a case folder and `citation_guard`
+  `lookup`, section numbers in its replies go out as cites. It goes on without waiting, and stops
+  if the person says to. Any model works. Both are registered with Hermes beside the case
+  skills. `demo-audit/` holds a synthetic contract and invoice with planted mistakes;
+  `docs/audit-demo.md` is the answer key (#31; the tell-first step 0 replaced a confirmation
+  gate before release).
 
 ### Changed
 
-- **Case law search is on by default** for every case, as the cite checks are. A new case and a
+- The plugin's marketplace description leads with pro se litigation and legal research, says
+  the auditors work with any model, and names the formation plugin Corpus Business & LLC
+  Formation (`corpus` in the Hermes Marketplace).
+- **Case law search is on by default** (#32) for every case, as the cite checks are. A new case and a
   new subcase get its default grant (search words to CourtListener, `query_text` only, 500 a
   day, sent only with a CourtListener key); a case made earlier gets it on its first search. A
   person turns it off with `courtlistener off` or the browser's Turn off button, which now

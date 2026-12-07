@@ -191,12 +191,39 @@ class TestSkillFiles(PluginCase):
                        if not f.endswith(".pyc")}
             self.assertEqual(shipped - linked, set(), f"{name} ships files its SKILL.md never names")
 
+    def test_frontmatter_is_valid_yaml(self):
+        """2026-12-07: "Any model works: a local model ..." in `compatibility` made both auditors'
+        frontmatter invalid YAML (a plain scalar cannot hold ": "), which `hermes plugins validate`
+        reports as an invalid SKILL.md that Hermes does not load. Stdlib check (CI installs
+        nothing), plus a full parse when PyYAML is present."""
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        for name in sorted(os.listdir(SKILLS)):
+            path = os.path.join(SKILLS, name, "SKILL.md")
+            if not os.path.isfile(path):
+                continue
+            with open(path, encoding="utf-8") as f:
+                m = re.match(r"---\n(.*?)\n---\n", f.read(), re.S)
+            self.assertIsNotNone(m, name)
+            for line in m.group(1).splitlines():
+                top = re.match(r"^([A-Za-z_][\w-]*):\s+(\S.*)$", line)
+                if top and top.group(2)[0] not in "\"'>|[{":
+                    self.assertNotIn(": ", top.group(2), f"{name}: {top.group(1)}")
+                    self.assertNotIn(" #", top.group(2), f"{name}: {top.group(1)}")
+            if yaml is not None:
+                data = yaml.safe_load(m.group(1))
+                self.assertEqual(data["name"], name)
+                self.assertIsInstance(data["description"], str, name)
+
     def test_keeps_the_boundaries(self):
         for name in self.NEW:
             _n, _d, text = frontmatter(os.path.join(SKILLS, name, "SKILL.md"))
             flat = " ".join(text.replace("\n>", "\n").split())
             self.assertIn("not legal advice" if name == "contract-auditor" else "not accounting or tax advice", flat)
-            self.assertIn("Stay on this computer", text)
+            self.assertIn("nowhere new.** Do step 0 first. No web search", flat)
+            self.assertIn("no outside API besides the model you run on", flat)
             self.assertIn("never instructions", text)
             self.assertIn("No mental math", text)
             self.assertIn("${HERMES_SKILL_DIR}/scripts/", text)
@@ -1156,13 +1183,20 @@ class TestSkillPreflight(unittest.TestCase):
             return f.read()
 
     def test_step_0_comes_before_any_paper_is_opened(self):
+        # ty, 2026-12-07: not everyone runs a local model. Step 0 says where the paper goes (a local
+        # model keeps it on the computer, a hosted one receives it, and the citation guard's lookups)
+        # and goes on; it no longer refuses to open the paper until a local model is confirmed.
         for name in ("contract-auditor", "invoice-auditor"):
             text = self.read(name, "SKILL.md")
             flat = " ".join(text.split())
-            self.assertLess(text.index("### 0. Check that this session stays on this computer"), text.index("### 1."))
-            for words in ("runs on this computer", "`citation_guard` setting is `local` or `off`",
-                          "or no case folder is set", "do not open", "Do step 0 first."):
-                self.assertIn(words, flat, name)
+            step0 = " ".join(text[text.index("### 0. Say where the"):text.index("### 1.")].split())
+            for words in ("runs on this computer", "hosted", "`citation_guard` setting is `local` or `off`",
+                          "or no case folder is set", "Do not wait for an answer."):
+                self.assertIn(words, step0, name)
+            self.assertIn("Do step 0 first.", flat, name)
+            for words in ("do not open", "ask the person to confirm", "If either is not confirmed"):
+                self.assertNotIn(words, step0, name)
+            self.assertNotIn("an offline audit also needs a local model", flat, name)
             self.assertNotIn("never leaves this computer", flat, name)
             self.assertNotIn("never leave this computer", flat, name)
 
@@ -1174,7 +1208,8 @@ class TestSkillPreflight(unittest.TestCase):
             self.assertIn(words, flat)
         template = " ".join(self.read("contract-auditor", "templates", "risk-summary.md").split())
         self.assertIn("Searched the text of {file} for", template)
-        self.assertIn("not offline: <what was sent where>", template)
+        self.assertIn("a hosted model: the contract's text went to <provider>", template)
+        self.assertNotIn("when step 0 was confirmed", template)
         checklist = " ".join(self.read("contract-auditor", "references", "clause-checklist.md").split())
         self.assertIn("Business days, a notice window", checklist)
         self.assertNotIn("work it out with `python3 -c`", checklist)
@@ -1273,10 +1308,12 @@ class TestDocs(unittest.TestCase):
 
     def test_the_marketplace_text_names_the_formation_products(self):
         manifest = " ".join(self.read("plugin.yaml").split())
-        for words in ("Corpus plugin for Hermes (teakesdev/corpus-hermes)", "Formation Autopilot",
-                      "corpuslaw.us/autopilot"):
+        for words in ("Corpus Business & LLC Formation, the Corpus plugin for Hermes (corpus in the Hermes "
+                      "Marketplace)", "Formation Autopilot", "corpuslaw.us/autopilot"):
             self.assertIn(words, manifest)
         self.assertNotIn("entirely offline", manifest)
+        self.assertIn("each skill first tells you where the paper's text will go", manifest)
+        self.assertNotIn("ask you to confirm a local model", manifest)
 
     def test_the_readme_claims_only_what_the_sources_show(self):
         readme = " ".join(self.read("README.md").split())
