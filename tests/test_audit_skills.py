@@ -191,6 +191,32 @@ class TestSkillFiles(PluginCase):
                        if not f.endswith(".pyc")}
             self.assertEqual(shipped - linked, set(), f"{name} ships files its SKILL.md never names")
 
+    def test_frontmatter_is_valid_yaml(self):
+        """2026-12-07: "Any model works: a local model ..." in `compatibility` made both auditors'
+        frontmatter invalid YAML (a plain scalar cannot hold ": "), which `hermes plugins validate`
+        reports as an invalid SKILL.md that Hermes does not load. Stdlib check (CI installs
+        nothing), plus a full parse when PyYAML is present."""
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        for name in sorted(os.listdir(SKILLS)):
+            path = os.path.join(SKILLS, name, "SKILL.md")
+            if not os.path.isfile(path):
+                continue
+            with open(path, encoding="utf-8") as f:
+                m = re.match(r"---\n(.*?)\n---\n", f.read(), re.S)
+            self.assertIsNotNone(m, name)
+            for line in m.group(1).splitlines():
+                top = re.match(r"^([A-Za-z_][\w-]*):\s+(\S.*)$", line)
+                if top and top.group(2)[0] not in "\"'>|[{":
+                    self.assertNotIn(": ", top.group(2), f"{name}: {top.group(1)}")
+                    self.assertNotIn(" #", top.group(2), f"{name}: {top.group(1)}")
+            if yaml is not None:
+                data = yaml.safe_load(m.group(1))
+                self.assertEqual(data["name"], name)
+                self.assertIsInstance(data["description"], str, name)
+
     def test_keeps_the_boundaries(self):
         for name in self.NEW:
             _n, _d, text = frontmatter(os.path.join(SKILLS, name, "SKILL.md"))
