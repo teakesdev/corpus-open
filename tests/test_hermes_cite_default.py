@@ -101,9 +101,10 @@ class TestDefaultCase(Base):
         self.forget_consent()
         self.plugin(secrets={"COURTLISTENER_TOKEN": TOKEN}).on_reply(response_text=REPLY)
         kinds = {(g["provider"], g["kind"]) for g in consent.load_grants(self.dir)}
-        self.assertEqual(kinds, {(citelookup.PROVIDER, consent.DEFAULT), (statutelookup.PROVIDER, consent.DEFAULT)})
+        self.assertEqual(kinds, {(citelookup.PROVIDER, consent.DEFAULT), (statutelookup.PROVIDER, consent.DEFAULT),
+                                 (caselaw.SEARCH_PROVIDER, consent.DEFAULT)})
         events = [e for e in self.egress() if e.get("event") == "case-default-written"]
-        self.assertEqual(len(events), 2)
+        self.assertEqual(len(events), 3)
         self.assertEqual(len(self.posted), 1)
         self.assertEqual(len(self.corpus_calls), 2)
 
@@ -137,7 +138,7 @@ class TestTurnedOff(Base):
             self.assertNotIn(word, block)
         p.on_reply(response_text=REPLY + " Again.")
         kinds = sorted(g["kind"] for g in consent.load_grants(self.dir))
-        self.assertEqual(kinds, [consent.DECLINED, consent.DECLINED])
+        self.assertEqual(kinds, [consent.DECLINED] * 3)
         self.assertEqual((self.posted, self.corpus_calls), ([], []))
 
     def test_turning_statutes_off_leaves_case_cites_on(self):
@@ -177,12 +178,14 @@ class TestGrantWords(Base):
             self.assertNotIn(word, out)
 
     def test_grant_names_what_this_case_has(self):
-        self.assertIn("Case cites: on (the default)", self.plugin().command("grant"))
+        out = self.plugin().command("grant")
+        self.assertIn("Case cites: on (the default)", out)
+        self.assertIn("Case law search: on (the default)", out)
         caselaw.turn_off(self.dir)
         out = self.plugin().command("grant")
         self.assertIn("Case cites: turned off for this case by a person", out)
         self.assertIn("Statute and code cites: on (the default)", out)
-        self.assertIn("Search: off", out)
+        self.assertIn("Case law search: turned off for this case by a person", out)
 
     def test_grant_with_a_key_set_does_not_ask_for_one(self):
         out = self.plugin(secrets={"COURTLISTENER_TOKEN": TOKEN}).command("grant")

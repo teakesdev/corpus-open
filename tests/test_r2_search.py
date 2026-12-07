@@ -76,11 +76,27 @@ class TestR2Search(unittest.TestCase):
         }])
 
     def test_search_without_grant_refused(self):
+        # Case law search is on by default (2026-11-25), so "without a grant" is a case a person
+        # turned search off for. Refused before any request: the transport must never be reached.
         empty = tempfile.TemporaryDirectory()
         self.addCleanup(empty.cleanup)
         store.create(empty.name)
-        with self.assertRaises(consent.ConsentError):
+        consent.write_declined(empty.name, "courtlistener-free", "ty", "cli")
+        from matterkit.adapters import courtlistener as cl
+        with mock.patch.object(cl, "get_json") as g, self.assertRaises(consent.ConsentError):
             search.manual_search(empty.name, "ty", "347 U.S. 483")
+        g.assert_not_called()
+
+    def test_keyless_search_is_refused_under_the_case_default(self):
+        # The case's default sends searches with a key or not at all; anonymous needs a person's grant.
+        empty = tempfile.TemporaryDirectory()
+        self.addCleanup(empty.cleanup)
+        store.create(empty.name)
+        from matterkit.adapters import courtlistener as cl
+        with mock.patch.object(cl, "get_json") as g, self.assertRaises(consent.ConsentError) as ctx:
+            search.manual_search(empty.name, "ty", "347 U.S. 483", auth_mode="anonymous")
+        g.assert_not_called()
+        self.assertIn("turned on by a person", str(ctx.exception))
 
     def test_mocked_search_returns_provenance_not_verified(self):
         payload = {

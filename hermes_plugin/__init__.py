@@ -482,7 +482,7 @@ class Plugin:
                     f"- Case cites: {_STATE_WORDS[caselaw.check_label(md, citelookup.PROVIDER)]}",
                     f"- Statute and code cites: {_STATE_WORDS[caselaw.check_label(md, statutelookup.PROVIDER)]}",
                     f"- City for city code cites: {_city_words(md)}",
-                    f"- Search: {'on' if caselaw.search_on(md) else 'off'}"]
+                    f"- Case law search: {_STATE_WORDS[caselaw.check_label(md, caselaw.SEARCH_PROVIDER)]}"]
         if self.courtlistener_token():
             out += ["", "CourtListener key: set."]
         else:

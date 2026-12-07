@@ -9,6 +9,8 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ## [Unreleased]
 
+### Added
+
 - Two skills for business papers. **contract-auditor** writes a risk summary of a contract
   (auto-renewal windows, uncapped or one-sided liability and indemnity, IP ownership, fee
   increases, termination, missing protections), each finding with a severity, the exact clause
@@ -26,6 +28,19 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   person to confirm a local model and `citation_guard` `local` or `off` before it opens a paper.
   Both are registered with Hermes beside the case skills. `demo-audit/` holds a synthetic
   contract and invoice with planted mistakes; `docs/audit-demo.md` is the answer key.
+
+### Changed
+
+- **Case law search is on by default** for every case, as the cite checks are. A new case and a
+  new subcase get its default grant (search words to CourtListener, `query_text` only, 500 a
+  day, sent only with a CourtListener key); a case made earlier gets it on its first search. A
+  person turns it off with `courtlistener off` or the browser's Turn off button, which now
+  record search's off as well as the case cites', and off stays off. Someone who uses another
+  source turns off search alone with `matter.py consent decline <case folder> --scope search`.
+  A case turned off with an earlier version keeps search off. `matter.py init` and the browser's new-case form no longer
+  ask whether to turn search on, and `consent activate --scope search` opens search to every
+  caller unless callers are named. Searches are still logged hash-only and saved searches still
+  answer without sending. `consent.json` now carries a `version`.
 
 ## [0.8.0] (2026-12-01)
 
