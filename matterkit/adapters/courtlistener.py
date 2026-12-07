@@ -10,7 +10,9 @@ must not produce a second request. Auth mode: authenticated fails before
 egress if there is no key (COURTLISTENER_TOKEN or the stored one, see
 matterkit.credentials); auto is authenticated, and with no key it refuses
 before egress too (CourtListener answers keyless search with 401, seen
-2026-11-06). Only an explicit anonymous sends without a key. Anonymous never
+2026-11-06). Only an explicit anonymous sends without a key, and only under a
+grant a person issued: the case's default grant (consent.CASE_DEFAULTS) sends
+with a key or not at all, as the case cite default does. Anonymous never
 sends Authorization. Mode is recorded; the token
 is not.
 """
@@ -63,8 +65,12 @@ class CourtListenerFreeAdapter:
 
     def search(self, query: SearchQuery, caller_id: str) -> list[SearchResult]:
         from .. import consent
-        consent.authorize(
+        grant = consent.authorize(
             self.matter_dir, self.provider, self.endpoint, "query_text", caller_id)
+        if self.auth_mode == "anonymous" and grant.get("kind") == consent.DEFAULT:
+            raise ConsentError(
+                "a search without a CourtListener key needs case law search turned on by a person for this "
+                "case; the case's default sends searches only with a key — refusing egress")
         q = (query.text or "").strip()
         if not q:
             raise ValueError("empty query")

@@ -204,20 +204,21 @@ Read-mostly plus local ingest/verify; nothing files or contacts anyone.
 draft's cited cases real, and do the names match?) are how you keep up with the
 case law. They send only search words and bare citations, never documents.
 
-Checking citations is on by default for every case: `matter.cite_lookup` sends
-bare case citations such as `550 U.S. 544` to CourtListener once the person has
-saved a free CourtListener key, and nothing else. Search is off until the person
-turns it on for the case, because search words can describe the facts. A person
-can turn either off for a case, and off stays off. You cannot turn anything on or
+Searching and checking citations are on by default for every case, once the
+person has saved a free CourtListener key: `matter.search` sends your search
+words, and `matter.cite_lookup` sends bare case citations such as `550 U.S. 544`,
+and nothing else. Search words can describe the facts, so keep them to the legal
+question. A person can turn either off for a case, and off stays off. You cannot turn anything on or
 off, and must not try (no grant files, no `consent` commands), and you never ask
 for the key in a chat. If a lookup replies "Nothing was sent" because a check is
 off or the key is missing, tell the person in plain words, one time, what the
 reply says:
 
-> To let me search case law for this case, open Matter Kit in your browser,
-> open the case, click "Case law lookups", then "Turn on case law search". To check citations,
-> paste your free CourtListener key there (CourtListener's API page has it).
-> Or run `python3 matter.py courtlistener on <case folder>` once.
+> To let me search case law and check citations for this case, paste your free
+> CourtListener key in Matter Kit's browser window (open the case, click "Case law
+> lookups"; CourtListener's API page has the key). If lookups were turned off for
+> this case, the Turn on button there turns them back on, or run
+> `python3 matter.py courtlistener on <case folder>` once.
 
 Inside Hermes, say this instead: "Type `/matter grant`. It shows what is sent,
 where your CourtListener key goes in Hermes's settings, and the lines that turn

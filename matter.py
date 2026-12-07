@@ -2,7 +2,7 @@
 """matter.py — CLI for the matter-kit case store.
 
 Usage:
-  matter.py init <case-dir>   # on a terminal, asks for your CourtListener key and whether to turn search on
+  matter.py init <case-dir>   # on a terminal, asks for your CourtListener key if none is saved
   matter.py ingest <case-dir> [paths...] [--exclude SUBSTR]...
   matter.py verify <case-dir>
   matter.py watch <case-dir>   # the morning check: overdue, due in 0/1/3/7 days, changed files
@@ -72,11 +72,11 @@ Usage:
                         [--caller ID] [--author agent:MODEL [--directed-by PERSON]]
                         # sends the draft's case cites, nothing else, to CourtListener; on by default
                         # unless a person turned it off; needs a CourtListener key
-                        # By default every case checks bare case cites on CourtListener (once a key is
-                        # set) and bare statute and code cites on Corpus (corpuslaw.us); nothing else
-                        # is sent. Case law search stays off until a person turns it on.
-  matter.py courtlistener on|off|status <dir>   # on: search + case cite checks (asks you to type yes);
-                                                # off: both, and case cite checks stay off
+                        # By default every case searches case law and checks bare case cites on
+                        # CourtListener (once a key is set) and bare statute and code cites on Corpus
+                        # (corpuslaw.us); nothing else is sent. A person can turn each off for a case.
+  matter.py courtlistener on|off|status <dir>   # on: search + case cite checks back on (asks you to type yes);
+                                                # off: both, and both stay off until a person turns them on
   matter.py courtlistener key [--forget]        # save your free CourtListener key (outside every case folder)
   matter.py city <dir> [CODE | --clear]          # the case's city (TX-AUSTIN): city code cites that name no
                                                 # city ("Municipal Code § 12.03") are checked on Corpus
@@ -127,8 +127,8 @@ def cmd_init(args):
     d = args.case_dir
     n = cases.init(d)
     print(f"initialized {d} (.matter/matter.db, {n} documents registered)")
-    # A person at a terminal is asked two things, once (design 2026-11-09 §2). Scripts, tests and
-    # pipes are asked nothing: cite checking is on and search is off.
+    # A person at a terminal is told what is on and asked for the key, once (design 2026-11-09 §2).
+    # Scripts, tests and pipes are asked nothing. Search and cite checking are on either way.
     if sys.stdin.isatty() and sys.stdout.isatty():
         import getpass
         from matterkit import caselaw
@@ -138,19 +138,7 @@ def cmd_init(args):
                 return getpass.getpass("key: ")
             except (EOFError, KeyboardInterrupt):
                 return ""
-        caselaw.first_run(d, getpass.getuser(), ask=_tty_answer, ask_key=ask_key)
-
-
-def _tty_answer(question):
-    """Ask on the controlling terminal (a pipe on stdin cannot answer); "" when there is none."""
-    try:
-        with open("/dev/tty", "w", encoding="utf-8") as out:
-            out.write(question + " ")
-            out.flush()
-        with open("/dev/tty", encoding="utf-8") as inp:
-            return inp.readline()
-    except (OSError, KeyboardInterrupt):
-        return ""
+        caselaw.first_run(ask_key=ask_key)
 
 
 def cmd_ingest(args):
@@ -984,8 +972,8 @@ def cmd_consent(args):
     --scope cite-lookup: bare case cites to the citation-lookup URL, and nothing else;
     --scope statute-lookup: bare statute and code cites to corpuslaw.us, and nothing else;
     --scope corpus-search: query_text (free text) to corpuslaw.us.
-    cite-lookup and statute-lookup are on by default; decline turns a scope off for the case and it
-    stays off until a person activates it (or, for cite-lookup, runs `courtlistener on`)."""
+    search, cite-lookup and statute-lookup are on by default; decline turns a scope off for the case and
+    it stays off until a person activates it (or, for search and cite-lookup, runs `courtlistener on`)."""
     import getpass
     from matterkit import caselaw, consent
     scopes = dict(caselaw.SCOPES)
@@ -1006,9 +994,10 @@ def cmd_consent(args):
               "(authorizes no one until human TTY activate)")
     elif args.sub == "activate":
         try:
-            # statute-lookup carries bare statute cites only, like the default it replaces, so a person
-            # turning it back on opens it to every caller unless they name callers.
-            callers = args.caller or ([consent.ANY_CALLER] if args.scope == "statute-lookup" else [])
+            # statute-lookup and search carry what their defaults carry (bare statute cites, search
+            # words), so a person turning one back on opens it to every caller, as the default was,
+            # unless they name callers: activating never narrows search to the person who typed it.
+            callers = args.caller or ([consent.ANY_CALLER] if args.scope in ("statute-lookup", "search") else [])
             g = consent.activate_human_grant(
                 args.case_dir, provider, endpoints, payloads, args.issuer, daily_budget=budget,
                 authorized_callers=callers)
@@ -1066,13 +1055,14 @@ def cmd_courtlistener(args):
         return
     if args.sub == "off":
         caselaw.turn_off(args.case_dir, args.issuer or getpass.getuser(), "cli")
-        print("Case cite checking and case law search are off for this case, and stay off until a person "
-              "runs `matter.py courtlistener on` for it. (Statute and code cites: "
+        print("Case cite checking and case law search are off for this case, and both stay off until a "
+              "person runs `matter.py courtlistener on` for it. (Statute and code cites: "
               "`matter.py consent decline <case folder> --scope statute-lookup`.)")
         return
     print(caselaw.WHAT_IS_SENT)
     try:
-        consent.confirm_on_tty(f"Turn on case law search for {os.path.abspath(args.case_dir)}?", word="yes")
+        consent.confirm_on_tty(f"Turn case law search and case cite checking on for "
+                               f"{os.path.abspath(args.case_dir)}?", word="yes")
     except consent.ConsentError as e:
         sys.exit(f"refused: {e}")
     caselaw.turn_on(args.case_dir, args.issuer or getpass.getuser(), "tty")

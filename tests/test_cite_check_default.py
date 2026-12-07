@@ -1,9 +1,10 @@
-"""Cite checking on by default (design 2026-11-09, decisions 2026-11-10).
+"""Cite checking on by default (design 2026-11-09, decisions 2026-11-10), and case law search with it
+(2026-11-25; tests/test_search_default.py has the rest of search's tests).
 
 What could go wrong, and so what these tests pin:
 
-- The default lets something other than a bare citation leave: free-text search turned on, a
-  query_text payload accepted, a sentence handed to the statute check sent to Corpus.
+- The default lets more leave than it lists: query text to a cite check or to Corpus, a passage or
+  document to anyone, a sentence handed to the statute check sent to Corpus.
 - "Off" does not stick: a later run, `init` again, `revoke`, or an agent (MCP) brings the default back.
 - A case nobody has chosen for gets nothing, or gets its default written again and again.
 - A person's own grant is loosened by the new grant kinds.
@@ -43,19 +44,21 @@ class TestNewCase(IsolatedConfig):
         with redirect_stdout(io.StringIO()):
             cases.init(self.new)
 
-    def test_init_writes_the_two_bare_cite_defaults_and_no_search(self):
+    def test_init_writes_the_two_bare_cite_defaults_and_search(self):
         grants = {g["provider"]: g for g in consent.load_grants(self.new)}
-        self.assertEqual(set(grants), {citelookup.PROVIDER, statutelookup.PROVIDER})
+        self.assertEqual(set(grants), {citelookup.PROVIDER, statutelookup.PROVIDER, caselaw.SEARCH_PROVIDER})
         for provider, g in grants.items():
             self.assertEqual((g["kind"], g["created_by"], g["activated_via"]),
                              ("default", "matter-kit default", "case-default"), provider)
-            self.assertEqual(g["payload_types"], ["citation_strings"])
+            self.assertEqual(g["payload_types"],
+                             ["query_text"] if provider == caselaw.SEARCH_PROVIDER else ["citation_strings"])
             self.assertEqual(g["authorized_callers"], ["*"])
         self.assertEqual(grants[citelookup.PROVIDER]["endpoints"], [citelookup.ENDPOINT])
         self.assertEqual(grants[statutelookup.PROVIDER]["endpoints"], [statutelookup.ENDPOINT])
+        self.assertEqual(grants[caselaw.SEARCH_PROVIDER]["endpoints"], [caselaw.SEARCH_HOST])
         self.assertTrue(caselaw.cite_check_on(self.new))
         self.assertTrue(caselaw.statute_check_on(self.new))
-        self.assertFalse(caselaw.search_on(self.new))
+        self.assertTrue(caselaw.search_on(self.new))
         # A new case is not an event worth an egress line: nothing was sent.
         self.assertFalse(os.path.exists(consent.egress_path(self.new)))
 
@@ -64,8 +67,9 @@ class TestNewCase(IsolatedConfig):
             consent.authorize(self.new, *CITE, "citation_strings", caller)
             consent.authorize(self.new, *STATUTE, "citation_strings", caller)
 
-    def test_search_is_never_on_by_default(self):
-        refused = [(caselaw.SEARCH_PROVIDER, caselaw.SEARCH_HOST, "query_text"),
+    def test_the_defaults_send_nothing_beyond_what_they_list(self):
+        refused = [(caselaw.SEARCH_PROVIDER, caselaw.SEARCH_HOST, "passage_text"),
+                   (caselaw.SEARCH_PROVIDER, caselaw.SEARCH_HOST, "document_text"),
                    (*CITE, "query_text"), (*STATUTE, "query_text"),
                    ("corpus-search", "corpuslaw.us", "query_text"),
                    (*CITE, "passage_text"), (*STATUTE, "document_text")]
@@ -73,11 +77,12 @@ class TestNewCase(IsolatedConfig):
             with self.subTest(provider=provider, payload=payload), self.assertRaises(consent.ConsentError):
                 consent.authorize(self.new, provider, endpoint, payload, "agent")
 
-    def test_a_default_grant_is_honored_only_for_the_two_bare_cite_scopes(self):
-        # Written by hand (as a compromised agent could): a "default" for search, for another
-        # endpoint, or for query text is refused all the same.
+    def test_a_default_grant_is_honored_only_for_what_case_defaults_lists(self):
+        # Written by hand (as a compromised agent could): a "default" for another provider, another
+        # endpoint, or a payload its provider's default does not list is refused all the same.
         forged = [
-            {"provider": caselaw.SEARCH_PROVIDER, "endpoints": [caselaw.SEARCH_HOST], "payload_types": ["query_text"]},
+            {"provider": caselaw.SEARCH_PROVIDER, "endpoints": [caselaw.SEARCH_HOST], "payload_types": ["citation_strings"]},
+            {"provider": caselaw.SEARCH_PROVIDER, "endpoints": ["evil.example"], "payload_types": ["query_text"]},
             {"provider": "corpus-search", "endpoints": ["corpuslaw.us"], "payload_types": ["citation_strings"]},
             {"provider": citelookup.PROVIDER, "endpoints": ["evil.example"], "payload_types": ["citation_strings"]},
             {"provider": statutelookup.PROVIDER, "endpoints": ["corpuslaw.us"], "payload_types": ["query_text"]},
@@ -101,18 +106,19 @@ class TestExistingCase(IsolatedConfig):
     def test_a_never_chosen_case_reads_as_on_without_writing(self):
         self.assertTrue(caselaw.cite_check_on(self.dir))
         self.assertTrue(caselaw.statute_check_on(self.dir))
-        self.assertFalse(caselaw.search_on(self.dir))
+        self.assertTrue(caselaw.search_on(self.dir))
         caselaw.describe(self.dir)
         caselaw.state(self.dir)
         self.assertEqual(consent.load_grants(self.dir), [])
 
     def test_the_lazy_default_is_written_once_and_noted_once(self):
+        every = sorted([citelookup.PROVIDER, statutelookup.PROVIDER, caselaw.SEARCH_PROVIDER])
         written = consent.ensure_defaults(self.dir)
-        self.assertEqual(sorted(g["provider"] for g in written), sorted([citelookup.PROVIDER, statutelookup.PROVIDER]))
+        self.assertEqual(sorted(g["provider"] for g in written), every)
         self.assertEqual(consent.ensure_defaults(self.dir), [])
-        self.assertEqual(len(consent.load_grants(self.dir)), 2)
+        self.assertEqual(len(consent.load_grants(self.dir)), 3)
         notes = [json.loads(line) for line in self.egress_lines()]
-        self.assertEqual(sorted(n["grant_provider"] for n in notes), sorted([citelookup.PROVIDER, statutelookup.PROVIDER]))
+        self.assertEqual(sorted(n["grant_provider"] for n in notes), every)
         for n in notes:
             self.assertEqual(n["event"], "case-default-written")
             self.assertNotIn("provider", n)  # so it never counts against a daily limit
@@ -129,7 +135,8 @@ class TestExistingCase(IsolatedConfig):
         consent.save_grants(self.dir, [{"provider": citelookup.PROVIDER, "endpoints": [citelookup.ENDPOINT],
                                         "payload_types": ["citation_strings"], "kind": "human",
                                         "created_by": "ty", "authorized_callers": ["hermes"]}])
-        self.assertEqual([g["provider"] for g in consent.ensure_defaults(self.dir)], [statutelookup.PROVIDER])
+        self.assertEqual(sorted(g["provider"] for g in consent.ensure_defaults(self.dir)),
+                         sorted([statutelookup.PROVIDER, caselaw.SEARCH_PROVIDER]))
         consent.authorize(self.dir, *CITE, "citation_strings", "hermes")
         with self.assertRaises(consent.ConsentError):
             consent.authorize(self.dir, *CITE, "citation_strings", "agent")
@@ -213,14 +220,16 @@ class TestOffSticks(IsolatedConfig):
         self.assertIn("corpuslaw.us", text)
         self.assertIn("courtlistener off", text)
         self.assertIn("consent decline", text)
-        self.assertIn("courtlistener on", text)  # how a person turns search on
+        self.assertIn("Case law search: on (the default)", text)
         st = caselaw.state(self.dir)
-        self.assertEqual((st["cite_check_on"], st["search_on"], st["statute_check_on"]), (True, False, True))
+        self.assertEqual((st["cite_check_on"], st["search_on"], st["statute_check_on"]), (True, True, True))
         caselaw.turn_off(self.dir)
         caselaw.decline(self.dir, statutelookup.PROVIDER)
         st = caselaw.state(self.dir)
         self.assertEqual((st["cite_check_on"], st["search_on"], st["statute_check_on"]), (False, False, False))
-        self.assertIn("turned off for this case", caselaw.describe(self.dir))
+        text = caselaw.describe(self.dir)
+        self.assertIn("turned off for this case", text)
+        self.assertIn("courtlistener on", text)  # how a person turns search and case cites back on
 
 
 class TestStatutePayload(unittest.TestCase):
@@ -339,17 +348,20 @@ class TestMcpCannotUndoOff(IsolatedConfig):
         self.assertEqual(consent.load_grants(self.dir), before)
         self.assertEqual(self.egress_lines(), [])
 
-    def test_mcp_puts_a_never_chosen_case_on_its_default_and_no_further(self):
+    def test_mcp_puts_a_never_chosen_case_on_its_defaults_and_sends_nothing_without_a_key(self):
         with open(os.path.join(self.dir, "draft.md"), "w") as f:
             f.write(DRAFT)
         out = self.mcp(("matter.cite_lookup", {"path": "draft.md"}), ("matter.search", {"query": "docket control"}))
-        self.assertIn("Nothing was sent", out[1])  # no key
-        self.assertIn("CourtListener key", out[1])
+        for reply in (out[1], out[2]):
+            self.assertIn("Nothing was sent", reply)  # no key
+            self.assertIn("CourtListener key", reply)
         self.assertEqual({(g["provider"], g["kind"]) for g in consent.load_grants(self.dir)},
-                         {(citelookup.PROVIDER, "default")})
-        self.assertFalse(caselaw.search_on(self.dir))
+                         {(citelookup.PROVIDER, "default"), (caselaw.SEARCH_PROVIDER, "default")})
+        self.assertTrue(caselaw.search_on(self.dir))
         lines = [json.loads(x) for x in self.egress_lines()]
-        self.assertEqual([x.get("event") for x in lines], ["case-default-written"])
+        self.assertEqual([(x.get("event"), x.get("grant_provider")) for x in lines],
+                         [("case-default-written", citelookup.PROVIDER),
+                          ("case-default-written", caselaw.SEARCH_PROVIDER)])
 
     def test_mcp_source_cannot_write_a_choice(self):
         src = _read_text(os.path.join(KIT, "matter-mcp.py"))
@@ -372,7 +384,7 @@ class TestCli(IsolatedConfig):
         self.assertNotIn("key:", r.stdout)
         self.assertNotIn("[y/N]", r.stdout)
         self.assertTrue(caselaw.cite_check_on(target))
-        self.assertFalse(caselaw.search_on(target))
+        self.assertTrue(caselaw.search_on(target))
         self.assertEqual({g["kind"] for g in consent.load_grants(target)}, {"default"})
 
     def test_consent_decline_turns_a_check_off_without_a_terminal(self):
@@ -393,46 +405,35 @@ class TestCli(IsolatedConfig):
 
 
 class TestFirstRunQuestions(IsolatedConfig):
-    """`matter.py init` on a terminal asks two things once; the questions are caselaw.first_run's."""
+    """`matter.py init` on a terminal says what is on and asks for the key, once; caselaw.first_run."""
 
-    def run_first(self, answers, key_given=""):
+    def run_first(self, key_given=""):
         asked = []
-
-        def ask(question):
-            asked.append(question)
-            return answers.pop(0)
 
         def ask_key():
             asked.append("key")
             return key_given
         out = io.StringIO()
         with redirect_stdout(out):
-            caselaw.first_run(self.dir, "ty", ask=ask, ask_key=ask_key, say=print)
+            caselaw.first_run(ask_key=ask_key, say=print)
         return asked, out.getvalue()
 
-    def test_asks_for_the_key_then_search_and_search_stays_off_on_no(self):
+    def test_asks_only_for_the_key_and_turns_nothing_off(self):
         consent.ensure_defaults(self.dir, note=False)
-        asked, said = self.run_first(["n"])
-        self.assertEqual(asked[0], "key")
-        self.assertIn("[y/N]", asked[1])
-        self.assertIn("can describe your facts", asked[1])
-        self.assertFalse(caselaw.search_on(self.dir))
-        self.assertTrue(caselaw.cite_check_on(self.dir))
+        asked, said = self.run_first()
+        self.assertEqual(asked, ["key"])
+        self.assertNotIn("[y/N]", said)
+        self.assertIn("can describe your facts", said)
         self.assertIn("550 U.S. 544", said)
-
-    def test_yes_turns_search_on_as_the_person(self):
-        consent.ensure_defaults(self.dir, note=False)
-        self.run_first(["y"])
         self.assertTrue(caselaw.search_on(self.dir))
-        g = records(self.dir, caselaw.SEARCH_PROVIDER)[0]
-        self.assertEqual((g["kind"], g["created_by"], g["activated_via"]), ("human", "ty", "tty"))
+        self.assertTrue(caselaw.cite_check_on(self.dir))
 
     def test_no_key_question_when_a_key_is_saved(self):
         from matterkit import credentials
         credentials.save_courtlistener_token(KEY)
-        asked, _ = self.run_first([""])
-        self.assertNotIn("key", asked)
-        self.assertFalse(caselaw.search_on(self.dir))  # Enter means no
+        asked, _ = self.run_first()
+        self.assertEqual(asked, [])
+        self.assertTrue(caselaw.search_on(self.dir))
 
 
 if __name__ == "__main__":
