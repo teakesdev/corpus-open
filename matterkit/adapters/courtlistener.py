@@ -15,10 +15,20 @@ grant a person issued: the case's default grant (consent.CASE_DEFAULTS) sends
 with a key or not at all, as the case cite default does. Anonymous never
 sends Authorization. Mode is recorded; the token
 is not.
+
+Waiting: CourtListener's search has answered in 50 to 95 seconds under load
+(measured 2026-12-08), so one request waits TIMEOUT_S (MATTER_COURTLISTENER_TIMEOUT
+sets another number of seconds). A timeout or a 502/503/504 is tried once more,
+to the same URL, after a short pause. A redirect, a refused key and a throttle
+(429) are never tried again. Every failure ends in a RuntimeError that says what
+happened, because a search that did not answer says nothing about the law.
 """
 from __future__ import annotations
 
+import http.client
 import json
+import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +42,27 @@ ENDPOINT_HOST = "www.courtlistener.com"
 SEARCH_URL = "https://www.courtlistener.com/api/rest/v4/search/"
 UA = "Corpus-Open-matter-kit/0.2 (R2 manual lookup; not a commercial crawl)"
 AUTH_MODES = {"anonymous", "authenticated"}
+TIMEOUT_S = 120.0
+ATTEMPTS = 2
+RETRY_WAIT_S = 3.0
+RETRY_HTTP = {502, 503, 504}
+_sleep = time.sleep  # a name of its own so tests can stand in for it
+
+
+def timeout_s() -> float:
+    """Seconds one request waits: MATTER_COURTLISTENER_TIMEOUT when it is a positive number."""
+    try:
+        v = float(os.environ.get("MATTER_COURTLISTENER_TIMEOUT", ""))
+    except ValueError:
+        return TIMEOUT_S
+    return v if v > 0 else TIMEOUT_S
+
+
+def _timed_out(e: BaseException) -> bool:
+    if isinstance(e, TimeoutError):
+        return True
+    reason = getattr(e, "reason", None)
+    return isinstance(reason, TimeoutError) or "timed out" in str(reason or e).lower()
 
 
 class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
@@ -133,21 +164,40 @@ def get_json(url: str, auth_mode: str = "anonymous", token: str = "") -> dict:
     if auth_mode == "authenticated":
         headers["Authorization"] = "Token " + token
     req = urllib.request.Request(url, headers=headers, method="GET")
-    try:
-        with opener().open(req, timeout=30) as resp:
-            raw = resp.read()
-    except ConsentError:
-        raise
-    except urllib.error.HTTPError as e:
-        e.close()  # the error holds the response's open socket; headers stay readable
-        if 300 <= int(e.code) < 400:
-            loc = e.headers.get("Location", "") if e.headers else ""
-            raise ConsentError(
-                f"refusing HTTP {e.code} redirect to {loc} — no follow") from e
-        if int(e.code) in (401, 403):
+    wait = timeout_s()
+    for attempt in range(1, ATTEMPTS + 1):
+        again = attempt < ATTEMPTS
+        try:
+            with opener().open(req, timeout=wait) as resp:
+                raw = resp.read()
+            break
+        except ConsentError:
+            raise
+        except urllib.error.HTTPError as e:
+            e.close()  # the error holds the response's open socket; headers stay readable
+            if 300 <= int(e.code) < 400:
+                loc = e.headers.get("Location", "") if e.headers else ""
+                raise ConsentError(
+                    f"refusing HTTP {e.code} redirect to {loc} — no follow") from e
+            if int(e.code) in (401, 403):
+                raise RuntimeError(
+                    f"CourtListener HTTP {e.code}: it refused the request without a valid key. Save a free "
+                    "CourtListener key (https://www.courtlistener.com/profile/api/) in Matter Kit's Case law "
+                    "lookups panel or set COURTLISTENER_TOKEN") from e
+            if int(e.code) in RETRY_HTTP and again:
+                _sleep(RETRY_WAIT_S)
+                continue
+            raise RuntimeError(f"CourtListener HTTP {e.code}: {e.reason}") from e
+        except (OSError, http.client.HTTPException) as e:  # URLError and TimeoutError are OSErrors
+            if not _timed_out(e):
+                raise RuntimeError(
+                    f"CourtListener could not be reached ({getattr(e, 'reason', None) or e}). Nothing was "
+                    "searched; this says nothing about whether cases exist.") from e
+            if again:
+                _sleep(RETRY_WAIT_S)
+                continue
             raise RuntimeError(
-                f"CourtListener HTTP {e.code}: it refused the request without a valid key. Save a free "
-                "CourtListener key (https://www.courtlistener.com/profile/api/) in Matter Kit's Case law "
-                "lookups panel or set COURTLISTENER_TOKEN") from e
-        raise RuntimeError(f"CourtListener HTTP {e.code}: {e.reason}") from e
+                f"CourtListener did not answer within {wait:g} seconds ({ATTEMPTS} tries). Its search can be "
+                "slow under load; this says nothing about whether cases exist. Try again later, narrow the "
+                "query (a court or a quoted phrase), or set MATTER_COURTLISTENER_TIMEOUT to wait longer.") from e
     return json.loads(raw.decode("utf-8"))

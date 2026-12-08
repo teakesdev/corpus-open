@@ -7,6 +7,19 @@ version below names the state of `main` between two bumps, not a download.
 Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Commit ids are on
 `main`.
 
+## [Unreleased]
+
+### Fixed
+
+- **Case law search no longer dies after 30 seconds.** CourtListener's search answered in 50 to
+  95 seconds under load on 2026-12-08, and every `matter.py search` that day ended in a Python
+  traceback. A request now waits 120 seconds (`MATTER_COURTLISTENER_TIMEOUT` sets another
+  number), a timeout or a 502/503/504 is tried once more, and a search that still gets no answer
+  ends with `no answer:` and a sentence saying that this tells you nothing about whether cases
+  exist. A redirect, a refused key and a throttle are never tried again. `search --help` now says
+  that only opinions are searched (not docket text orders) and shows `court_id:` for narrowing to
+  courts.
+
 ## [0.9.0] (2026-12-07)
 
 ### Added

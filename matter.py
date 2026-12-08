@@ -1045,8 +1045,10 @@ def cmd_search(args):
         rows = S.manual_search(
             args.case_dir, args.caller, args.query, limit=args.limit,
             auth_mode=args.auth, fresh=args.fresh)
-    except (LookupError, ConsentError, RuntimeError, ValueError) as e:
+    except (LookupError, ConsentError, ValueError) as e:
         sys.exit(f"refused: {e}")
+    except RuntimeError as e:  # CourtListener answered with an error, or did not answer
+        sys.exit(f"no answer: {e}")
     saved = rows and rows[0].provenance.get("saved")
     print(f"{len(rows)} CourtListener hit(s) for {args.query!r} "
           "(lookup only — not source-checked, not good law)"
@@ -1563,7 +1565,10 @@ def main():
     p.set_defaults(fn=cmd_courtlistener)
 
     p = sub.add_parser("search"); p.add_argument("case_dir")
-    p.add_argument("query")
+    p.add_argument("query",
+                   help="words to send to CourtListener's opinion search; narrow to courts inside the "
+                        "query with court_id:, e.g. '\"qualified immunity\" court_id:(mssd OR ca5)'. "
+                        "Opinions only: docket text orders are not searched")
     p.add_argument("--caller", default=os.environ.get("USER", "human"))
     p.add_argument("--limit", type=int, default=5)
     p.add_argument("--auth", choices=["auto", "anonymous", "authenticated"], default="auto",
