@@ -218,8 +218,8 @@ def log_search(matter_dir: str, by: str, source: str, query: str, outcome: str, 
 
 
 def _kit_searches(matter_dir: str) -> list[dict]:
-    """The CourtListener searches the kit sent (or answered from the case), in the same shape: opinion
-    searches and docket-entry searches (source says which), with the courts each was narrowed to."""
+    """The searches the kit sent (or answered from the case), in the same shape: CourtListener opinion
+    searches and docket-entry searches, and Vaquill's (source says which), with the courts each was narrowed to."""
     out = []
     try:
         saved = saved_lookups._read(matter_dir, saved_lookups.SEARCHES)
@@ -239,9 +239,10 @@ def _kit_searches(matter_dir: str) -> list[dict]:
         courts = ",".join(c for c in courts if isinstance(c, str)) if isinstance(courts, list) else ""
         what = (f"{n} docket {'entry' if n == 1 else 'entries'}" if dockets
                 else f"{n} result{'s' if n != 1 else ''}")
-        out.append({"id": "cl_" + str(rec.get("key") or "")[:8], "kind": "search",
+        vaquill_ = rec.get("provider") == "vaquill"  # the paid provider's searches say so; the rest are CourtListener's
+        out.append({"id": ("vq_" if vaquill_ else "cl_") + str(rec.get("key") or "")[:8], "kind": "search",
                     "recorded_at": str(rec.get("retrieved_at") or ""), "by": "kit",
-                    "source": "courtlistener docket entries" if dockets else "courtlistener",
+                    "source": "vaquill" if vaquill_ else "courtlistener docket entries" if dockets else "courtlistener",
                     "query": query, "outcome": "found" if n else "nothing",
                     "jurisdiction": state, "court": courts or None, "years": None, "url": None,
                     "note": f"{what}; sent by the kit and saved in the case", "origin": "kit"})

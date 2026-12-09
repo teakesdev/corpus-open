@@ -133,6 +133,7 @@ class TestPluginUnderHermesPackageName(unittest.TestCase):
         self.assertEqual(self.out["adapters"], {
             "corpus-search": PKG + ".matterkit.adapters.corpus_search",
             "courtlistener-free": PKG + ".matterkit.adapters.courtlistener",
+            "vaquill": PKG + ".matterkit.adapters.vaquill",
         })
 
 
