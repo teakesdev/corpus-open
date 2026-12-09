@@ -78,6 +78,11 @@ Usage:
   matter.py courtlistener on|off|status <dir>   # on: search + case cite checks back on (asks you to type yes);
                                                 # off: both, and both stay off until a person turns them on
   matter.py courtlistener key [--forget]        # save your free CourtListener key (outside every case folder)
+  matter.py search <dir> "WORDS" [--limit N] [--court mssd,msnd] [--dockets] [--fresh] [--record-resolved]
+                       # CourtListener case law (opinions); --court narrows to court ids. --dockets searches
+                       # the docket entries courts filed (RECAP) instead: one result per entry, labelled a
+                       # docket entry, never an opinion, never source-checked; needs the key; refuses
+                       # --record-resolved. A saved answer is read back, nothing sent
   matter.py city <dir> [CODE | --clear]          # the case's city (TX-AUSTIN): city code cites that name no
                                                 # city ("Municipal Code § 12.03") are checked on Corpus
                                                 # under it; with no CODE, shows it. Sends nothing.
@@ -1041,19 +1046,29 @@ def _ask_and_save_key(optional=False):
 def cmd_search(args):
     from matterkit import search as S
     from matterkit.consent import ConsentError
+    if args.dockets and args.record_resolved:
+        sys.exit("refused: --record-resolved cannot be used with --dockets: a docket entry is not an "
+                 "authority, and nothing was sent")
     try:
         rows = S.manual_search(
             args.case_dir, args.caller, args.query, limit=args.limit,
-            auth_mode=args.auth, fresh=args.fresh)
+            auth_mode=args.auth, fresh=args.fresh, dockets=args.dockets, courts=args.court)
     except (LookupError, ConsentError, ValueError) as e:
         sys.exit(f"refused: {e}")
     except RuntimeError as e:  # CourtListener answered with an error, or did not answer
         sys.exit(f"no answer: {e}")
     saved = rows and rows[0].provenance.get("saved")
+    kept = (f"; saved in this case {str(rows[0].provenance.get('retrieved_at'))[:10]}, nothing sent"
+            " (--fresh asks again)" if saved else "")
+    if args.dockets:
+        print(S.docket_heading(len(rows), args.query) + kept)
+        for r in rows:
+            print("\n".join("  " + line for line in S.docket_entry_lines(r, 160)))
+        if not rows:
+            print(f"  {S.NO_DOCKET_HITS}")
+        return
     print(f"{len(rows)} CourtListener hit(s) for {args.query!r} "
-          "(lookup only — not source-checked, not good law)"
-          + (f"; saved in this case {str(rows[0].provenance.get('retrieved_at'))[:10]}, nothing sent"
-             " (--fresh asks again)" if saved else ""))
+          "(lookup only — not source-checked, not good law)" + kept)
     for r in rows:
         print(f"  {r.citation}  {r.name}")
         print(f"    {r.provenance.get('url')}")
@@ -1566,14 +1581,26 @@ def main():
 
     p = sub.add_parser("search"); p.add_argument("case_dir")
     p.add_argument("query",
-                   help="words to send to CourtListener's opinion search; narrow to courts inside the "
-                        "query with court_id:, e.g. '\"qualified immunity\" court_id:(mssd OR ca5)'. "
-                        "Opinions only: docket text orders are not searched")
+                   help="words to send to CourtListener: its opinion search, or with --dockets its index of "
+                        "docket entries (RECAP). Narrow to courts with --court")
+    p.add_argument("--dockets", action="store_true",
+                   help="search the docket entries courts filed (orders, motions, notices: CourtListener's RECAP "
+                        "index) instead of opinions. One result per entry, labelled a docket entry, not an "
+                        "opinion, and never source-checked; --limit counts entries. Needs a CourtListener key. "
+                        "RECAP holds only part of what courts filed, so finding nothing is not proof an entry "
+                        "does not exist. Cannot be combined with --record-resolved")
+    p.add_argument("--court", metavar="IDS",
+                   help="only these courts, as CourtListener court ids separated by commas or spaces, e.g. "
+                        "mssd,msnd (2 to 20 letters, digits, _ or -; ids can have capitals, as in txctapp13A). "
+                        "Narrows opinion search and --dockets alike. A misspelled id mixed in with good ones is "
+                        "silently ignored by CourtListener, and an id it does not know, alone, finds nothing: "
+                        "check the spelling if results look too few")
     p.add_argument("--caller", default=os.environ.get("USER", "human"))
     p.add_argument("--limit", type=int, default=5)
     p.add_argument("--auth", choices=["auto", "anonymous", "authenticated"], default="auto",
                    help="auto (default): use the saved or set CourtListener key; refuses, sending nothing, when there is none. anonymous: send without a key (CourtListener now refuses keyless search)")
-    p.add_argument("--record-resolved", action="store_true")
+    p.add_argument("--record-resolved", action="store_true",
+                   help="record each opinion found as a resolved authority (not source-checked); refused with --dockets")
     p.add_argument("--fresh", action="store_true",
                    help="ask CourtListener again instead of using this case's saved answer")
     p.set_defaults(fn=cmd_search)
