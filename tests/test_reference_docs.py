@@ -27,6 +27,17 @@ class TestReferenceNamesEverything(unittest.TestCase):
         for name in sorted(names):
             self.assertTrue("`" + name + "`" in self.ref, name)
 
+    def test_every_conduct_subcommand_and_tool(self):
+        # the conduct log is a small command family: each of its subcommands is named, with its flags
+        for sub in ("add", "list", "set", "export"):
+            self.assertIn("matter.py conduct " + sub, self.ref, sub)
+        for tool in ("matter.conduct_add", "matter.conduct_list", "matter.conduct_export"):
+            self.assertIn("`" + tool + "`", self.ref, tool)
+        for words in ("Not a finding, and not a legal conclusion", "--with-inference", "--sort", "--court-action",
+                      "--warned-by", "--repeat-of", "--expense", "--route"):
+            self.assertIn(words, self.ref, words)
+        self.assertNotIn("sanctions list", self.ref.lower())
+
     def test_every_slash_matter_command(self):
         words = set(re.findall(r'^\s+if sub == "([a-z]+)":', _read("hermes_plugin", "__init__.py"), re.M))
         self.assertGreater(len(words), 8)

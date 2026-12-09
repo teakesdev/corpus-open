@@ -7,6 +7,28 @@ version below names the state of `main` between two bumps, not a download.
 Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Commit ids are on
 `main`.
 
+## [Unreleased]
+
+### Added
+
+- A conduct log: a per-case record of what was observed about the other side's conduct, with
+  `matter.py conduct add | list | set | export`, a **Conduct log** tab in the browser, and the MCP
+  tools `matter.conduct_add`, `matter.conduct_list` and `matter.conduct_export`. An entry cannot
+  be saved without a source: a registered document, a page or place in it and the exact quote,
+  which is looked up in the document with the timeline's check. A quote that is not in a readable
+  document refuses the entry and writes nothing; a document with no readable text is saved and
+  labelled "can't check". Nothing about a check is stored, so every list, screen and table looks
+  each quote up again. Every list and table carries the line "What was observed, with sources.
+  Not a finding, and not a legal conclusion." An entry can note an earlier warning by the court or
+  the other party (counted separately as "after a warning"), the entry it repeats, whether it was
+  raised at the time, a delay and an expense as the person states them, what it could support,
+  and the person's own inference, which an agent cannot write and a table leaves out unless asked.
+  A person moves an entry between observed, raised with counsel, raised with court, ruled on and
+  withdrawn, with who, when and why recorded; nothing is deleted. `export` writes markdown or CSV,
+  oldest first or grouped by rule with a summary for each, never replaces a file, and escapes
+  pipes, line breaks and spreadsheet formula characters. Six new tables, all additive: an older
+  case gets them on its next write and reads as empty until then. Nothing is sent over the network.
+
 ## [0.9.0] (2026-12-07)
 
 ### Added

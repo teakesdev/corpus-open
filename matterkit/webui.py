@@ -32,7 +32,7 @@ from socketserver import TCPServer, ThreadingMixIn
 from urllib.parse import parse_qs
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
-from . import amendments, caselaw, cases, credentials, deadlines, facts, ingest, order_review, store, subcase
+from . import amendments, caselaw, cases, conduct, credentials, deadlines, facts, ingest, order_review, store, subcase
 from . import packet as pk
 
 API = "/api/v0"
@@ -584,6 +584,60 @@ def h_amendment_status(app, req, case):
         return {"amendment": amendments.get(conn, item_id)}
 
 
+def h_conduct(app, req, case):
+    with _store(app, case) as (conn, pin):
+        try:
+            entries = conduct.list_(conn, pin.path, req.query.get("status", "active"), req.query.get("by"),
+                                    req.query.get("route"), req.query.get("rule"))
+        except conduct.ConductError as e:
+            raise HttpError(400, str(e)) from None
+        return {"notice": conduct.NOTICE, "conduct": entries, "groups": conduct.groups(entries),
+                "counts": conduct.counts(conn), "suggestions": conduct.suggestions(conn)}
+
+
+_CONDUCT_FIELDS = ("date", "by_whom", "text", "bears_on", "sources", "sanctions_basis", "asked", "facts", "warned_by",
+                   "warned_on", "warning_sources", "repeat_of", "raised_then", "raised_how", "delay_days", "expense",
+                   "expense_for", "expense_sources", "routes", "inference_note")
+
+
+def h_conduct_add(app, req, case):
+    body = req.json()
+    with _store(app, case, write=True) as (conn, pin):
+        try:  # a subcase's reference to a parent document is re-hashed against the parent, as a fact's is
+            made = conduct.add(conn, pin.path, by=store.attribution(req.identity.author),
+                               **{k: body.get(k) for k in _CONDUCT_FIELDS})
+        except (conduct.ConductError, subcase.SubcaseError) as e:
+            raise HttpError(400, str(e)) from None
+        return {"entry": conduct.get(conn, pin.path, made["id"])}
+
+
+def h_conduct_status(app, req, case):
+    body = req.json()
+    entry_id = req.params["entry"]
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            conduct.set_status(conn, entry_id, body.get("status"), court_action=body.get("court_action"),
+                               note=body.get("note"), by=store.attribution(req.identity.author))
+        except conduct.ConductError as e:
+            raise HttpError(404 if e.kind == "not-found" else 400, str(e)) from None
+        return {"entry": conduct.get(conn, pin.path, entry_id)}
+
+
+def h_conduct_export(app, req, case):
+    flag = req.query.get("with_inference", "0")
+    if flag not in ("0", "1", "true", "false"):
+        raise HttpError(400, "with_inference must be 1 or 0")
+    with _store(app, case) as (conn, pin):
+        try:
+            fmt = req.query.get("format", "md")
+            made = conduct.export(conn, pin.path, fmt, req.query.get("status", "active"),
+                                  req.query.get("sort", "date"), flag in ("1", "true"))
+        except conduct.ConductError as e:
+            raise HttpError(400, str(e)) from None
+    return {"format": fmt.strip().lower(), "filename": "conduct-log." + fmt.strip().lower(), "text": made["text"],
+            "summary_text": made["summary_text"], "count": made["count"], "notice": conduct.NOTICE}
+
+
 def _drafts(root):
     out = []
     for fp in ingest.walk_files(root):
@@ -666,6 +720,7 @@ def h_courtlistener_key(app, req, case):
 CASE = r"/cases/(?P<case>[0-9a-f]{16})"
 ORDER_PAGE = CASE + r"/orders/(?P<digest>[0-9a-f]{64})/(?P<page>[1-9][0-9]{0,6})"
 ITEM = r"(?P<item>am_[0-9a-f]{12})"  # an amendment-list item id
+CITEM = r"(?P<entry>ce_[0-9a-f]{12})"  # a conduct-log entry id
 # (method, path under /api/v0, action, handler). Every API route is here, and App.handle runs
 # the policy before any handler, so no route can skip authorization.
 ROUTES = [
@@ -685,6 +740,10 @@ ROUTES = [
     ("GET", CASE + r"/amendments", "read", h_amendments),
     ("POST", CASE + r"/amendments", "write", h_amendment_add),
     ("POST", CASE + r"/amendments/" + ITEM + r"/status", "write", h_amendment_status),
+    ("GET", CASE + r"/conduct", "read", h_conduct),
+    ("POST", CASE + r"/conduct", "write", h_conduct_add),
+    ("GET", CASE + r"/conduct/export", "read", h_conduct_export),
+    ("POST", CASE + r"/conduct/" + CITEM + r"/status", "write", h_conduct_status),
     ("GET", CASE + r"/drafts", "read", h_drafts),
     ("POST", CASE + r"/brief-check", "read", h_brief_check),
     ("GET", CASE + r"/packet", "read", h_packet),

@@ -229,6 +229,66 @@ CREATE TABLE IF NOT EXISTS fact_quotes (
   quote TEXT NOT NULL CHECK (length(trim(quote)) > 0),
   PRIMARY KEY (assertion_id, document_id, locator)
 );
+-- The conduct log (matterkit/conduct.py): what was observed about the other side's conduct, each
+-- entry tied to registered documents and the exact words they hold. Purely additive: an old store
+-- gains these tables on its next connect, and nothing already stored is read or rewritten. No table
+-- keeps a check result: every list and export looks each quote up in the document again.
+CREATE TABLE IF NOT EXISTS conduct_entries (
+  id TEXT PRIMARY KEY,
+  occurred_on TEXT NOT NULL,         -- YYYY-MM-DD
+  by_whom TEXT NOT NULL,             -- the party or counsel, as the person writes it
+  what TEXT NOT NULL,                -- one sentence of what was observed
+  bears_on TEXT NOT NULL,            -- the rule, order or statute it bears on, as the person writes it
+  sanctions_basis TEXT,
+  relief_asked TEXT,
+  court_action TEXT,                 -- what the court did, once it did something
+  status TEXT NOT NULL DEFAULT 'observed'
+    CHECK (status IN ('observed','raised-with-counsel','raised-with-court','ruled-on','withdrawn')),
+  warned_by TEXT CHECK (warned_by IS NULL OR warned_by IN ('court','other-party')),
+  warned_on TEXT,
+  raised_then TEXT NOT NULL DEFAULT 'unknown' CHECK (raised_then IN ('yes','no','unknown')),
+  raised_how TEXT,
+  delay_days INTEGER CHECK (delay_days IS NULL OR delay_days >= 0),
+  expense_cents INTEGER CHECK (expense_cents IS NULL OR expense_cents >= 0),
+  expense_for TEXT,
+  inference_note TEXT,               -- a person's reading, never an observed fact
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS conduct_sources (
+  entry_id TEXT NOT NULL REFERENCES conduct_entries(id),
+  role TEXT NOT NULL CHECK (role IN ('event','warning','expense')),
+  document_id TEXT NOT NULL REFERENCES documents(id),
+  locator TEXT NOT NULL,
+  quote TEXT NOT NULL CHECK (length(trim(quote)) > 0),
+  PRIMARY KEY (entry_id, role, document_id, locator, quote)
+);
+CREATE TABLE IF NOT EXISTS conduct_fact_links (
+  entry_id TEXT NOT NULL REFERENCES conduct_entries(id),
+  assertion_id TEXT NOT NULL REFERENCES assertions(id),
+  PRIMARY KEY (entry_id, assertion_id)
+);
+CREATE TABLE IF NOT EXISTS conduct_history (
+  id TEXT PRIMARY KEY,
+  entry_id TEXT NOT NULL REFERENCES conduct_entries(id),
+  from_status TEXT,
+  to_status TEXT NOT NULL,
+  note TEXT,
+  court_action TEXT,
+  recorded_by TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS conduct_routes (
+  entry_id TEXT NOT NULL REFERENCES conduct_entries(id),
+  route TEXT NOT NULL CHECK (route IN ('rule-11','28-usc-1927','inherent-power','local-rule','other')),
+  PRIMARY KEY (entry_id, route)
+);
+CREATE TABLE IF NOT EXISTS conduct_repeats (
+  entry_id TEXT NOT NULL REFERENCES conduct_entries(id),
+  earlier_id TEXT NOT NULL REFERENCES conduct_entries(id),
+  PRIMARY KEY (entry_id, earlier_id)
+);
 """
 
 VALID_STATUS = {"DOCUMENTED FACT", "ALLEGATION", "INFERENCE", "HYPOTHESIS", "UNKNOWN"}
