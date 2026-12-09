@@ -170,7 +170,7 @@ Built 2026-11-10, not independently reviewed. Tests: `tests/test_cite_check_defa
 
 ## 10. Amendment 2026-12-09: Vaquill, a paid recipient
 
-Approved by ty (plan "Vaquill" of 2026-12-08, with its open decisions as recommended). The kit gains a second search source,
+Plan "Vaquill" approved by ty 2026-12-09, with its open decisions as recommended. The kit gains a second search source,
 Vaquill (`api.vaquill.ai`), and with it the first recipient that charges money per request. This adds a
 recipient and a grant; it changes nothing about the existing ones.
 
