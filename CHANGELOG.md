@@ -7,6 +7,38 @@ version below names the state of `main` between two bumps, not a download.
 Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Commit ids are on
 `main`.
 
+## [Unreleased]
+
+### Added
+
+- **Docket-entry search.** `matter.py search <case> "qualified immunity" --dockets --court mssd,msnd`
+  searches CourtListener's RECAP index of what courts filed (orders, motions, notices) instead of
+  opinions. One result per matching docket entry (`--limit` counts entries): case, court, docket
+  number, entry number, filing date, description, the matching text when CourtListener holds the
+  filing, and a link to the document or the docket. Each is labelled a docket entry, not an opinion,
+  and is never source-checked; `--record-resolved` is refused with `--dockets`. It needs the
+  CourtListener key (RECAP refuses keyless searches) and otherwise follows opinion search: the same
+  consent, the same hash-only egress log, the same wait and retry. Finding nothing says RECAP holds
+  only part of what courts filed.
+- **`--court`** narrows opinion search and docket search to CourtListener court ids. An id with
+  characters other than letters, digits, `_` and `-` is refused before anything is sent; the help says
+  CourtListener silently ignores a misspelled id mixed in with good ones.
+- Saved lookups remember the kind of search and its courts, so a saved docket answer is never given
+  for an opinion search or the reverse; answers saved earlier still answer plain opinion searches.
+  `research list` shows which kind each kit search was and which courts. Over MCP, `matter.search`
+  takes `dockets` and `courts`.
+
+### Fixed
+
+- **Case law search no longer dies after 30 seconds.** CourtListener's search answered in 50 to
+  95 seconds under load on 2026-12-08, and every `matter.py search` that day ended in a Python
+  traceback. A request now waits 120 seconds (`MATTER_COURTLISTENER_TIMEOUT` sets another
+  number), a timeout or a 502/503/504 is tried once more, and a search that still gets no answer
+  ends with `no answer:` and a sentence saying that this tells you nothing about whether cases
+  exist. A redirect, a refused key and a throttle are never tried again. `search --help` now says
+  that only opinions are searched (not docket text orders) and shows `court_id:` for narrowing to
+  courts.
+
 ## [0.9.0] (2026-12-07)
 
 ### Added

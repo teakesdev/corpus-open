@@ -55,17 +55,28 @@ def _query(text: str) -> str:
     return " ".join((text or "").split())
 
 
-def _search_key(provider: str, query: str, jurisdiction: str | None) -> str:
-    return hashlib.sha256(json.dumps([provider, _query(query).casefold(), jurisdiction or ""]).encode()).hexdigest()
+def _search_key(provider: str, query: str, jurisdiction: str | None, kind: str = "opinions",
+                courts: tuple = ()) -> str:
+    """What makes two searches the same question. A plain opinion search over every court keeps the
+    key the kit has always written, so answers saved before docket search still match; any other
+    kind of search, or one narrowed to courts, adds its kind and its courts (sorted)."""
+    parts = [provider, _query(query).casefold(), jurisdiction or ""]
+    if kind != "opinions" or courts:
+        parts += [kind, sorted(courts)]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
-def find_search(matter_dir: str, provider: str, query: str, limit: int, jurisdiction: str | None = None):
+def find_search(matter_dir: str, provider: str, query: str, limit: int, jurisdiction: str | None = None,
+                kind: str = "opinions", courts: tuple = ()):
     """The newest saved answer to this question that covers `limit` results:
-    {"retrieved_at", "results": [dict, ...]}, or None."""
-    key = _search_key(provider, query, jurisdiction)
+    {"retrieved_at", "results": [dict, ...]}, or None. A record saved for another kind of search
+    (docket entries or opinions) is never an answer, whatever its key says."""
+    key = _search_key(provider, query, jurisdiction, kind, courts)
     for rec in reversed(_read(matter_dir, SEARCHES)):
         asked, results = rec.get("limit"), rec.get("results")
         if rec.get("key") != key or not isinstance(asked, int) or not isinstance(results, list):
+            continue
+        if rec.get("kind", "opinions") != kind:  # an older record has no kind: it was an opinion search
             continue
         if asked >= limit or len(results) < asked:  # asked for as many, or CourtListener had no more
             return {"retrieved_at": rec.get("retrieved_at"), "results": [r for r in results if isinstance(r, dict)][:limit]}
@@ -73,10 +84,11 @@ def find_search(matter_dir: str, provider: str, query: str, limit: int, jurisdic
 
 
 def save_search(matter_dir: str, provider: str, query: str, limit: int, jurisdiction: str | None,
-                results: list[dict]) -> None:
+                results: list[dict], kind: str = "opinions", courts: tuple = ()) -> None:
     _append(matter_dir, SEARCHES, [{
-        "key": _search_key(provider, query, jurisdiction), "provider": provider, "query": _query(query),
-        "jurisdiction": jurisdiction, "limit": limit, "retrieved_at": now_iso(), "results": results}])
+        "key": _search_key(provider, query, jurisdiction, kind, courts), "provider": provider, "query": _query(query),
+        "jurisdiction": jurisdiction, "kind": kind, "courts": sorted(courts), "limit": limit,
+        "retrieved_at": now_iso(), "results": results}])
 
 
 def find_cites(matter_dir: str, cites: list[str]) -> dict[str, dict]:

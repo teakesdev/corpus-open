@@ -147,6 +147,44 @@ computer has none.
   only by your user account), never in a case folder, so sharing a case with a
   lawyer doesn't share your key. `COURTLISTENER_TOKEN`, if set, is used instead.
 
+### Searching docket entries (RECAP)
+
+`search` looks at opinions by default. Add `--dockets` to search the docket entries
+courts filed instead (orders, motions, notices), from CourtListener's RECAP index,
+for example every order mentioning "qualified immunity" in two districts:
+
+```bash
+python3 matter.py search ~/cases/my-case "qualified immunity" --dockets --court mssd,msnd --limit 10
+python3 matter.py search ~/cases/my-case "qualified immunity" --court mssd,msnd   # opinions from the same courts
+```
+
+- **One result per docket entry**, and `--limit` counts entries. Each shows the case
+  name, court, docket number, entry number, filing date, description, the text that
+  matched when CourtListener holds the filing, and a link to the document (or, if it
+  has none, to the docket). When more entries on the same docket match, it says so.
+  A docket that matches without any entry text comes back as one result for the docket.
+- **A docket entry is not an opinion.** Every result is labelled as one and is never
+  source-checked. `--record-resolved` is refused with `--dockets`, because a docket
+  entry is not an authority.
+- **RECAP holds only part of what courts filed.** It has what someone uploaded to it,
+  so no hits does not mean an entry was never filed; the court's own docket (PACER)
+  is the record.
+- **It needs your CourtListener key**, because CourtListener refuses RECAP searches
+  without one: with no key, or with `--auth anonymous`, nothing is sent. Everything
+  else is as for opinion search: the same on/off switch, the same hash-only log in
+  `.matter/egress.jsonl`, the same wait and one retry.
+- **`--court`** takes CourtListener court ids separated by commas or spaces (`mssd`,
+  `txctapp13A`; 2 to 20 letters, digits, `_` or `-`, capitals kept). It narrows opinion
+  search too. An id with other characters is refused before anything is sent. A
+  misspelled id mixed in with good ones is silently ignored by CourtListener, and an
+  id it does not know, alone, finds nothing, so check the spelling when results look
+  too few.
+- **Saved answers** record the kind of search and its courts, so a saved docket answer
+  is never given for an opinion search or the reverse, and `research list` says which
+  was which. Answers saved before this option still answer plain opinion searches.
+
+Over MCP, `matter.search` takes `dockets` (true or false) and `courts` (a list of ids).
+
 ### Case law research log
 
 Case law is rarely all in one place: you also look in Google Scholar, on a court's
@@ -285,7 +323,8 @@ checked; see [Case timeline](#case-timeline-dated-facts).
 nothing; see [Checking a filing for private information](#checking-a-filing-for-private-information-rule-52).
 `matter.cite_lookup` and `matter.brief_check` send a draft's bare case cites to
 CourtListener unless a person turned that check off for the case;
-`matter.search` reaches CourtListener unless a person turned search off for
+`matter.search` (opinions, or with `dockets` the docket entries in RECAP, and
+`courts` to narrow either) reaches CourtListener unless a person turned search off for
 the case (see above). When a check is off or there is no key, the tools send nothing and
 reply with the steps, for the agent to pass on. `matter.caselaw_status` says
 what is on.
@@ -966,7 +1005,7 @@ explained. `matter.py <command> -h` prints its options.
 | `matter.py correspondence add` · `list` · `render` · `manifest` · `export` · `status` | custodian notices; `render` prints one notice's packet, `manifest` its hashes for review before signing | `python3 matter.py correspondence render ~/cases/my-case "$notice"`; [Custodian correspondence](#custodian-correspondence) |
 | `matter.py capture` | save a web page into the case with a hash | [Capturing a web page](#capturing-a-web-page) |
 | `matter.py courtlistener on` · `off` · `status` · `key` | case law lookups for a case, and the saved key | [Case law lookups](#case-law-lookups-courtlistener) |
-| `matter.py search` | search CourtListener's case law, unless a person turned search off for the case | `python3 matter.py search ~/cases/my-case "inherent authority docket" --limit 5` |
+| `matter.py search` | search CourtListener's case law, or with `--dockets` its docket entries (RECAP), unless a person turned search off for the case | `python3 matter.py search ~/cases/my-case "inherent authority docket" --limit 5` · [Searching docket entries](#searching-docket-entries-recap) |
 | `matter.py research log` · `list` · `save` · `leads` · `due` · `set` · `where` | the case law research log and saved leads | [Case law research log](#case-law-research-log) |
 | `matter.py consent propose` · `activate` · `decline` | network grants: an agent can only propose (inert); a person activates or declines | `python3 matter.py consent decline ~/cases/my-case --scope statute-lookup`; [Hermes plugin](#hermes-plugin-citation-guard-source-guard-deadline-brief-deadline-watch-matter) |
 | `matter.py outreach` | counsel outreach ledger (nosend) | [RFC 0002](../rfcs/0002-counsel-outreach.md) |

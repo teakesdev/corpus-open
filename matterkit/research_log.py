@@ -218,7 +218,8 @@ def log_search(matter_dir: str, by: str, source: str, query: str, outcome: str, 
 
 
 def _kit_searches(matter_dir: str) -> list[dict]:
-    """The CourtListener searches the kit sent (or answered from the case), in the same shape."""
+    """The CourtListener searches the kit sent (or answered from the case), in the same shape: opinion
+    searches and docket-entry searches (source says which), with the courts each was narrowed to."""
     out = []
     try:
         saved = saved_lookups._read(matter_dir, saved_lookups.SEARCHES)
@@ -233,11 +234,17 @@ def _kit_searches(matter_dir: str) -> list[dict]:
         except ValueError:
             state = None
         n = len(results)
+        dockets = rec.get("kind") == "dockets"  # an older record has no kind: it was an opinion search
+        courts = rec.get("courts")
+        courts = ",".join(c for c in courts if isinstance(c, str)) if isinstance(courts, list) else ""
+        what = (f"{n} docket {'entry' if n == 1 else 'entries'}" if dockets
+                else f"{n} result{'s' if n != 1 else ''}")
         out.append({"id": "cl_" + str(rec.get("key") or "")[:8], "kind": "search",
-                    "recorded_at": str(rec.get("retrieved_at") or ""), "by": "kit", "source": "courtlistener",
+                    "recorded_at": str(rec.get("retrieved_at") or ""), "by": "kit",
+                    "source": "courtlistener docket entries" if dockets else "courtlistener",
                     "query": query, "outcome": "found" if n else "nothing",
-                    "jurisdiction": state, "court": None, "years": None, "url": None,
-                    "note": f"{n} result{'s' if n != 1 else ''}; sent by the kit and saved in the case", "origin": "kit"})
+                    "jurisdiction": state, "court": courts or None, "years": None, "url": None,
+                    "note": f"{what}; sent by the kit and saved in the case", "origin": "kit"})
     return out
 
 
