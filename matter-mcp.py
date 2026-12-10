@@ -64,6 +64,39 @@ TOOLS = [
                                     "directed_by": {"type": "string", "description": "Person who directed the agent to do this work (not an approval). Requires created_by 'agent:<model>'."}}}},
     {"name": "matter.amend_list", "description": "List the amendment list with each change's status, paragraphs, text, reason, linked facts and documents, and history. status: 'open' (default: proposed + approved, approved first), 'all', or one of proposed|approved|incorporated|dropped. target limits it to one pleading. Read-only.",
      "inputSchema": {"type": "object", "properties": {"status": {"type": "string"}, "target": {"type": "string"}}}},
+    {"name": "matter.conduct_add", "description": "Log one observation about the other side's conduct in the conduct log: what happened, on what date, by whom, the rule or order it bears on, and at least one source. Each source is a registered document ('rel_path@page', split on the last '@') and its exact quote, paired by position in `quotes`; the quote is looked up in the document and an entry whose quote is not found is refused. A document with no readable text is saved and labelled 'can't check'. The log records what was observed with sources. Not a finding, and not a legal conclusion. Starts as 'observed' and is labelled as agent work. Agents cannot change a status or write the inference note: those are a person's, made with `matter.py conduct set` or in the browser UI. Refuses and changes nothing when anything is wrong.",
+     "inputSchema": {"type": "object", "required": ["date", "by_whom", "text", "bears_on", "sources", "quotes"],
+                     "properties": {"date": {"type": "string", "description": "YYYY-MM-DD, the day it happened"},
+                                    "by_whom": {"type": "string", "description": "the party or counsel, as the record names them"},
+                                    "text": {"type": "string", "description": "one sentence, at most 300 characters, of what was observed"},
+                                    "bears_on": {"type": "string", "description": "the rule or order it bears on, for example 'Local Rule 99(a)'"},
+                                    "sources": {"type": "array", "items": {"type": "string"}, "description": "registered documents as 'rel_path@page'"},
+                                    "quotes": {"type": "array", "items": {"type": "string"}, "description": "the exact words from each source, in the same order"},
+                                    "sanctions_basis": {"type": "string", "description": "a possible basis, as the person writes it; not a finding"},
+                                    "asked": {"type": "string", "description": "what was asked for in response"},
+                                    "facts": {"type": "array", "items": {"type": "string"}, "description": "assertion ids (a_...) in this case"},
+                                    "warned_by": {"enum": ["court", "other-party"]},
+                                    "warned_on": {"type": "string", "description": "YYYY-MM-DD; a warning needs warned_by, warned_on, warning_sources and warning_quotes"},
+                                    "warning_sources": {"type": "array", "items": {"type": "string"}},
+                                    "warning_quotes": {"type": "array", "items": {"type": "string"}},
+                                    "repeat_of": {"type": "array", "items": {"type": "string"}, "description": "ids (ce_...) of earlier entries this repeats"},
+                                    "raised_then": {"enum": ["yes", "no", "unknown"], "description": "whether it was raised at the time"},
+                                    "raised_how": {"type": "string"},
+                                    "delay_days": {"type": "integer", "description": "delay in days, as stated by the person"},
+                                    "expense": {"type": "string", "description": "dollars, like '12.50', as stated by the person; needs expense_for"},
+                                    "expense_for": {"type": "string"},
+                                    "expense_sources": {"type": "array", "items": {"type": "string"}},
+                                    "expense_quotes": {"type": "array", "items": {"type": "string"}},
+                                    "routes": {"type": "array", "items": {"enum": ["rule-11", "28-usc-1927", "inherent-power", "local-rule", "other"]}, "description": "what this could support: a legal judgment, not a finding"},
+                                    "created_by": {"type": "string"},
+                                    "directed_by": {"type": "string", "description": "Person who directed the agent to do this work (not an approval). Requires created_by 'agent:<model>'."}}}},
+    {"name": "matter.conduct_list", "description": "List the conduct log, oldest first, as JSON {notice, entries}. Each entry has its sources, and each source's quote is checked against the registered document now (exact, wrong page, not found, can't check); nothing about a check is stored. What was observed, with sources. Not a finding, and not a legal conclusion. status: 'active' (default: everything but withdrawn), 'all', or one of observed|raised-with-counsel|raised-with-court|ruled-on|withdrawn. by, route and rule narrow it. Read-only.",
+     "inputSchema": {"type": "object", "properties": {"status": {"type": "string"}, "by": {"type": "string", "description": "actor contains this text"},
+                                                      "route": {"enum": ["rule-11", "28-usc-1927", "inherent-power", "local-rule", "other"]},
+                                                      "rule": {"type": "string", "description": "rule or order it bears on contains this text"}}}},
+    {"name": "matter.conduct_export", "description": "The conduct log as a table, oldest first: format 'md' (default) or 'csv', sort 'date' (default) or 'rule' (grouped by the rule or order, with a summary for each). Every table carries the line 'What was observed, with sources. Not a finding, and not a legal conclusion.' and the check of each quote now. Withdrawn entries are left out unless status asks for them. A person's inference note is included only with with_inference=true. Read-only; writes no file.",
+     "inputSchema": {"type": "object", "properties": {"format": {"enum": ["md", "csv"]}, "sort": {"enum": ["date", "rule"]},
+                                                      "status": {"type": "string"}, "with_inference": {"type": "boolean"}}}},
     {"name": "matter.deadline_list", "description": "List deadlines (open only unless all=true) with confidence, verification status and owner (who must act: ours, theirs or court; null when not set). owner limits the list to one owner. Open deadlines dated before today carry overdue=true and marker '⚠ OVERDUE'.",
      "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean"},
                                                       "owner": {"enum": ["ours", "theirs", "court"]}}}},
@@ -326,6 +359,18 @@ def call(name: str, args: dict):
         if args.get("record"):
             report.recorded = citelookup.record(store.connect(MATTER_DIR), report.results, by)
         return f"exit={report.exit_code} · {report.summary()}\n\n{report.render()}"
+    if name in ("matter.conduct_list", "matter.conduct_export"):
+        from matterkit import conduct
+        ro = store.connect_readonly(MATTER_DIR)  # a store that predates the log reads as empty; nothing is created
+        try:
+            if name == "matter.conduct_export":
+                return conduct.export(ro, MATTER_DIR, args.get("format", "md"), args.get("status", "active"),
+                                      args.get("sort", "date"), args.get("with_inference", False))["text"]
+            entries = conduct.list_(ro, MATTER_DIR, args.get("status", "active"), args.get("by"), args.get("route"),
+                                    args.get("rule"))
+        finally:
+            ro.close()
+        return json.dumps({"notice": conduct.NOTICE, "entries": entries}, indent=1)
     conn = store.connect(MATTER_DIR)
     if name == "matter.status":
         return pk.status_report(conn, MATTER_DIR)
@@ -370,6 +415,21 @@ def call(name: str, args: dict):
                            args.get("target", amendments.DEFAULT_TARGET), args.get("facts") or [], documents, by,
                            matter_dir=MATTER_DIR)  # raises SubcaseError (-> isError) if a parent: reference changed
         return f"{r['id']} [{r['status_label']}] by {r['created_by']}"
+    if name == "matter.conduct_add":
+        from matterkit import conduct
+        for key in ("inference_note", "status", "court_action"):
+            if key in args:
+                raise ValueError(f"{key} is not something an agent can set: only a person writes the inference note "
+                                 "or changes where an entry stands (matter.py conduct set, or the browser UI)")
+        by = store.attribution(args.get("created_by"), args.get("directed_by"), default="agent")  # raises -> isError
+        kw = {k: args.get(k) for k in ("date", "by_whom", "text", "bears_on", "sanctions_basis", "asked", "facts",
+                                       "warned_by", "warned_on", "repeat_of", "raised_then", "raised_how",
+                                       "delay_days", "expense", "expense_for", "routes")}
+        # raises -> isError, nothing written: a missing source or quote, a quote that is not in its document
+        kw["sources"] = conduct.sources_from_refs(conn, args.get("sources"), args.get("quotes"))
+        kw["warning_sources"] = conduct.sources_from_refs(conn, args.get("warning_sources") or [], args.get("warning_quotes"))
+        kw["expense_sources"] = conduct.sources_from_refs(conn, args.get("expense_sources") or [], args.get("expense_quotes"))
+        return conduct.describe_add(conduct.add(conn, MATTER_DIR, by=by, **kw))  # SubcaseError (-> isError) if a parent: reference changed
     if name == "matter.amend_list":
         from matterkit import amendments
         return json.dumps(amendments.list_(conn, args.get("status", "open"), args.get("target")), indent=1)

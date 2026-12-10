@@ -68,6 +68,10 @@ a case, and subcases show under their parent. In the browser you can:
   tab): add a change with the facts and documents behind it, then approve it,
   mark it "in the draft", drop it or reopen it, with a note if you like. The
   overview says how many are still queued;
+- keep the conduct log (the "Conduct log" tab): record what the other side did, each
+  entry with the document, the place in it and the exact words that show it, mark where it
+  stands, group it by rule, and download it as a table (see
+  [Conduct log](#conduct-log-what-the-other-side-did-with-sources));
 - run brief check on a `.md` or `.txt` draft;
 - turn case law lookups on or off for a case, and save your free CourtListener
   key (the "Case law lookups" tab; see below);
@@ -271,6 +275,7 @@ outreach.
 Tools: `matter.status` · `matter.fact_add` · `matter.fact_list` ·
 `matter.fact_date` · `matter.timeline` ·
 `matter.amend_add` · `matter.amend_list` ·
+`matter.conduct_add` · `matter.conduct_list` · `matter.conduct_export` ·
 `matter.deadline_list` · `matter.deadline_update` · `matter.trigger_list` · `matter.trigger_fire` ·
 `matter.packet_render` · `matter.cite_extract` ·
 `matter.ingest_path` · `matter.verify` · `matter.hold_render` ·
@@ -299,6 +304,10 @@ prints absolute `root=` and ok/changed/missing; it does not send network.
 MCP cannot approve a notice, record mailing, or send it. `matter.amend_add`
 can only propose a change to the amendment list; approving or dropping one is a
 person's step (CLI or browser).
+`matter.conduct_add` can only log an observation, labelled as agent work, with a source and
+its exact quote; changing where an entry stands and writing the inference note are a person's
+steps. `matter.conduct_list` and `matter.conduct_export` only read; see
+[Conduct log](#conduct-log-what-the-other-side-did-with-sources).
 
 ## Hermes plugin (citation guard, source guard, deadline brief, Deadline Watch, /matter)
 
@@ -510,6 +519,8 @@ grants are inert proposals. Each request is logged hash-only to
 `.matter/egress.jsonl`. All outbound code lives in `matterkit/adapters/`;
 everything else, including `verify`, makes no outbound calls.
 See `rfcs/0001-provider-neutral-search-adapters.md`.
+The conduct log sends nothing: each quote is looked up in a file in the case folder, and a
+table is built on your computer.
 
 ## Checking a brief before it is filed
 
@@ -750,6 +761,77 @@ changes (proposed and approved) unless `--status` asks for `all` or one status,
 and it never writes to the case. The list only records changes: it does not
 edit a draft, and brief check does not read it.
 
+## Conduct log (what the other side did, with sources)
+
+```bash
+python3 matter.py conduct add ~/cases/my-case --date 2026-02-03 --by "counsel for the defendant" \
+  --text "Filed a brief longer than the page limit" --bears-on "Local Rule 99(a)" \
+  --source "Filings/motion.txt@p. 1" --quote "runs 40 pages"        # refused unless the quote is in that document
+python3 matter.py conduct list ~/cases/my-case                          # oldest first; each quote checked now
+python3 matter.py conduct list ~/cases/my-case --status all --by counsel --route rule-11 --rule "99(a)"
+python3 matter.py conduct set ~/cases/my-case ce_0123456789ab --status raised-with-court --note "filed a motion"
+python3 matter.py conduct set ~/cases/my-case ce_0123456789ab --status ruled-on --court-action "Granted"
+python3 matter.py conduct export ~/cases/my-case --sort rule --out ~/cases/my-case/Research/conduct.md
+python3 matter.py conduct export ~/cases/my-case --format csv --with-inference --out ~/cases/my-case/Research/conduct.csv
+```
+
+The conduct log is a record of what was observed about the other side's conduct. It is
+**not a finding, and not a legal conclusion**: every list and every table says so ("What was
+observed, with sources. Not a finding, and not a legal conclusion."), and the log never says
+that anyone broke a rule. It is named for what it holds, not for what it might be used for.
+
+**An entry cannot be saved without a source.** A source is a registered document, a page or
+place in it (`--source` takes `rel_path@page`, split on the last `@`, as `amend add` does) and
+the exact quote, one `--quote` for each `--source`, in the same order. The quote is looked up in
+the document with the same check the timeline uses. If the words are not in a readable document,
+nothing is saved. If the document has no readable text (a scan), the entry is saved and labelled
+"can't check". If the words are in the document but not on the page given, it is saved and
+labelled "wrong page". A file that went missing or changed since it was registered refuses the
+entry: register it again first. A refusal writes nothing. In a subcase, a source that is a
+reference to a parent document is re-hashed against the parent first, as `fact add` does.
+
+**Nothing about a check is stored.** Every `list`, every screen and every export looks each quote
+up again, so a document that changes afterwards changes the verdict shown: exact, wrong page, not
+found (only possible after a change) or can't check.
+
+Each entry has a date, who did it, what happened (one sentence), and the rule or order it bears
+on. Beyond that, `--sanctions-basis` and `--asked` are notes in your words. `--fact a_…` ties it to facts
+in the case. `--warned-by court|other-party`, `--warned-on` and `--warning-source` with
+`--warning-quote` record an earlier warning, and all three parts are needed; an entry dated after
+the warning is shown as "after a warning", and the two kinds of warning are counted separately.
+`--repeat-of ce_…` points at an earlier entry that is not withdrawn. `--raised-then yes|no|unknown`
+and `--raised-how` say whether it was raised at the time. `--delay-days` and `--expense` (dollars,
+kept in whole cents, with `--expense-for` and optional `--expense-source` and `--expense-quote`
+for the receipt) are as the person states them, and are labelled that way. `--route` (repeatable:
+`rule-11`, `28-usc-1927`, `inherent-power`, `local-rule`, `other`) says what the entry could
+support, shown as "a legal judgment, not a finding". `--inference` is your reading of what the
+entry shows, kept apart as "Inference (not an observed fact)". Only a person can write it, and it
+is left out of an export unless asked for.
+
+An entry starts as `observed`. A person moves it to `raised-with-counsel`, `raised-with-court`,
+`ruled-on` (which needs `--court-action`, what the court did, unless one is already recorded) or
+`withdrawn`, and back. Each move records who, when and an optional `--note`; nothing is ever
+deleted, and a withdrawn entry stays in the case and its history. `add` and `set` take `--author`
+and `--directed-by` as `fact add` does, but an agent can add an entry and cannot change a
+status or write an inference.
+
+`export` writes a table, to the screen or to `--out`, in `--format md` (default) or `csv`, with
+the line above at the top, the check of each quote and a summary: the number of entries, the first
+and last date, how many came after a warning, and the delay and expense as stated. `--sort date`
+(default) lists oldest first; `--sort rule` groups the entries by the rule or order they bear on,
+with a summary for each group. Withdrawn entries are left out unless `--status all` or
+`--status withdrawn` asks for them. `--out` never replaces a file that is there: it refuses, and a
+CSV also writes its summary to a second file beside it (`name.summary.csv`) and refuses if either
+exists. Pipes, line breaks and the characters a spreadsheet would run as a formula (a cell that
+starts with `=`, `+`, `-` or `@`) are escaped. `list` and `export` never write to the case, and
+work on a case that predates the log.
+
+In the browser, the **Conduct log** tab does the same: an add form with a required box for the
+exact words, a status filter, a button for each move, the history of each entry, **Group by rule**
+and **Download table**. Over MCP, `matter.conduct_add` takes `sources` and `quotes` as two lists of
+the same length, `matter.conduct_list` returns JSON, and `matter.conduct_export` returns the
+table. Check every entry against the document before you rely on it.
+
 ## Court rules attached to a case
 
 ```bash
@@ -950,6 +1032,7 @@ explained. `matter.py <command> -h` prints its options.
 | `matter.py fact add` · `fact list` · `fact date` | labeled facts with their sources; `list` shows each with its sources and author | `python3 matter.py fact list ~/cases/my-case`; [Case timeline](#case-timeline-dated-facts) |
 | `matter.py timeline` | dated facts oldest first, each quote checked now | [Case timeline](#case-timeline-dated-facts) |
 | `matter.py amend add` · `list` · `set` | changes queued for the next amended pleading | [Changes for the next amended pleading](#changes-for-the-next-amended-pleading) |
+| `matter.py conduct add` · `list` · `set` · `export` | a log of what the other side did, each entry tied to a document and its exact quote; a table to download | [Conduct log](#conduct-log-what-the-other-side-did-with-sources) |
 | `matter.py brief check` | check a draft's record cites, quotations and authorities | [Checking a brief](#checking-a-brief-before-it-is-filed) |
 | `matter.py privacy check` | Rule 5.2 filing privacy check, masked report | [Rule 5.2](#checking-a-filing-for-private-information-rule-52) |
 | `matter.py cite extract` · `list` · `lookup` | cites found in a document; case cites checked on CourtListener | [Citations](#citations-and-stages-v02-rfc-0001), [cited cases](#checking-that-cited-cases-exist) |
