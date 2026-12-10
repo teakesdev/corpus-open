@@ -9,9 +9,9 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from . import consent, saved_lookups
+from . import consent, saved_lookups, vaquill
 from .citations import now_iso
 
 SOURCE_TYPES = {"statute", "regulation", "case", "local", "auto"}
@@ -25,7 +25,8 @@ class SearchQuery:
     as_of_date: str | None = None
     limit: int = 10
     search_type: str = "opinions"   # "opinions", or "dockets" (CourtListener's RECAP docket entries)
-    courts: tuple = ()              # CourtListener court ids (see parse_courts); empty means every court
+    courts: tuple = ()              # court ids (CourtListener's: see parse_courts; Vaquill's: vaquill.parse_courts); empty means every court
+    filters: dict = field(default_factory=dict)  # Vaquill's state, dateFrom and dateTo (vaquill.parse_filters)
 
 
 @dataclass
@@ -71,6 +72,7 @@ ADAPTERS: dict[str, str] = {
     # scan). Relative because Hermes loads the kit under its own package name, not `matterkit`.
     "courtlistener-free": ".adapters.courtlistener.CourtListenerFreeAdapter",
     "corpus-search": ".adapters.corpus_search.CorpusSearchAdapter",
+    "vaquill": ".adapters.vaquill.VaquillAdapter",  # paid; its own grant, off by default (RFC 0001 §10)
 }
 
 
@@ -88,25 +90,41 @@ def build_adapter(provider: str, matter_dir: str, caller_id: str,
                   auth_mode: str = "anonymous"):
     """Construct a registered adapter under a valid grant — or refuse."""
     cls = _load_adapter(provider)
-    consent.authorize(matter_dir, provider, cls.endpoint, "query_text", caller_id)
+    consent.authorize(matter_dir, provider, cls.endpoint, "query_text", caller_id,
+                      hint=getattr(cls, "turn_on_hint", None))
     return cls(matter_dir=matter_dir, auth_mode=auth_mode)
 
 
-# Providers whose answers are kept in the case (matterkit.saved_lookups).
-SAVED_PROVIDERS = {"courtlistener-free"}
+# Providers whose answers are kept in the case (matterkit.saved_lookups). The provider is part of every
+# saved key, so one provider's answer is never given for another's search.
+SAVED_PROVIDERS = {"courtlistener-free", "vaquill"}
+
+
+class SearchRows(list):
+    """A search's results, with `meta`: what the provider said about the request itself. Vaquill: {"credits":
+    charged or None}, and for a saved answer {"saved": True, "retrieved_at": ...}. A plain list otherwise."""
+
+    def __init__(self, rows=(), meta: dict | None = None):
+        super().__init__(rows)
+        self.meta = dict(meta or {})
+
+
+def _courts_for(provider: str, courts) -> tuple:
+    """The court ids a search names, checked as the provider's own list (Vaquill's ids are not CourtListener's)."""
+    return vaquill.parse_courts(courts) if provider == vaquill.PROVIDER else parse_courts(courts)
 
 
 def saved_search(matter_dir: str, provider: str, text: str, limit: int,
                  jurisdiction: str | None = None, dockets: bool = False,
-                 courts=()) -> list[SearchResult] | None:
+                 courts=(), filters: dict | None = None) -> SearchRows | None:
     """The case's saved answer to this search, marked provenance["saved"], or None. Sends nothing.
     An answer saved for docket entries is never one for opinions, and the reverse. Raises ValueError
     for a court id that is not one."""
-    courts = parse_courts(courts)
+    courts = _courts_for(provider, courts)
     if provider not in SAVED_PROVIDERS:
         return None
     hit = saved_lookups.find_search(matter_dir, provider, text, limit, jurisdiction,
-                                    "dockets" if dockets else "opinions", courts)
+                                    "dockets" if dockets else "opinions", courts, filters or None)
     if hit is None:
         return None
     names = {f.name for f in dataclasses.fields(SearchResult)}
@@ -118,23 +136,33 @@ def saved_search(matter_dir: str, provider: str, text: str, limit: int,
             return None
         r.provenance = dict(r.provenance or {}, saved=True)
         out.append(r)
-    return out
+    return SearchRows(out, dict(hit.get("meta") or {}, saved=True, retrieved_at=hit.get("retrieved_at")))
 
 
 def manual_search(matter_dir: str, caller_id: str, text: str,
                   provider: str = "courtlistener-free",
                   limit: int = 5, auth_mode: str = "anonymous",
                   jurisdiction: str | None = None, fresh: bool = False,
-                  dockets: bool = False, courts=()) -> list[SearchResult]:
+                  dockets: bool = False, courts=(), filters: dict | None = None) -> SearchRows:
     """Manual query/citation lookup. Results are provenance records only —
     never written as source-checked. A search asked before is answered from the
     case's saved lookups, sending nothing, unless `fresh`. `dockets` searches CourtListener's
     RECAP docket entries instead of opinions (one result per entry); `courts` narrows either to
-    those court ids (ValueError, before anything else, for a bad one)."""
-    courts = parse_courts(courts)
+    those court ids (ValueError, before anything else, for a bad one).
+
+    provider "vaquill" (paid; RFC 0001 §10): everything Vaquill would reject is refused first, before a saved
+    answer is looked for, the grant is read or anything is sent (`filters` is {state, dateFrom, dateTo}, and
+    `courts` are Vaquill's own ids); the answer's `meta` says the credits charged. No other provider takes filters."""
+    if provider == vaquill.PROVIDER:
+        req = vaquill.check_request(text, limit, courts, filters, auth_mode, dockets)
+        text, limit, courts, filters = req["text"], req["limit"], req["courts"], req["filters"]
+    else:
+        if filters:
+            raise ValueError("--state, --date-from and --date-to are Vaquill's filters: use --provider vaquill")
+        courts, filters = parse_courts(courts), {}
     kind = "dockets" if dockets else "opinions"
     if not fresh:
-        rows = saved_search(matter_dir, provider, text, limit, jurisdiction, dockets, courts)
+        rows = saved_search(matter_dir, provider, text, limit, jurisdiction, dockets, courts, filters)
         if rows is not None:
             return rows
     if provider in consent.CASE_DEFAULTS:
@@ -142,12 +170,13 @@ def manual_search(matter_dir: str, caller_id: str, text: str,
     adapter = build_adapter(provider, matter_dir, caller_id, auth_mode=auth_mode)
     rows = adapter.search(SearchQuery(text=text, source_type="case",
                                       jurisdiction=jurisdiction, limit=limit,
-                                      search_type=kind, courts=courts),
+                                      search_type=kind, courts=courts, filters=filters),
                           caller_id=caller_id)
+    meta = dict(getattr(adapter, "last_meta", None) or {})
     if provider in SAVED_PROVIDERS:
         saved_lookups.save_search(matter_dir, provider, text, limit, jurisdiction,
-                                  [dataclasses.asdict(r) for r in rows], kind, courts)
-    return rows
+                                  [dataclasses.asdict(r) for r in rows], kind, courts, filters or None, meta or None)
+    return SearchRows(rows, meta)
 
 
 NO_DOCKET_HITS = ("RECAP holds only part of what courts filed, so an entry missing here may still be on the "

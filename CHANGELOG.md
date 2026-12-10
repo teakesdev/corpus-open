@@ -28,6 +28,29 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   `research list` shows which kind each kit search was and which courts. Over MCP, `matter.search`
   takes `dockets` and `courts`.
 
+- **Vaquill case law search (paid, off until a person turns it on).** `matter.py search <case>
+  "qualified immunity" --provider vaquill` searches [Vaquill](https://www.vaquill.ai) as a second
+  source beside CourtListener, with `--court` (Vaquill's own ids, such as `US_FED_CA5`; nothing is guessed
+  from CourtListener's), `--state`, `--date-from` and `--date-to`, one page of 1 to 100 results. A search costs
+  4 credits ($0.04), an empty page too; non-commercial users can ask Vaquill for free credit (its
+  discretion). It has its own grant that no case has by default: `matter.py consent activate <case>
+  --scope vaquill` (typed `ACTIVATE`, the person who types it only unless `--caller` names others, 25
+  requests a day), and `consent decline --scope vaquill` turns it off for good. The key is saved with
+  `matter.py vaquill key` (outside every case folder, never shown) or set as `VAQUILL_API_KEY`;
+  `matter.py vaquill status` says whether one is set and, for a case, whether Vaquill is on.
+  What Vaquill rejects (over 50 words or 3 quoted phrases, uppercase OR and NOT, a leading `-`, `*`,
+  `NEAR/n`, `w/n`, `/p`, `/s`, an unclosed or empty quote) and words shaped like a Social Security
+  number, email address or phone number are refused before anything is sent or charged. A request is
+  never retried (a retry could charge twice) and never follows a redirect; each failure ends in
+  `no answer:` and a sentence that says whether Vaquill charged (401, 402, 403, 422, 429 with its
+  Retry-After, 500, 502, 503, 504, a timeout, an answer that is not JSON). Results show the credits charged
+  (also when nothing matched), the red and yellow citator flags, the publication status and "Legal data by
+  Vaquill AI"; they are lookups, never source-checked. Answers are saved in the case with the provider
+  named, so a repeat costs nothing and never mixes with CourtListener's, and `research list` says which
+  provider each search used. A CourtListener search that gets no answer prints the exact Vaquill command
+  when Vaquill is on and a key is set, and never runs it. Vaquill is not offered over MCP or to the Hermes
+  plugin. RFC 0001 has an amendment for the new recipient.
+
 ### Fixed
 
 - **Case law search no longer dies after 30 seconds.** CourtListener's search answered in 50 to
