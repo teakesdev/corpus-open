@@ -7,7 +7,7 @@ version below names the state of `main` between two bumps, not a download.
 Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Commit ids are on
 `main`.
 
-## [0.9.0] (2026-12-07)
+## [Unreleased]
 
 ### Added
 
@@ -19,6 +19,10 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   render it with `just render-filing` in your own formbook checkout. A `pro_se` caption option
   signs without a bar number or firm, and the export says to sign by hand: in S.D. Miss. a party
   without a lawyer files on paper, not through ECF.
+
+## [0.9.0] (2026-12-07)
+
+### Added
 
 - Two skills for business papers. **contract-auditor** writes a risk summary of a contract
   (auto-renewal windows, uncapped or one-sided liability and indemnity, IP ownership, fee
