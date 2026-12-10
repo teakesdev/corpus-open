@@ -11,6 +11,15 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Added
 
+- **formbook export.** `matter.py formbook export` writes a Markdown draft that passed brief
+  check as the input file of a [formbook](https://github.com/davidawad/formbook) court template
+  (David Awad and contributors, GPL-3.0), and `matter.py formbook caption` writes the caption
+  file to fill in. First template: the S.D. Miss. memorandum brief in support of a motion. The
+  export refuses a draft brief check blocks, renders nothing and copies no formbook file; you
+  render it with `just render-filing` in your own formbook checkout. A `pro_se` caption option
+  signs without a bar number or firm, and the export says to sign by hand: in S.D. Miss. a party
+  without a lawyer files on paper, not through ECF.
+
 - Two skills for business papers. **contract-auditor** writes a risk summary of a contract
   (auto-renewal windows, uncapped or one-sided liability and indemnity, IP ownership, fee
   increases, termination, missing protections), each finding with a severity, the exact clause

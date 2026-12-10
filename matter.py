@@ -587,6 +587,62 @@ def cmd_brief(args):
     sys.exit(report.exit_code)
 
 
+def cmd_formbook(args):
+    """formbook export: run brief check on a Markdown draft and, if nothing blocks, write the Markdown file
+    formbook's template for that court reads (front matter from a caption file, the body cleaned for the
+    template). formbook caption: write a caption file to fill in. Renders nothing; copies no formbook file."""
+    from matterkit import briefcheck, formbook, store
+    if not os.path.isdir(args.case_dir):
+        sys.exit(f"no such case folder: {args.case_dir}")
+    try:
+        template = formbook.template_for(args.court, args.doc)
+    except formbook.ExportRefused as e:
+        sys.exit(f"formbook {args.sub} refused: {e}")
+    if args.sub == "caption":
+        out = args.out or os.path.join(args.case_dir, "Drafts", "formbook", "caption.json")
+        if os.path.exists(out) and not args.force:
+            sys.exit(f"{out} already exists; pass --force to replace it")
+        try:
+            conn = store.connect_readonly(args.case_dir)
+        except FileNotFoundError:
+            sys.exit(f"{args.case_dir} has no matter store; run `matter.py init {args.case_dir}` first")
+        try:
+            data = formbook.caption_skeleton(conn, template)
+        finally:
+            conn.close()
+        os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        print(f"wrote {out}\nFill in every field (set \"pro_se\": false and add bar_no and firm if a lawyer signs), "
+              f"then: matter.py formbook export {args.case_dir} <draft.md> --caption {out}")
+        return
+    if not args.draft:
+        sys.exit("formbook export needs a draft: matter.py formbook export <case_dir> <draft.md> --caption <file>")
+    draft = existing_draft(args.case_dir, args.draft)
+    caption = args.caption or os.path.join(args.case_dir, "Drafts", "formbook", "caption.json")
+    stem = os.path.splitext(os.path.basename(draft))[0]
+    out = args.out or os.path.join(args.case_dir, "Drafts", "formbook", f"{stem}.{template.alias}-{template.doctype}.md")
+    if os.path.exists(out) and not args.force:
+        sys.exit(f"{out} already exists; pass --force to replace it")
+    cites = briefcheck.CiteCheck(caller_id=os.environ.get("USER", "human"), offline=args.offline)
+    try:
+        result = formbook.export(args.case_dir, draft, template.alias, template.doctype, caption, mode=args.mode,
+                                 use_pdftotext=not args.no_pdftotext, cites=cites)
+    except formbook.ExportRefused as e:
+        sys.exit(f"formbook export refused: {e}")
+    except (ValueError, FileNotFoundError) as e:
+        sys.exit(f"formbook export refused: brief check could not run: {e}")
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    with open(out, "w", encoding="utf-8") as f:
+        f.write(result.text)
+    print(f"wrote {out}")
+    print(result.brief_summary.splitlines()[0])
+    for n in result.notes:
+        print(f"  - {n}")
+    print(f"Render it in your formbook checkout ({formbook.FORMBOOK_URL}):\n  {result.render_command(out)}")
+    print(formbook.CREDIT)
+
+
 def cmd_privacy(args):
     """privacy check: list what Fed. R. Civ. P. 5.2(a) restricts in drafts or filings (and, as advisory, phone
     numbers and street addresses), every match masked. Reads the files once; writes none of them, sends
@@ -1288,6 +1344,18 @@ def main():
                    help="send nothing: case cites with no saved CourtListener answer are marked NOT VERIFIED "
                         "(by default their bare cites, nothing else, go to CourtListener in at most one request)")
     p.set_defaults(fn=cmd_brief)
+
+    p = sub.add_parser("formbook", help="Export a brief-checked draft for a formbook court template (renders nothing)")
+    p.add_argument("sub", choices=["export", "caption"]); p.add_argument("case_dir")
+    p.add_argument("draft", nargs="?", help="for 'export': the Markdown draft")
+    p.add_argument("--court", default="mssd", help="formbook court alias (CourtListener id); default mssd")
+    p.add_argument("--doc", default="motion-brief", help="formbook document type; default motion-brief")
+    p.add_argument("--caption", help="caption JSON (default <dir>/Drafts/formbook/caption.json)")
+    p.add_argument("--out"); p.add_argument("--force", action="store_true", help="replace an existing output file")
+    p.add_argument("--mode", choices=["brief", "complaint"], default="brief")
+    p.add_argument("--no-pdftotext", action="store_true")
+    p.add_argument("--offline", action="store_true", help="as for brief check: send nothing to CourtListener")
+    p.set_defaults(fn=cmd_formbook)
 
     p = sub.add_parser("privacy", help="Filing privacy check (Fed. R. Civ. P. 5.2): masked report, changes no file")
     p.add_argument("sub", choices=["check"]); p.add_argument("case_dir")
