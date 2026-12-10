@@ -32,7 +32,7 @@ from socketserver import TCPServer, ThreadingMixIn
 from urllib.parse import parse_qs
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
-from . import amendments, caselaw, cases, credentials, deadlines, facts, ingest, order_review, store, subcase
+from . import amendments, caselaw, cases, credentials, deadlines, facts, ingest, order_review, passage, store, subcase
 from . import packet as pk
 
 API = "/api/v0"
@@ -446,21 +446,29 @@ def h_upload(app, req, case):
             incoming.unlink_if(part, made)
 
 
+def _verified_bytes(pin, doc):
+    rel = doc["rel_path"]
+    path = ingest.resolve_document_path(pin.path, rel)
+    if (not path or rel.startswith(ingest.PARENT_PREFIX) or any(p.startswith(".") for p in rel.split("/"))
+            or ingest.nested_matter_root(path, pin.path)):
+        raise HttpError(404, "Choose a document registered in this case.")
+    try:
+        raw = pin.read(rel)
+    except cases.CaseChanged:
+        raise HttpError(404, "The original file is missing or cannot be opened safely.") from None
+    if hashlib.sha256(raw).hexdigest() != doc["sha256"]:
+        raise HttpError(409, "The document has changed since registration. Find the original to review this citation.")
+    return raw
+
+
 def _order_page(conn, pin, req, preview):
     digest, page = req.params["digest"], int(req.params["page"])
     doc = conn.execute("SELECT * FROM documents WHERE sha256=?", (digest,)).fetchone()
     if doc is None:
         raise HttpError(404, "This version of the order is no longer registered in this case.")
-    rel = doc["rel_path"]
-    path = ingest.resolve_document_path(pin.path, rel)
-    if (not path or rel.startswith(ingest.PARENT_PREFIX) or any(p.startswith(".") for p in rel.split("/"))
-            or ingest.nested_matter_root(path, pin.path)):
-        raise HttpError(404, "Choose an order registered in this case.")
-    raw = pin.read(rel)
-    if hashlib.sha256(raw).hexdigest() != digest:
-        raise HttpError(409, "The order has changed since registration. Find the original before reviewing this date.")
+    raw = _verified_bytes(pin, doc)
     try:
-        data = order_review.read_page(raw, rel, page, preview=preview)
+        data = order_review.read_page(raw, doc["rel_path"], page, preview=preview)
     except order_review.OrderError as e:
         raise HttpError(400, str(e)) from None
     pin.check()
@@ -506,6 +514,28 @@ def h_deadlines(app, req, case):
                            "owner": r["owner"] if "owner" in r.keys() else None,
                            "order": sources.get(r["id"]),
                            "overdue": deadlines.is_overdue(r["due_date"], r["state"])} for r in rows]}
+
+
+def h_timeline(app, req, case):
+    with _store(app, case) as (conn, pin):
+        rows = passage.rows(conn, case["id"])
+        pin.check()
+        return {"dated": rows}
+
+
+def h_passage(app, req, case):
+    with _store(app, case) as (conn, pin):
+        src = passage.source(conn, case["id"], req.params["fact"], req.params["ref"])
+        if src is None:
+            raise HttpError(404, "That citation is unavailable in this case.")
+        raw = _verified_bytes(pin, src)
+        try:
+            data = passage.preview(raw, src["rel_path"], src["locator"], src["quote"], req.query.get("found") == "1")
+        except ValueError as e:
+            raise HttpError(400, str(e)) from None
+        pin.check()
+        return {**data, "path": src["rel_path"], "locator": src["locator"], "quote": src["quote"],
+                "fact": src["text"], "status": src["status"]}
 
 
 def h_facts(app, req, case):
@@ -665,6 +695,7 @@ def h_courtlistener_key(app, req, case):
 
 CASE = r"/cases/(?P<case>[0-9a-f]{16})"
 ORDER_PAGE = CASE + r"/orders/(?P<digest>[0-9a-f]{64})/(?P<page>[1-9][0-9]{0,6})"
+PASSAGE = CASE + r"/timeline/(?P<fact>a_[0-9a-f]{12})/(?P<ref>[0-9a-f]{64})"
 ITEM = r"(?P<item>am_[0-9a-f]{12})"  # an amendment-list item id
 # (method, path under /api/v0, action, handler). Every API route is here, and App.handle runs
 # the policy before any handler, so no route can skip authorization.
@@ -680,6 +711,8 @@ ROUTES = [
     ("GET", ORDER_PAGE, "read", h_order_page),
     ("POST", ORDER_PAGE + "/dates", "write", h_order_date),
     ("GET", CASE + r"/deadlines", "read", h_deadlines),
+    ("GET", CASE + r"/timeline", "read", h_timeline),
+    ("GET", PASSAGE, "read", h_passage),
     ("GET", CASE + r"/facts", "read", h_facts),
     ("POST", CASE + r"/facts", "write", h_fact_add),
     ("GET", CASE + r"/amendments", "read", h_amendments),
