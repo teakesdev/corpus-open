@@ -374,8 +374,14 @@ the MCP server above can't:
 - **Case pane (Hermes Desktop).** A pane beside the chat (`desktop/plugin.js`) shows the case at a
   glance: open deadlines with passed ones first, a tamper badge that re-hashes every registered
   file against the hash taken when it was added (Intact / Tampered / Files missing), and how many
-  facts have no source. A status-bar chip shows passed deadlines and a failed check from anywhere.
-  It updates when the agent's `matter_*` tools run. It reads the case through this plugin's own
+  facts have no source. A status-bar chip shows passed deadlines and a failed check from anywhere
+  (in Hermes's redesigned interface, which has no status bar, Hermes lists it in the rail's System
+  menu in Advanced mode). It updates when the agent's `matter_*` tools run, and once a minute.
+  Close the pane with its own **×**: Hermes's Close in the tab's right-click menu turns off the
+  whole plugin, tools and cite checks included, because the pane is its only one. The ⚖ button in
+  the title bar, the ⌘K command "Corpus Open: Show or hide the Case pane", a shortcut (⌘⌥⇧K, or
+  Ctrl+Alt+Shift+K; change it in Settings > Keyboard Shortcuts) or a click on the chip opens it
+  again where it was. Hermes remembers whether it was open. It reads the case through this plugin's own
   read-only backend (`dashboard/plugin_api.py`, mounted at `/api/plugins/corpus-open/`), which
   Hermes loads only for plugins in `plugins.enabled` (`hermes plugins enable corpus-open` adds
   it). It never writes to the case and makes no network calls.

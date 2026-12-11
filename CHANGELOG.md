@@ -20,6 +20,16 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   signs without a bar number or firm, and the export says to sign by hand: in S.D. Miss. a party
   without a lawyer files on paper, not through ECF.
 
+### Fixed
+
+- **The Case pane in Hermes Desktop can be closed.** It had no close control, and the only one
+  Hermes offers (Close in the tab's right-click menu) turns off a plugin whose only pane it is,
+  taking the tools and the cite and quote guards with it. The pane now has its own × in every
+  state, before a case folder is set too. Closing it hides only the pane. The ⚖ button in the
+  title bar, the ⌘K command "Corpus Open: Show or hide the Case pane", a rebindable shortcut
+  (⌘⌥⇧K, Ctrl+Alt+Shift+K on Windows and Linux) or a click on the status-bar chip brings it back,
+  and the choice is kept across restarts. The chip now stays current while the pane is closed.
+
 ## [0.9.0] (2026-12-07)
 
 ### Added
