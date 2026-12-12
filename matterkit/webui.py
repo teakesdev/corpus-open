@@ -32,7 +32,7 @@ from socketserver import TCPServer, ThreadingMixIn
 from urllib.parse import parse_qs
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
-from . import amendments, caselaw, cases, credentials, deadlines, facts, ingest, order_review, store, subcase
+from . import amendments, caselaw, cases, conduct, credentials, deadlines, facts, ingest, order_review, passage, store, subcase, witnesses
 from . import packet as pk
 
 API = "/api/v0"
@@ -52,8 +52,8 @@ BUSY = "Another program is writing to this case right now. Wait a moment and try
 CHANGED = ("This case's folder was moved, renamed or replaced while Matter Kit was using it, so nothing "
            "was saved. Reload the page and try again.")
 LAYERS = ("30s", "3min", "15min")
-DRAFT_EXTS = (".md", ".markdown", ".txt")
-UNSUPPORTED_DRAFT_EXTS = (".docx", ".doc", ".pdf", ".rtf", ".odt", ".pages")
+DRAFT_EXTS = (".md", ".markdown", ".txt", ".docx", ".pdf")
+UNSUPPORTED_DRAFT_EXTS = (".doc", ".rtf", ".odt", ".pages")
 # The server sets the author. A body naming one is refused, so a page can't write as someone else.
 AUTHOR_KEYS = {"author", "by", "created_by", "directed_by", "identity", "operator", "recorded_by"}
 _NAME_BAD = re.compile(r"[\x00-\x1f\x7f/\\]")
@@ -326,6 +326,7 @@ def h_status(app, req, case):
     with _store(app, case) as (conn, pin):
         data = pk.status_data(conn, pin.path)
         data["amendments_open"] = amendments.counts(conn)["open"]  # 0 on a store that predates the tables
+        data["witnesses_open"] = witnesses.counts(conn)["open"]  # likewise
     for k in ("matter_dir", "parent_line", "children_lines"):  # paths, and other cases' summaries
         data.pop(k, None)
     return {"case": _as_seen(app, req, case), "status": data}
@@ -446,21 +447,29 @@ def h_upload(app, req, case):
             incoming.unlink_if(part, made)
 
 
+def _verified_bytes(pin, doc):
+    rel = doc["rel_path"]
+    path = ingest.resolve_document_path(pin.path, rel)
+    if (not path or rel.startswith(ingest.PARENT_PREFIX) or any(p.startswith(".") for p in rel.split("/"))
+            or ingest.nested_matter_root(path, pin.path)):
+        raise HttpError(404, "Choose a document registered in this case.")
+    try:
+        raw = pin.read(rel)
+    except cases.CaseChanged:
+        raise HttpError(404, "The original file is missing or cannot be opened safely.") from None
+    if hashlib.sha256(raw).hexdigest() != doc["sha256"]:
+        raise HttpError(409, "The document has changed since registration. Find the original to review this citation.")
+    return raw
+
+
 def _order_page(conn, pin, req, preview):
     digest, page = req.params["digest"], int(req.params["page"])
     doc = conn.execute("SELECT * FROM documents WHERE sha256=?", (digest,)).fetchone()
     if doc is None:
         raise HttpError(404, "This version of the order is no longer registered in this case.")
-    rel = doc["rel_path"]
-    path = ingest.resolve_document_path(pin.path, rel)
-    if (not path or rel.startswith(ingest.PARENT_PREFIX) or any(p.startswith(".") for p in rel.split("/"))
-            or ingest.nested_matter_root(path, pin.path)):
-        raise HttpError(404, "Choose an order registered in this case.")
-    raw = pin.read(rel)
-    if hashlib.sha256(raw).hexdigest() != digest:
-        raise HttpError(409, "The order has changed since registration. Find the original before reviewing this date.")
+    raw = _verified_bytes(pin, doc)
     try:
-        data = order_review.read_page(raw, rel, page, preview=preview)
+        data = order_review.read_page(raw, doc["rel_path"], page, preview=preview)
     except order_review.OrderError as e:
         raise HttpError(400, str(e)) from None
     pin.check()
@@ -508,6 +517,59 @@ def h_deadlines(app, req, case):
                            "overdue": deadlines.is_overdue(r["due_date"], r["state"])} for r in rows]}
 
 
+def h_timeline(app, req, case):
+    with _store(app, case) as (conn, pin):
+        rows = passage.rows(conn, case["id"])
+        pin.check()
+        return {"dated": rows}
+
+
+def _passage_text(conn, pin, src):
+    """Use only a registered, verified in-case text copy or a complete physical-page cache."""
+    from . import briefcheck, extract
+    if not src["rel_path"].lower().endswith(".pdf"):
+        return None, None
+    try:
+        raw = pin.meta.read("docket.json")
+    except cases.CaseChanged:
+        raw = b"{}"
+    cached = extract.cached_pdf_pages(conn, src["sha256"])
+    name = briefcheck.parse_docket(raw).get("text_copies", {}).get(src["rel_path"])
+    if name:
+        copy = conn.execute("SELECT rel_path,sha256 FROM documents WHERE rel_path=?", (name,)).fetchone()
+        if copy:
+            try:
+                data = _verified_bytes(pin, copy)
+            except HttpError:
+                pass  # a missing or changed copy cannot supply the quote
+            else:
+                pages, _ = briefcheck._split_pages(data.decode("utf-8", "replace"))
+                # Without an index, preview compares the copy to pdfinfo's page count.
+                if not cached or len(pages) == len(cached[0]):
+                    return pages, "Registered text copy · " + name
+    if cached:
+        pages, version = cached
+        return pages, "Indexed PDF text · " + (version or "pdftotext")
+    return None, None
+
+
+def h_passage(app, req, case):
+    with _store(app, case) as (conn, pin):
+        src = passage.source(conn, case["id"], req.params["fact"], req.params["ref"])
+        if src is None:
+            raise HttpError(404, "That citation is unavailable in this case.")
+        raw = _verified_bytes(pin, src)
+        try:
+            pages, reader = _passage_text(conn, pin, src)
+            data = passage.preview(raw, src["rel_path"], src["locator"], src["quote"],
+                                   req.query.get("found") == "1", pages=pages, reader=reader)
+        except ValueError as e:
+            raise HttpError(400, str(e)) from None
+        pin.check()
+        return {**data, "path": src["rel_path"], "locator": src["locator"], "quote": src["quote"],
+                "fact": src["text"], "status": src["status"]}
+
+
 def h_facts(app, req, case):
     with _store(app, case) as (conn, pin):
         return {"facts": facts.list_(conn)}
@@ -517,16 +579,30 @@ def h_fact_add(app, req, case):
     body = req.json()
     if not isinstance(body.get("text"), str) or not isinstance(body.get("status", ""), str):
         raise HttpError(400, "A fact needs its text and a label.")
-    if not isinstance(body.get("sources") or [], list):
+    for field in ("date", "date_end", "event"):
+        if body.get(field) is not None and not isinstance(body[field], str):
+            raise HttpError(400, f"{field} must be text")
+    for field in ("approximate", "inferred"):
+        if not isinstance(body.get(field, False), bool):
+            raise HttpError(400, f"{field} must be true or false")
+    if not isinstance(body.get("sources", []), list):
         raise HttpError(400, "sources must be a list")
-    sources = []
-    for s in body.get("sources") or []:
+    sources, quotes = [], []
+    for s in body.get("sources", []):
         if not isinstance(s, dict) or not isinstance(s.get("document_id"), str):
             raise HttpError(400, "each source needs a document_id")
-        loc = s.get("locator") or ""
+        loc = s.get("locator") if s.get("locator") is not None else ""
         if not isinstance(loc, str) or len(loc) > 200 or "\n" in loc or "\r" in loc:
             raise HttpError(400, "a source's page or location must be one short line")
-        sources.append({"document_id": s["document_id"], "locator": loc.strip() or None})
+        source = {"document_id": s["document_id"], "locator": loc.strip() or None}
+        if source in sources:
+            raise HttpError(400, "Use one quote per location. Combine the words or choose another location.")
+        sources.append(source)
+        quotes.append(s.get("quote"))
+    if "quotes" in body:
+        if not isinstance(body["quotes"], list) or any("quote" in s for s in body.get("sources", [])):
+            raise HttpError(400, "Use either a list of quotes or a quote on each source.")
+        quotes = body["quotes"]
     with _store(app, case, write=True) as (conn, pin):
         known = {r["id"] for r in conn.execute("SELECT id FROM documents")}
         if any(s["document_id"] not in known for s in sources):
@@ -534,7 +610,9 @@ def h_fact_add(app, req, case):
             raise HttpError(400, "That source isn't a document registered in this case.")
         try:
             return {"fact": facts.add(conn, pin.path, body.get("text"), body.get("status") or "",
-                                      sources, by=store.attribution(req.identity.author))}
+                                      sources, by=store.attribution(req.identity.author), quotes=quotes,
+                                      date=body.get("date"), date_end=body.get("date_end"), event=body.get("event"),
+                                      approximate=body.get("approximate", False), inferred=body.get("inferred", False))}
         except (facts.FactError, subcase.SubcaseError) as e:
             raise HttpError(400, str(e)) from None
 
@@ -584,6 +662,134 @@ def h_amendment_status(app, req, case):
         return {"amendment": amendments.get(conn, item_id)}
 
 
+def h_conduct(app, req, case):
+    with _store(app, case) as (conn, pin):
+        try:
+            entries = conduct.list_(conn, pin.path, req.query.get("status", "active"), req.query.get("by"),
+                                    req.query.get("route"), req.query.get("rule"))
+        except conduct.ConductError as e:
+            raise HttpError(400, str(e)) from None
+        return {"notice": conduct.NOTICE, "conduct": entries, "groups": conduct.groups(entries),
+                "counts": conduct.counts(conn), "suggestions": conduct.suggestions(conn)}
+
+
+_CONDUCT_FIELDS = ("date", "by_whom", "text", "bears_on", "sources", "sanctions_basis", "asked", "facts", "warned_by",
+                   "warned_on", "warning_sources", "repeat_of", "raised_then", "raised_how", "delay_days", "expense",
+                   "expense_for", "expense_sources", "routes", "inference_note")
+
+
+def h_conduct_add(app, req, case):
+    body = req.json()
+    with _store(app, case, write=True) as (conn, pin):
+        try:  # a subcase's reference to a parent document is re-hashed against the parent, as a fact's is
+            made = conduct.add(conn, pin.path, by=store.attribution(req.identity.author),
+                               **{k: body.get(k) for k in _CONDUCT_FIELDS})
+        except (conduct.ConductError, subcase.SubcaseError) as e:
+            raise HttpError(400, str(e)) from None
+        return {"entry": conduct.get(conn, pin.path, made["id"])}
+
+
+def h_conduct_status(app, req, case):
+    body = req.json()
+    entry_id = req.params["entry"]
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            conduct.set_status(conn, entry_id, body.get("status"), court_action=body.get("court_action"),
+                               note=body.get("note"), by=store.attribution(req.identity.author))
+        except conduct.ConductError as e:
+            raise HttpError(404 if e.kind == "not-found" else 400, str(e)) from None
+        return {"entry": conduct.get(conn, pin.path, entry_id)}
+
+
+def h_conduct_export(app, req, case):
+    flag = req.query.get("with_inference", "0")
+    if flag not in ("0", "1", "true", "false"):
+        raise HttpError(400, "with_inference must be 1 or 0")
+    with _store(app, case) as (conn, pin):
+        try:
+            fmt = req.query.get("format", "md")
+            made = conduct.export(conn, pin.path, fmt, req.query.get("status", "active"),
+                                  req.query.get("sort", "date"), flag in ("1", "true"))
+        except conduct.ConductError as e:
+            raise HttpError(400, str(e)) from None
+    return {"format": fmt.strip().lower(), "filename": "conduct-log." + fmt.strip().lower(), "text": made["text"],
+            "summary_text": made["summary_text"], "count": made["count"], "notice": conduct.NOTICE}
+def _typed_documents(docs_in):
+    if not isinstance(docs_in, list):
+        raise HttpError(400, "documents must be a list")
+    out = []
+    for d in docs_in:
+        if not isinstance(d, dict) or not isinstance(d.get("document_id"), str):
+            raise HttpError(400, "each document needs a document_id")
+        out.append((d["document_id"], d.get("locator")))  # the page or place is checked by witnesses
+    return out
+
+
+def _list_of(body, key, what):
+    value = body.get(key, [])
+    if not isinstance(value, list):
+        raise HttpError(400, f"{key} must be a list of {what}")
+    return value
+
+
+def h_witnesses(app, req, case):
+    """The witness list without contact details (has_contact says whether some are on file)."""
+    with _store(app, case) as (conn, pin):
+        try:
+            items = witnesses.list_(conn, req.query.get("status", "open"))
+        except witnesses.WitnessError as e:
+            raise HttpError(400, str(e)) from None
+        return {"witnesses": items, "counts": witnesses.counts(conn)}
+
+
+def h_witness_add(app, req, case):
+    body = req.json()
+    facts_in, leads = _list_of(body, "facts", "fact ids"), _list_of(body, "leads", "notes")
+    pairs = _typed_documents(body.get("documents", []))
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            made = witnesses.add(conn, body.get("name"), body.get("description"), body.get("role"),
+                                 body.get("knowledge"), body.get("subjects"), body.get("when"), body.get("stance"),
+                                 body.get("supports"), body.get("status"), facts_in, pairs, leads,
+                                 body.get("contact"), by=store.attribution(req.identity.author), matter_dir=pin.path)
+        except (witnesses.WitnessError, subcase.SubcaseError) as e:
+            raise HttpError(400, str(e)) from None
+        return {"witness": made}
+
+
+def h_witness_update(app, req, case):
+    body = req.json()
+    keys = {"name": "name", "description": "description", "role": "role", "knowledge": "knowledge",
+            "subjects": "subjects", "when": "when_text", "stance": "stance", "supports": "supports"}
+    fields = {field: body[k] for k, field in keys.items() if k in body}
+    facts_in, leads = _list_of(body, "facts", "fact ids"), _list_of(body, "leads", "notes")
+    pairs = _typed_documents(body.get("documents", []))
+    contact = body["contact"] if "contact" in body else witnesses._UNSET
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            made = witnesses.update(conn, req.params["witness"], store.attribution(req.identity.author),
+                                    body.get("status"), body.get("note"), fields, facts_in, pairs, leads, contact,
+                                    matter_dir=pin.path)
+        except (witnesses.WitnessError, subcase.SubcaseError) as e:
+            raise HttpError(404 if e.kind == "not-found" else 400, str(e)) from None
+        return {"witness": made}
+
+
+def h_witness_contact(app, req, case):
+    """One witness's contact details, asked for on purpose; never part of a list."""
+    with _store(app, case) as (conn, pin):
+        if witnesses.get(conn, req.params["witness"]) is None:
+            raise HttpError(404, "No such witness in this case.")
+        return {"contact": witnesses.get_contact(conn, req.params["witness"])}
+
+
+def h_witness_disclosure(app, req, case):
+    with _store(app, case) as (conn, pin):
+        md, warnings = witnesses.disclosure_markdown(conn, req.query.get("unidentified") in ("1", "true"),
+                                                     case_title=case.get("title"))
+    return {"markdown": md, "warnings": warnings}
+
+
 def _drafts(root):
     out = []
     for fp in ingest.walk_files(root):
@@ -598,7 +804,7 @@ def h_drafts(app, req, case):
 
 
 def h_brief_check(app, req, case):
-    from . import briefcheck
+    from . import briefcheck, draftdocs
     body = req.json()
     path, mode = body.get("path"), body.get("mode") or "brief"
     if mode not in ("brief", "complaint"):
@@ -607,15 +813,18 @@ def h_brief_check(app, req, case):
         if not isinstance(path, str) or path not in _drafts(pin.path):  # only names this case's own walk produced
             raise HttpError(400, "Pick a draft from this case.")
         if path.lower().endswith(UNSUPPORTED_DRAFT_EXTS):
-            raise HttpError(400, "Brief check reads .md and .txt drafts only for now. In Word, use "
-                                 "File > Save As > Plain Text (.txt), put the copy in the case, and check that.")
-        shown = hashlib.sha256(pin.read(path)).hexdigest()  # read without following a link
+            raise HttpError(400, "Save the draft as .docx, .pdf, .md or .txt and select that copy.")
+        limit = draftdocs.MAX_DRAFT_BYTES if path.lower().endswith((".pdf", ".docx")) else None
+        draft = pin.read(path, limit=limit)
+        if limit is not None and len(draft) > limit:
+            raise HttpError(400, f"This draft exceeds the {limit}-byte size limit.")
         cites = briefcheck.CiteCheck(caller_id=req.identity.name)  # bare case cites to CourtListener, by default
         try:
-            rep = briefcheck.check(pin.path, os.path.join(pin.path, path), mode=mode, cites=cites)
+            rep = briefcheck.check(pin.path, os.path.join(pin.path, path), mode=mode, cites=cites,
+                                   draft_bytes=draft)
         except (ValueError, FileNotFoundError) as e:
             raise HttpError(400, f"Brief check refused: {e}") from None
-        if rep.draft_sha256 != shown:  # the report must describe the file that was picked
+        if rep.draft_sha256 != hashlib.sha256(pin.read(path, limit=len(draft))).hexdigest():
             raise HttpError(409, "The draft changed while it was being checked. Save it, then run the check again.")
         pin.check()
     return {"exit_code": rep.exit_code, "summary": rep.summary(), "report": rep.render()}
@@ -665,7 +874,10 @@ def h_courtlistener_key(app, req, case):
 
 CASE = r"/cases/(?P<case>[0-9a-f]{16})"
 ORDER_PAGE = CASE + r"/orders/(?P<digest>[0-9a-f]{64})/(?P<page>[1-9][0-9]{0,6})"
+PASSAGE = CASE + r"/timeline/(?P<fact>a_[0-9a-f]{12})/(?P<ref>[0-9a-f]{64})"
 ITEM = r"(?P<item>am_[0-9a-f]{12})"  # an amendment-list item id
+CITEM = r"(?P<entry>ce_[0-9a-f]{12})"  # a conduct-log entry id
+WITNESS = r"(?P<witness>w_[0-9a-f]{12})"  # a witness-list entry id
 # (method, path under /api/v0, action, handler). Every API route is here, and App.handle runs
 # the policy before any handler, so no route can skip authorization.
 ROUTES = [
@@ -680,11 +892,22 @@ ROUTES = [
     ("GET", ORDER_PAGE, "read", h_order_page),
     ("POST", ORDER_PAGE + "/dates", "write", h_order_date),
     ("GET", CASE + r"/deadlines", "read", h_deadlines),
+    ("GET", CASE + r"/timeline", "read", h_timeline),
+    ("GET", PASSAGE, "read", h_passage),
     ("GET", CASE + r"/facts", "read", h_facts),
     ("POST", CASE + r"/facts", "write", h_fact_add),
     ("GET", CASE + r"/amendments", "read", h_amendments),
     ("POST", CASE + r"/amendments", "write", h_amendment_add),
     ("POST", CASE + r"/amendments/" + ITEM + r"/status", "write", h_amendment_status),
+    ("GET", CASE + r"/conduct", "read", h_conduct),
+    ("POST", CASE + r"/conduct", "write", h_conduct_add),
+    ("GET", CASE + r"/conduct/export", "read", h_conduct_export),
+    ("POST", CASE + r"/conduct/" + CITEM + r"/status", "write", h_conduct_status),
+    ("GET", CASE + r"/witnesses", "read", h_witnesses),
+    ("POST", CASE + r"/witnesses", "write", h_witness_add),
+    ("GET", CASE + r"/witnesses/disclosure", "read", h_witness_disclosure),
+    ("POST", CASE + r"/witnesses/" + WITNESS, "write", h_witness_update),
+    ("GET", CASE + r"/witnesses/" + WITNESS + r"/contact", "read", h_witness_contact),
     ("GET", CASE + r"/drafts", "read", h_drafts),
     ("POST", CASE + r"/brief-check", "read", h_brief_check),
     ("GET", CASE + r"/packet", "read", h_packet),

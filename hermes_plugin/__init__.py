@@ -69,11 +69,14 @@ DEMO_BY = "plugin:corpus-open-demo"
 # same claim the demo draft's made-up quotation asserts.
 DEMO_FACTS = (
     ("Demo Corp.'s HR manager swore that Plaintiff received no written warnings before January 5, 2026.",
-     "DOCUMENTED FACT", (DEMO_DECLARATION + "@p. 2 ¶ 3",)),
+     "DOCUMENTED FACT", (DEMO_DECLARATION + "@L9",), "2026-01-05",
+     "Written warnings", ("Plaintiff received no written warnings before January 5, 2026.",)),
     ("The HR manager swore that after the January 5 meeting she was told to mark the personnel file "
-     "\"voluntary resignation.\"", "DOCUMENTED FACT", (DEMO_DECLARATION + "@p. 3 ¶ 6",)),
-    ("Plaintiff alleges wrongful termination on January 5, 2026.", "ALLEGATION", (DEMO_COMPLAINT,)),
-    ("The plant manager ordered the file changed to hide the reason for the firing.", "HYPOTHESIS", ()),
+     "\"voluntary resignation.\"", "DOCUMENTED FACT", (DEMO_DECLARATION + "@L15",), None,
+     None, ('I was told to mark the file "voluntary resignation."',)),
+    ("Plaintiff alleges wrongful termination on January 5, 2026.", "ALLEGATION", (DEMO_COMPLAINT + "@L1",),
+     "2026-01-05", "Termination", ("Plaintiff alleges wrongful termination on 2026-01-05.",)),
+    ("The plant manager ordered the file changed to hide the reason for the firing.", "HYPOTHESIS", (), None, None, ()),
 )
 WELCOME = ("Corpus Open keeps a court case in one folder on this computer and checks what the AI says "
            "about it against your own documents.")
@@ -602,8 +605,9 @@ class Plugin:
                        DEMO_BY, rule="synthetic demo date")
                 dl.add(conn, "Response to motion to dismiss (demo)", (today + _dt.timedelta(days=7)).isoformat(),
                        DEMO_BY, rule="synthetic demo date")
-                for text, label, sources in DEMO_FACTS:
-                    facts.add(conn, folder, text, label, list(sources), by=DEMO_BY)
+                for text, label, sources, date, event, quotes in DEMO_FACTS:
+                    facts.add(conn, folder, text, label, list(sources), by=DEMO_BY,
+                              date=date, event=event, quotes=quotes)
         with open(os.path.join(folder, ".matter", "docket.json"), "w", encoding="utf-8") as f:
             json.dump({"entries": {"12": DEMO_DECLARATION}}, f, indent=2)
         return "\n".join([
@@ -618,6 +622,7 @@ class Plugin:
             "",
             "Try these:",
             "- /matter: the case at a glance",
+            "- In the local browser, open Facts → Timeline and select a source to check its exact words.",
             # The made-up case needs no lookup (matterkit.citescreen); a key adds the real case's check.
             (f"- /matter check {DEMO_DRAFT}: finds all three, the two bad quotations and the made-up case"
              if self.courtlistener_token() else

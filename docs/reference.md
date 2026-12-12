@@ -63,12 +63,22 @@ a case, and subcases show under their parent. In the browser you can:
 - check that no file has changed;
 - review a scheduling order and save stated dates, with a link back to each source page;
 - see deadlines, with any that have passed shown first;
-- add facts with a label and the document and page they come from;
+- add facts with dates, event names and a quote for each source, then open
+  **Facts → Timeline** to check the cited passages and compare dates,
 - keep the list of changes for the next amended pleading (the "Next amendment"
   tab): add a change with the facts and documents behind it, then approve it,
   mark it "in the draft", drop it or reopen it, with a note if you like. The
   overview says how many are still queued;
-- run brief check on a `.md` or `.txt` draft;
+- keep the conduct log (the "Conduct log" tab): record what the other side did, each
+  entry with the document, the place in it and the exact words that show it, mark where it
+  stands, group it by rule, and download it as a table (see
+  [Conduct log](#conduct-log-what-the-other-side-did-with-sources));
+- keep a list of potential witnesses (the "Witnesses" tab), including people
+  known only by description: what they saw or heard, leads for finding them,
+  where the effort stands, and contact details that are shown only on request
+  and never listed or exported; draft the initial-disclosure list from it;
+- run brief check on Markdown, text, Word (`.docx`) or PDF drafts. Word reports
+  identify paragraphs. PDF reports identify pages and lines and require Poppler.
 - turn case law lookups on or off for a case, and save your free CourtListener
   key (the "Case law lookups" tab; see below);
 - read, copy or save the counsel packet.
@@ -146,6 +156,125 @@ computer has none.
 - **The key** is saved in your settings folder (`~/.config/matter-kit/`, readable
   only by your user account), never in a case folder, so sharing a case with a
   lawyer doesn't share your key. `COURTLISTENER_TOKEN`, if set, is used instead.
+
+### Searching docket entries (RECAP)
+
+`search` looks at opinions by default. Add `--dockets` to search the docket entries
+courts filed instead (orders, motions, notices), from CourtListener's RECAP index,
+for example every order mentioning "qualified immunity" in two districts:
+
+```bash
+python3 matter.py search ~/cases/my-case "qualified immunity" --dockets --court mssd,msnd --limit 10
+python3 matter.py search ~/cases/my-case "qualified immunity" --court mssd,msnd   # opinions from the same courts
+```
+
+- **One result per docket entry**, and `--limit` counts entries. Each shows the case
+  name, court, docket number, entry number, filing date, description, the text that
+  matched when CourtListener holds the filing, and a link to the document (or, if it
+  has none, to the docket). When more entries on the same docket match, it says so.
+  A docket that matches without any entry text comes back as one result for the docket.
+- **A docket entry is not an opinion.** Every result is labelled as one and is never
+  source-checked. `--record-resolved` is refused with `--dockets`, because a docket
+  entry is not an authority.
+- **RECAP holds only part of what courts filed.** It has what someone uploaded to it,
+  so no hits does not mean an entry was never filed; the court's own docket (PACER)
+  is the record.
+- **It needs your CourtListener key**, because CourtListener refuses RECAP searches
+  without one: with no key, or with `--auth anonymous`, nothing is sent. Everything
+  else is as for opinion search: the same on/off switch, the same hash-only log in
+  `.matter/egress.jsonl`, the same wait and one retry.
+- **`--court`** takes CourtListener court ids separated by commas or spaces (`mssd`,
+  `txctapp13A`; 2 to 20 letters, digits, `_` or `-`, capitals kept). It narrows opinion
+  search too. An id with other characters is refused before anything is sent. A
+  misspelled id mixed in with good ones is silently ignored by CourtListener, and an
+  id it does not know, alone, finds nothing, so check the spelling when results look
+  too few.
+- **Saved answers** record the kind of search and its courts, so a saved docket answer
+  is never given for an opinion search or the reverse, and `research list` says which
+  was which. Answers saved before this option still answer plain opinion searches.
+
+Over MCP, `matter.search` takes `dockets` (true or false) and `courts` (a list of ids).
+Vaquill, a second and paid source, is in [its own section](#searching-vaquill-paid-off-until-you-turn-it-on).
+
+### Searching Vaquill (paid, off until you turn it on)
+
+[Vaquill](https://www.vaquill.ai) is a paid case law search with its own index of US
+opinions, a citator flag on each hit and the matching passage. It is a second source beside
+CourtListener, and unlike CourtListener it costs money, so it is the most guarded lookup in
+the kit: **no case has it on by default, nothing an agent does can turn it on or run it, and it
+is not offered over MCP.** Legal data by Vaquill AI (https://www.vaquill.ai).
+
+**Cost.** A search costs 4 credits ($0.04) from your Vaquill account, and a page with no hits
+is charged too. Use that is not commercial (a person handling their own case, say) can be free:
+Vaquill grants credit to non-commercial users on request, by email to contact@vaquill.ai <!-- leak-scan: allow -->.
+That credit is at Vaquill's discretion and it may withdraw it (its terms, section 21.5), so check
+your balance on your Vaquill account. The terms were last updated 2026-12-04.
+
+**Set up, once:**
+
+1. Create an account at https://www.vaquill.ai and, if your use is non-commercial, email
+   contact@vaquill.ai <!-- leak-scan: allow --> to ask for credit.
+2. Save your key. It starts with `vq_key_`, is not shown as you paste it, and is kept in your settings
+   folder (`~/.config/matter-kit/vaquill-key`, readable only by you), never in a case folder.
+   `VAQUILL_API_KEY`, if set, is used instead:
+
+   ```bash
+   python3 matter.py vaquill key [--forget]
+   python3 matter.py vaquill status [~/cases/my-case]   # is a key set and from where (never the key); with a case, is Vaquill on and today's use
+   ```
+
+3. Turn it on for the case. It prints what is sent and what it costs, then asks you to type
+   `ACTIVATE`. The grant is yours alone (name anyone else with `--caller`) and allows 25 requests a
+   day for the case:
+
+   ```bash
+   python3 matter.py consent activate ~/cases/my-case --scope vaquill
+   python3 matter.py consent decline ~/cases/my-case --scope vaquill   # off again, and it stays off
+   ```
+
+4. Try one harmless search, then look at the charge it reports:
+
+   ```bash
+   python3 matter.py search ~/cases/my-case "qualified immunity" --provider vaquill --limit 5
+   python3 matter.py search ~/cases/my-case "qualified immunity" --provider vaquill --court US_FED_CA5 \
+       --state MS --date-from 2000-01-01 --date-to 2010-12-31 --limit 20
+   ```
+
+**What leaves the computer:** the search words, and the court ids, state and dates you give, to
+`api.vaquill.ai`, with your key. The words can describe your facts. The kit refuses, before
+anything is sent or charged, words shaped like a Social Security number, an email address or a
+phone number. Your documents and drafts never go. Every request is logged (hash only) in the
+case's `.matter/egress.jsonl`; Vaquill's terms say it keeps none of the query text.
+
+**What it shows:** each hit with its citation, case name, court, date, publication status, a link,
+and the matching passage; a red or yellow citator flag with Vaquill's label (a green one is not
+shown); the credits charged, also when nothing matched; and the credit line "Legal data by Vaquill
+AI". A result is a lookup, never source-checked, and `--record-resolved` is refused with it.
+
+- **Only what Vaquill accepts is sent.** The kit refuses these itself, so they cost nothing:
+  more than 50 words or 1,000 characters, more than 3 quoted phrases, an unclosed or empty quote,
+  uppercase `OR` or `NOT`, a word starting with `-`, `*`, and `NEAR/n`, `w/n`, `/p` or `/s`.
+- **One page, `--limit` 1 to 100.** There is no paging.
+- **`--court` takes Vaquill court ids** (`US_FED_CA5`: `US_`, then capitals, digits and
+  underscores), separated by commas or spaces. CourtListener's ids (`mssd`) are another list and are
+  not translated; Vaquill lists its ids at its `/api/v1/us/courts` endpoint. `--state` is two letters;
+  `--date-from` and `--date-to` are `YYYY-MM-DD`.
+- **`--auth anonymous` and `--dockets` are refused.** Vaquill holds opinions, not docket entries.
+- **One request, never retried.** A search is never retried, because a retry could charge a second time, so a timeout, a 503 or any other failure
+  ends with `no answer:` and a sentence saying whether Vaquill charged: a 422 and a 502 are not
+  charged, a 500 and a 503 are refunded, and a 504 or a timeout is unknown (check your Vaquill
+  account before asking again). A 401, 402, 403 and 429 say what to fix, and a 429 gives Vaquill's
+  Retry-After. Your key is never in any message.
+- **Saved answers.** A Vaquill answer is kept in the case like CourtListener's, with the credits
+  charged, so the same search again costs nothing, even with Vaquill off or no key (`--fresh` asks
+  again and is charged). A saved Vaquill answer is never given for a CourtListener search, or the
+  reverse, and `research list` says which provider each search used. The terms let you keep results
+  for your own work, not hand them on as a dataset or API or build a competing product.
+- **A failed CourtListener search never calls Vaquill.** When one gets no answer and Vaquill is
+  on for you with a key set, it prints the exact `--provider vaquill` command to run if you want
+  to; running it is your call.
+- **Agents.** Vaquill is not over MCP: no MCP tool and no Hermes tool searches it, and an agent is not
+  named in the grant unless you add it with `--caller`.
 
 ### Case law research log
 
@@ -271,6 +400,8 @@ outreach.
 Tools: `matter.status` · `matter.fact_add` · `matter.fact_list` ·
 `matter.fact_date` · `matter.timeline` ·
 `matter.amend_add` · `matter.amend_list` ·
+`matter.witness_add` · `matter.witness_note` · `matter.witness_list` ·
+`matter.conduct_add` · `matter.conduct_list` · `matter.conduct_export` ·
 `matter.deadline_list` · `matter.deadline_update` · `matter.trigger_list` · `matter.trigger_fire` ·
 `matter.packet_render` · `matter.cite_extract` ·
 `matter.ingest_path` · `matter.verify` · `matter.hold_render` ·
@@ -285,7 +416,8 @@ checked; see [Case timeline](#case-timeline-dated-facts).
 nothing; see [Checking a filing for private information](#checking-a-filing-for-private-information-rule-52).
 `matter.cite_lookup` and `matter.brief_check` send a draft's bare case cites to
 CourtListener unless a person turned that check off for the case;
-`matter.search` reaches CourtListener unless a person turned search off for
+`matter.search` (opinions, or with `dockets` the docket entries in RECAP, and
+`courts` to narrow either) reaches CourtListener unless a person turned search off for
 the case (see above). When a check is off or there is no key, the tools send nothing and
 reply with the steps, for the agent to pass on. `matter.caselaw_status` says
 what is on.
@@ -298,7 +430,13 @@ prints absolute `root=` and ok/changed/missing; it does not send network.
 `matter.hold_render` takes a `notice_id` and returns a filtered custodian packet.
 MCP cannot approve a notice, record mailing, or send it. `matter.amend_add`
 can only propose a change to the amendment list; approving or dropping one is a
-person's step (CLI or browser).
+person's step (CLI or browser). The witness tools can add people, leads and
+links, but cannot change where the effort stands (located, contacted,
+interviewed) and never read or write contact details.
+`matter.conduct_add` can only log an observation, labelled as agent work, with a source and
+its exact quote; changing where an entry stands and writing the inference note are a person's
+steps. `matter.conduct_list` and `matter.conduct_export` only read; see
+[Conduct log](#conduct-log-what-the-other-side-did-with-sources).
 
 ## Hermes plugin (citation guard, source guard, deadline brief, Deadline Watch, /matter)
 
@@ -374,8 +512,14 @@ the MCP server above can't:
 - **Case pane (Hermes Desktop).** A pane beside the chat (`desktop/plugin.js`) shows the case at a
   glance: open deadlines with passed ones first, a tamper badge that re-hashes every registered
   file against the hash taken when it was added (Intact / Tampered / Files missing), and how many
-  facts have no source. A status-bar chip shows passed deadlines and a failed check from anywhere.
-  It updates when the agent's `matter_*` tools run. It reads the case through this plugin's own
+  facts have no source. A status-bar chip shows passed deadlines and a failed check from anywhere
+  (in Hermes's redesigned interface, which has no status bar, Hermes lists it in the rail's System
+  menu in Advanced mode). It updates when the agent's `matter_*` tools run, and once a minute.
+  Close the pane with its own **×**: Hermes's Close in the tab's right-click menu turns off the
+  whole plugin, tools and cite checks included, because the pane is its only one. The ⚖ button in
+  the title bar, the ⌘K command "Corpus Open: Show or hide the Case pane", a shortcut (⌘⌥⇧K, or
+  Ctrl+Alt+Shift+K; change it in Settings > Keyboard Shortcuts) or a click on the chip opens it
+  again where it was. Hermes remembers whether it was open. It reads the case through this plugin's own
   read-only backend (`dashboard/plugin_api.py`, mounted at `/api/plugins/corpus-open/`), which
   Hermes loads only for plugins in `plugins.enabled` (`hermes plugins enable corpus-open` adds
   it). It never writes to the case and makes no network calls.
@@ -516,6 +660,8 @@ grants are inert proposals. Each request is logged hash-only to
 `.matter/egress.jsonl`. All outbound code lives in `matterkit/adapters/`;
 everything else, including `verify`, makes no outbound calls.
 See `rfcs/0001-provider-neutral-search-adapters.md`.
+The conduct log sends nothing: each quote is looked up in a file in the case folder, and a
+table is built on your computer.
 
 ## Checking a brief before it is filed
 
@@ -809,6 +955,110 @@ changes (proposed and approved) unless `--status` asks for `all` or one status,
 and it never writes to the case. The list only records changes: it does not
 edit a draft, and brief check does not read it.
 
+## Conduct log (what the other side did, with sources)
+
+```bash
+python3 matter.py conduct add ~/cases/my-case --date 2026-02-03 --by "counsel for the defendant" \
+  --text "Filed a brief longer than the page limit" --bears-on "Local Rule 99(a)" \
+  --source "Filings/motion.txt@p. 1" --quote "runs 40 pages"        # refused unless the quote is in that document
+python3 matter.py conduct list ~/cases/my-case                          # oldest first; each quote checked now
+python3 matter.py conduct list ~/cases/my-case --status all --by counsel --route rule-11 --rule "99(a)"
+python3 matter.py conduct set ~/cases/my-case ce_0123456789ab --status raised-with-court --note "filed a motion"
+python3 matter.py conduct set ~/cases/my-case ce_0123456789ab --status ruled-on --court-action "Granted"
+python3 matter.py conduct export ~/cases/my-case --sort rule --out ~/cases/my-case/Research/conduct.md
+python3 matter.py conduct export ~/cases/my-case --format csv --with-inference --out ~/cases/my-case/Research/conduct.csv
+```
+
+The conduct log is a record of what was observed about the other side's conduct. It is
+**not a finding, and not a legal conclusion**: every list and every table says so ("What was
+observed, with sources. Not a finding, and not a legal conclusion."), and the log never says
+that anyone broke a rule. It is named for what it holds, not for what it might be used for.
+
+**An entry cannot be saved without a source.** A source is a registered document, a page or
+place in it (`--source` takes `rel_path@page`, split on the last `@`, as `amend add` does) and
+the exact quote, one `--quote` for each `--source`, in the same order. The quote is looked up in
+the document with the same check the timeline uses. If the words are not in a readable document,
+nothing is saved. If the document has no readable text (a scan), the entry is saved and labelled
+"can't check". If the words are in the document but not on the page given, it is saved and
+labelled "wrong page". A file that went missing or changed since it was registered refuses the
+entry: register it again first. A refusal writes nothing. In a subcase, a source that is a
+reference to a parent document is re-hashed against the parent first, as `fact add` does.
+
+**Nothing about a check is stored.** Every `list`, every screen and every export looks each quote
+up again, so a document that changes afterwards changes the verdict shown: exact, wrong page, not
+found (only possible after a change) or can't check.
+
+Each entry has a date, who did it, what happened (one sentence), and the rule or order it bears
+on. Beyond that, `--sanctions-basis` and `--asked` are notes in your words. `--fact a_…` ties it to facts
+in the case. `--warned-by court|other-party`, `--warned-on` and `--warning-source` with
+`--warning-quote` record an earlier warning, and all three parts are needed; an entry dated after
+the warning is shown as "after a warning", and the two kinds of warning are counted separately.
+`--repeat-of ce_…` points at an earlier entry that is not withdrawn. `--raised-then yes|no|unknown`
+and `--raised-how` say whether it was raised at the time. `--delay-days` and `--expense` (dollars,
+kept in whole cents, with `--expense-for` and optional `--expense-source` and `--expense-quote`
+for the receipt) are as the person states them, and are labelled that way. `--route` (repeatable:
+`rule-11`, `28-usc-1927`, `inherent-power`, `local-rule`, `other`) says what the entry could
+support, shown as "a legal judgment, not a finding". `--inference` is your reading of what the
+entry shows, kept apart as "Inference (not an observed fact)". Only a person can write it, and it
+is left out of an export unless asked for.
+
+An entry starts as `observed`. A person moves it to `raised-with-counsel`, `raised-with-court`,
+`ruled-on` (which needs `--court-action`, what the court did, unless one is already recorded) or
+`withdrawn`, and back. Each move records who, when and an optional `--note`; nothing is ever
+deleted, and a withdrawn entry stays in the case and its history. `add` and `set` take `--author`
+and `--directed-by` as `fact add` does, but an agent can add an entry and cannot change a
+status or write an inference.
+
+`export` writes a table, to the screen or to `--out`, in `--format md` (default) or `csv`, with
+the line above at the top, the check of each quote and a summary: the number of entries, the first
+and last date, how many came after a warning, and the delay and expense as stated. `--sort date`
+(default) lists oldest first; `--sort rule` groups the entries by the rule or order they bear on,
+with a summary for each group. Withdrawn entries are left out unless `--status all` or
+`--status withdrawn` asks for them. `--out` never replaces a file that is there: it refuses, and a
+CSV also writes its summary to a second file beside it (`name.summary.csv`) and refuses if either
+exists. Pipes, line breaks and the characters a spreadsheet would run as a formula (a cell that
+starts with `=`, `+`, `-` or `@`) are escaped. `list` and `export` never write to the case, and
+work on a case that predates the log.
+
+In the browser, the **Conduct log** tab does the same: an add form with a required box for the
+exact words, a status filter, a button for each move, the history of each entry, **Group by rule**
+and **Download table**. Over MCP, `matter.conduct_add` takes `sources` and `quotes` as two lists of
+the same length, `matter.conduct_list` returns JSON, and `matter.conduct_export` returns the
+table. Check every entry against the document before you rely on it.
+## Potential witnesses
+
+```bash
+python3 matter.py witness add ~/cases/my-case \
+  --description "driver of the blue van parked across the street; name unknown" \
+  --role "bystander" --knowledge "watched the stop from the van; heard what the officers said" \
+  --subjects "the stop and what the officers said" --when "one evening" \
+  --stance friendly --supports "¶¶ 12-15; Count I" \
+  --fact a_0123456789ab --source "Evidence/photos.pdf@p. 3" --lead "parking permit list for that block"
+python3 matter.py witness list ~/cases/my-case                     # everyone not declined or unavailable
+python3 matter.py witness set ~/cases/my-case w_0123456789ab --name "Sam Sample" --status identified \
+  --note "named on the permit list"
+python3 matter.py witness set ~/cases/my-case w_0123456789ab --contact "address and phone"   # stored apart
+python3 matter.py witness show ~/cases/my-case w_0123456789ab --contact                      # local only
+python3 matter.py witness export ~/cases/my-case --out Filings/drafts/initial-disclosures-witnesses.md
+```
+
+A potential witness can start as a description and get a name later. Status
+runs `unidentified` → `identified` → `located` → `contacted` → `interviewed`,
+or `declined` / `unavailable`; any move is allowed, every change writes a
+history row (who, when, which fields changed, optional note) and nothing is
+deleted. Every status after `unidentified` except `unavailable` needs a name.
+`--knowledge` is your working account of what they saw or heard; `--subjects`
+is the one disclosure-ready line. Contact details sit in their own table:
+`list`, the MCP tools, the browser list and every export leave them out, and
+the history records only that they changed. `export` prints names, roles and
+subjects as Markdown for Rule 26(a)(1)(A)(i)-style initial disclosures, with a
+note to add addresses and phone numbers by hand; it never prints working
+notes, leads, stance, status or sources. `--include-unidentified` adds people
+known only by description. `add` and `set` take
+`--author agent:MODEL [--directed-by PERSON]` like `fact add`. The tables are
+added the first time a case is opened for writing; `list`, `show` and `export`
+open the store read-only and never write to it.
+
 ## Court rules attached to a case
 
 ```bash
@@ -906,6 +1156,21 @@ python3 matter.py timeline ~/cases/my-case --conflicts          # only the event
 python3 matter.py timeline ~/cases/my-case --label allegation    # or --doc Filings/complaint.pdf, --hypotheses
 ```
 
+- **Add a dated fact in the browser.** Under **Facts**, enter the date and optionally
+  the end date. Reuse an event name to compare two accounts of the same event.
+  Select the document, enter a location such as `p. 4` for PDF or `L3-L5` for text,
+  and paste the exact words. Choose **Add fact** to see it on the timeline.
+  Hypotheses stay off this timeline. To practice, try the two dated sources in a new
+  `/matter demo` case.
+- **Open a cited passage.** In the local browser choose **Facts → Timeline**, then a source.
+  A PDF citation opens the original page alongside selectable text. A text or Markdown citation
+  opens numbered lines in context. The reader checks the registered fingerprint each time.
+  PDF previews label registered text copies and indexed text. If the page counts
+  disagree, the reader tries the physical PDF pages. If it cannot confirm a page,
+  check the original image. A quote spanning two pages is flagged for review.
+  Highlighting identifies a unique passage in the displayed text. If the quote is on a
+  different page or line, follow **Open match** to inspect it. **Back to timeline** returns
+  to the citation. Supported locations are one physical PDF page or a text line or range.
 - **Dates** are `YYYY-MM-DD`, `YYYY-MM` or `YYYY`, only as precise as a source is.
   `--date-end` makes a range, `--approx` marks "on or about", and `--inferred`
   marks a date worked out rather than stated by any source. A month sorts before
@@ -1009,6 +1274,7 @@ explained. `matter.py <command> -h` prints its options.
 | `matter.py fact add` · `fact list` · `fact date` | labeled facts with their sources; `list` shows each with its sources and author | `python3 matter.py fact list ~/cases/my-case`; [Case timeline](#case-timeline-dated-facts) |
 | `matter.py timeline` | dated facts oldest first, each quote checked now | [Case timeline](#case-timeline-dated-facts) |
 | `matter.py amend add` · `list` · `set` | changes queued for the next amended pleading | [Changes for the next amended pleading](#changes-for-the-next-amended-pleading) |
+| `matter.py conduct add` · `list` · `set` · `export` | a log of what the other side did, each entry tied to a document and its exact quote; a table to download | [Conduct log](#conduct-log-what-the-other-side-did-with-sources) |
 | `matter.py brief check` | check a draft's record cites, quotations and authorities | [Checking a brief](#checking-a-brief-before-it-is-filed) |
 | `matter.py formbook caption` · `formbook export` | a brief-checked draft as the input of a formbook court template (S.D. Miss. motion brief); renders nothing | [Formatting a brief](#formatting-a-brief-for-the-court-formbook) |
 | `matter.py privacy check` | Rule 5.2 filing privacy check, masked report | [Rule 5.2](#checking-a-filing-for-private-information-rule-52) |
@@ -1026,7 +1292,7 @@ explained. `matter.py <command> -h` prints its options.
 | `matter.py correspondence add` · `list` · `render` · `manifest` · `export` · `status` | custodian notices; `render` prints one notice's packet, `manifest` its hashes for review before signing | `python3 matter.py correspondence render ~/cases/my-case "$notice"`; [Custodian correspondence](#custodian-correspondence) |
 | `matter.py capture` | save a web page into the case with a hash | [Capturing a web page](#capturing-a-web-page) |
 | `matter.py courtlistener on` · `off` · `status` · `key` | case law lookups for a case, and the saved key | [Case law lookups](#case-law-lookups-courtlistener) |
-| `matter.py search` | search CourtListener's case law, unless a person turned search off for the case | `python3 matter.py search ~/cases/my-case "inherent authority docket" --limit 5` |
+| `matter.py search` | search CourtListener's case law, or with `--dockets` its docket entries (RECAP), unless a person turned search off for the case | `python3 matter.py search ~/cases/my-case "inherent authority docket" --limit 5` · [Searching docket entries](#searching-docket-entries-recap) |
 | `matter.py research log` · `list` · `save` · `leads` · `due` · `set` · `where` | the case law research log and saved leads | [Case law research log](#case-law-research-log) |
 | `matter.py consent propose` · `activate` · `decline` | network grants: an agent can only propose (inert); a person activates or declines | `python3 matter.py consent decline ~/cases/my-case --scope statute-lookup`; [Hermes plugin](#hermes-plugin-citation-guard-source-guard-deadline-brief-deadline-watch-matter) |
 | `matter.py outreach` | counsel outreach ledger (nosend) | [RFC 0002](../rfcs/0002-counsel-outreach.md) |

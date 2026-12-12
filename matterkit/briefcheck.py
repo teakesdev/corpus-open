@@ -1006,6 +1006,11 @@ def load_docket(matter_dir, path=None):
         return {}, None
     with open(p, "rb") as f:
         raw = f.read()
+    return parse_docket(raw, p), hashlib.sha256(raw).hexdigest()
+
+
+def parse_docket(raw, p=".matter/docket.json"):
+    """Validate the same map for path-based and pinned readers."""
     try:
         d = json.loads(raw.decode("utf-8"))
     except ValueError as e:
@@ -1022,7 +1027,7 @@ def load_docket(matter_dir, path=None):
     for name in ("bare_rule", "local_rule", "operative_pleading"):
         if name in d and not isinstance(d[name], str):
             raise ValueError(f"docket map {p}: '{name}' must be a string")
-    return d, hashlib.sha256(raw).hexdigest()
+    return d
 
 
 def rule_prefixes(docket: dict) -> tuple[str, str]:
@@ -1228,17 +1233,20 @@ MODES = ("brief", "complaint")
 
 
 def check(matter_dir: str, draft_path: str, use_pdftotext: bool = True, docket_path: str | None = None,
-          mode: str = "brief", cites: CiteCheck | None = None) -> Report:
+          mode: str = "brief", cites: CiteCheck | None = None, *, draft_bytes: bytes | None = None) -> Report:
     """mode "brief": every factual sentence needs a cite. mode "complaint": allegations need
     none (uncited sentences and quotations are not flagged), but every cite, authority and
     sourced quotation is still checked, and a HYPOTHESIS/INFERENCE/UNKNOWN fact tag is flagged.
+    draft_bytes: callers with a pinned file may supply its bytes to avoid reopening a path.
     cites: check the draft's case cites on CourtListener too (see CiteCheck); None skips that."""
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}; use one of: {', '.join(MODES)}")
-    if draft_path.lower().endswith((".docx", ".pdf")) and os.path.getsize(draft_path) > draftdocs.MAX_DRAFT_BYTES:
-        raise ValueError(f"the draft is over {draftdocs.MAX_DRAFT_BYTES} bytes; brief check will not read it")
-    with open(draft_path, "rb") as f:
-        raw = f.read()
+    raw = draft_bytes
+    if raw is None:
+        if draft_path.lower().endswith((".docx", ".pdf")) and os.path.getsize(draft_path) > draftdocs.MAX_DRAFT_BYTES:
+            raise ValueError(f"the draft is over {draftdocs.MAX_DRAFT_BYTES} bytes; brief check will not read it")
+        with open(draft_path, "rb") as f:
+            raw = f.read()
     draft = draftdocs.read_draft(raw, draft_path, use_pdftotext)  # a ValueError says why a draft was refused
     rep = Report(matter_dir, draft_path, hashlib.sha256(raw).hexdigest())
     rep.mode = mode

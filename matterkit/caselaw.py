@@ -267,14 +267,17 @@ def first_run(ask_key, say=print) -> None:
     say(f"Case law search is on for this case. To turn it off: {CASE_OFF}.")
 
 
-def search(matter_dir: str, caller_id: str, query: str, limit: int = 5, fresh: bool = False) -> list:
-    """CourtListener opinion search, authenticated when a key is saved. A search asked before comes
-    from the case's saved lookups (provenance["saved"]) and sends nothing, on or off. Raises
-    ConsentError when it would have to ask and lookups are off."""
+def search(matter_dir: str, caller_id: str, query: str, limit: int = 5, fresh: bool = False,
+           dockets: bool = False, courts=()) -> list:
+    """CourtListener opinion search (or, with `dockets`, search of RECAP docket entries), authenticated
+    when a key is saved; `courts` narrows either to those court ids (ValueError for a bad one). A
+    search asked before comes from the case's saved lookups (provenance["saved"]) and sends nothing,
+    on or off. Raises ConsentError when it would have to ask and lookups are off."""
     provider, endpoints, payloads, _ = SCOPES["search"]
     from . import search as S
+    courts = S.parse_courts(courts)
     if not fresh:
-        rows = S.saved_search(matter_dir, provider, query, limit)
+        rows = S.saved_search(matter_dir, provider, query, limit, None, dockets, courts)
         if rows is not None:
             return rows
     consent.ensure_defaults(matter_dir, [provider])  # a never-chosen case: its default, once
@@ -282,7 +285,8 @@ def search(matter_dir: str, caller_id: str, query: str, limit: int = 5, fresh: b
     if not credentials.courtlistener_token():
         # CourtListener answers search without a key with 401 (seen 2026-11-06): don't send it.
         raise consent.ConsentError(SEARCH_NEEDS_KEY)
-    return S.manual_search(matter_dir, caller_id, query, limit=limit, auth_mode="authenticated", fresh=True)
+    return S.manual_search(matter_dir, caller_id, query, limit=limit, auth_mode="authenticated", fresh=True,
+                           dockets=dockets, courts=courts)
 
 
 NO_KEY = ("citation lookup requires a free CourtListener key, saved in Matter Kit's Case law lookups panel "

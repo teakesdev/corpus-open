@@ -64,6 +64,67 @@ TOOLS = [
                                     "directed_by": {"type": "string", "description": "Person who directed the agent to do this work (not an approval). Requires created_by 'agent:<model>'."}}}},
     {"name": "matter.amend_list", "description": "List the amendment list with each change's status, paragraphs, text, reason, linked facts and documents, and history. status: 'open' (default: proposed + approved, approved first), 'all', or one of proposed|approved|incorporated|dropped. target limits it to one pleading. Read-only.",
      "inputSchema": {"type": "object", "properties": {"status": {"type": "string"}, "target": {"type": "string"}}}},
+    {"name": "matter.conduct_add", "description": "Log one observation about the other side's conduct in the conduct log: what happened, on what date, by whom, the rule or order it bears on, and at least one source. Each source is a registered document ('rel_path@page', split on the last '@') and its exact quote, paired by position in `quotes`; the quote is looked up in the document and an entry whose quote is not found is refused. A document with no readable text is saved and labelled 'can't check'. The log records what was observed with sources. Not a finding, and not a legal conclusion. Starts as 'observed' and is labelled as agent work. Agents cannot change a status or write the inference note: those are a person's, made with `matter.py conduct set` or in the browser UI. Refuses and changes nothing when anything is wrong.",
+     "inputSchema": {"type": "object", "required": ["date", "by_whom", "text", "bears_on", "sources", "quotes"],
+                     "properties": {"date": {"type": "string", "description": "YYYY-MM-DD, the day it happened"},
+                                    "by_whom": {"type": "string", "description": "the party or counsel, as the record names them"},
+                                    "text": {"type": "string", "description": "one sentence, at most 300 characters, of what was observed"},
+                                    "bears_on": {"type": "string", "description": "the rule or order it bears on, for example 'Local Rule 99(a)'"},
+                                    "sources": {"type": "array", "items": {"type": "string"}, "description": "registered documents as 'rel_path@page'"},
+                                    "quotes": {"type": "array", "items": {"type": "string"}, "description": "the exact words from each source, in the same order"},
+                                    "sanctions_basis": {"type": "string", "description": "a possible basis, as the person writes it; not a finding"},
+                                    "asked": {"type": "string", "description": "what was asked for in response"},
+                                    "facts": {"type": "array", "items": {"type": "string"}, "description": "assertion ids (a_...) in this case"},
+                                    "warned_by": {"enum": ["court", "other-party"]},
+                                    "warned_on": {"type": "string", "description": "YYYY-MM-DD; a warning needs warned_by, warned_on, warning_sources and warning_quotes"},
+                                    "warning_sources": {"type": "array", "items": {"type": "string"}},
+                                    "warning_quotes": {"type": "array", "items": {"type": "string"}},
+                                    "repeat_of": {"type": "array", "items": {"type": "string"}, "description": "ids (ce_...) of earlier entries this repeats"},
+                                    "raised_then": {"enum": ["yes", "no", "unknown"], "description": "whether it was raised at the time"},
+                                    "raised_how": {"type": "string"},
+                                    "delay_days": {"type": "integer", "description": "delay in days, as stated by the person"},
+                                    "expense": {"type": "string", "description": "dollars, like '12.50', as stated by the person; needs expense_for"},
+                                    "expense_for": {"type": "string"},
+                                    "expense_sources": {"type": "array", "items": {"type": "string"}},
+                                    "expense_quotes": {"type": "array", "items": {"type": "string"}},
+                                    "routes": {"type": "array", "items": {"enum": ["rule-11", "28-usc-1927", "inherent-power", "local-rule", "other"]}, "description": "what this could support: a legal judgment, not a finding"},
+                                    "created_by": {"type": "string"},
+                                    "directed_by": {"type": "string", "description": "Person who directed the agent to do this work (not an approval). Requires created_by 'agent:<model>'."}}}},
+    {"name": "matter.conduct_list", "description": "List the conduct log, oldest first, as JSON {notice, entries}. Each entry has its sources, and each source's quote is checked against the registered document now (exact, wrong page, not found, can't check); nothing about a check is stored. What was observed, with sources. Not a finding, and not a legal conclusion. status: 'active' (default: everything but withdrawn), 'all', or one of observed|raised-with-counsel|raised-with-court|ruled-on|withdrawn. by, route and rule narrow it. Read-only.",
+     "inputSchema": {"type": "object", "properties": {"status": {"type": "string"}, "by": {"type": "string", "description": "actor contains this text"},
+                                                      "route": {"enum": ["rule-11", "28-usc-1927", "inherent-power", "local-rule", "other"]},
+                                                      "rule": {"type": "string", "description": "rule or order it bears on contains this text"}}}},
+    {"name": "matter.conduct_export", "description": "The conduct log as a table, oldest first: format 'md' (default) or 'csv', sort 'date' (default) or 'rule' (grouped by the rule or order, with a summary for each). Every table carries the line 'What was observed, with sources. Not a finding, and not a legal conclusion.' and the check of each quote now. Withdrawn entries are left out unless status asks for them. A person's inference note is included only with with_inference=true. Read-only; writes no file.",
+     "inputSchema": {"type": "object", "properties": {"format": {"enum": ["md", "csv"]}, "sort": {"enum": ["date", "rule"]},
+                                                      "status": {"type": "string"}, "with_inference": {"type": "boolean"}}}},
+    {"name": "matter.witness_add", "description": "Add a potential witness to the case's witness list: a name, or a description while the name is unknown (e.g. 'driver of the blue van across the street; name unknown'), role or affiliation, what they saw or heard (knowledge: kept in the case, never exported), a one-line disclosure-ready subjects line, the event or date window, stance (friendly|adverse|neutral|unknown), the pleading paragraphs or claims they support, leads for identifying or finding them, and the facts (assertion ids) and registered documents ('rel_path@page', split on the last '@') that point to them. Status starts at 'identified' with a name and 'unidentified' without. There is deliberately no contact-details field here: addresses and phone numbers are entered by a person with `matter.py witness set --contact` or in the browser UI and never pass through this tool. Refuses an entry with neither a name nor a description, an unknown fact id and an unregistered document; changes nothing when it refuses.",
+     "inputSchema": {"type": "object",
+                     "properties": {"name": {"type": "string"}, "description": {"type": "string"},
+                                    "role": {"type": "string"}, "knowledge": {"type": "string"},
+                                    "subjects": {"type": "string"}, "when": {"type": "string"},
+                                    "stance": {"enum": ["friendly", "adverse", "neutral", "unknown"]},
+                                    "supports": {"type": "string", "description": "e.g. '¶¶ 12-15; Count I'"},
+                                    "facts": {"type": "array", "items": {"type": "string"}},
+                                    "sources": {"type": "array", "items": {"type": "string"}},
+                                    "leads": {"type": "array", "items": {"type": "string"}},
+                                    "created_by": {"type": "string"},
+                                    "directed_by": {"type": "string", "description": "Person who directed the agent to do this work (not an approval). Requires created_by 'agent:<model>'."}}}},
+    {"name": "matter.witness_note", "description": "Add to an existing potential witness: more leads, facts (assertion ids) or registered documents ('rel_path@page'), or fill in fields (name, description, role, knowledge, subjects, when, stance, supports). Each call writes a history row. It cannot change the status (whether someone was located, contacted or interviewed is a person's record, made with `matter.py witness set` or in the browser UI) and cannot read or write contact details.",
+     "inputSchema": {"type": "object", "required": ["witness_id"],
+                     "properties": {"witness_id": {"type": "string"},
+                                    "name": {"type": "string"}, "description": {"type": "string"},
+                                    "role": {"type": "string"}, "knowledge": {"type": "string"},
+                                    "subjects": {"type": "string"}, "when": {"type": "string"},
+                                    "stance": {"enum": ["friendly", "adverse", "neutral", "unknown"]},
+                                    "supports": {"type": "string"},
+                                    "facts": {"type": "array", "items": {"type": "string"}},
+                                    "sources": {"type": "array", "items": {"type": "string"}},
+                                    "leads": {"type": "array", "items": {"type": "string"}},
+                                    "note": {"type": "string"},
+                                    "created_by": {"type": "string"},
+                                    "directed_by": {"type": "string"}}}},
+    {"name": "matter.witness_list", "description": "List potential witnesses with status, stance, what they know, leads, linked facts and documents and history. Contact details are never included (has_contact says only whether some are on file). status: 'open' (default: everyone still in play), 'all', or one status name as `matter.py witness list --help` lists them. Read-only.",
+     "inputSchema": {"type": "object", "properties": {"status": {"type": "string"}, "stance": {"type": "string"}}}},
     {"name": "matter.deadline_list", "description": "List deadlines (open only unless all=true) with confidence, verification status and owner (who must act: ours, theirs or court; null when not set). owner limits the list to one owner. Open deadlines dated before today carry overdue=true and marker '⚠ OVERDUE'.",
      "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean"},
                                                       "owner": {"enum": ["ours", "theirs", "court"]}}}},
@@ -123,10 +184,12 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "matter.caselaw_status", "description": "Which lookups are on for this case, today's use against each daily limit, and whether a CourtListener key is saved. Case cite checking (bare case cites to CourtListener), statute and code cite checking (bare cites to Corpus, corpuslaw.us) and case law search (query words to CourtListener) are on for every case unless a person turned them off. The text says exactly how the person turns each on or off: tell them that in plain words. Read-only. No network.",
      "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "matter.search", "description": "Search CourtListener's case law (court opinions) for a question or phrase, e.g. 'inherent authority to manage docket'. Sends only the query text; returns case names, citations, CourtListener links and snippets. Results are leads, not good law and not source-checked: read the opinion before relying on one. Case law search is on for every case unless a person turned it off (if off, or there is no key, the reply explains how; pass that on). Uses the saved CourtListener key when there is one. A search asked before is answered from the case's saved lookups: nothing is sent and it works even with lookups off.",
+    {"name": "matter.search", "description": "Search CourtListener's case law (court opinions) for a question or phrase, e.g. 'inherent authority to manage docket'. Sends only the query text; returns case names, citations, CourtListener links and snippets. Results are leads, not good law and not source-checked: read the opinion before relying on one. Case law search is on for every case unless a person turned it off (if off, or there is no key, the reply explains how; pass that on). Uses the saved CourtListener key when there is one. A search asked before is answered from the case's saved lookups: nothing is sent and it works even with lookups off. courts (CourtListener court ids such as mssd, msnd; 2 to 20 letters, digits, _ or -) narrows the search to those courts; a misspelled id mixed in with good ones is silently ignored by CourtListener. dockets=true searches the docket entries courts filed (CourtListener's RECAP index: orders, motions, notices) instead of opinions: one result per matching entry (limit counts entries) with case, court, docket number, entry number, filing date, description, the text when CourtListener holds the filing, and a link. Each is a docket entry, not an opinion, and never source-checked; it needs the key; RECAP holds only part of what courts filed, so no hits does not mean an entry was never filed. A saved docket answer is never returned for an opinion search or the reverse.",
      "inputSchema": {"type": "object", "required": ["query"],
                      "properties": {"query": {"type": "string"},
                                     "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "default 5"},
+                                    "dockets": {"type": "boolean", "description": "search docket entries (RECAP) instead of opinions (default false)"},
+                                    "courts": {"type": "array", "items": {"type": "string"}, "description": "only these CourtListener court ids, e.g. [\"mssd\", \"msnd\"]; works for opinions and docket entries"},
                                     "fresh": {"type": "boolean", "description": "ask CourtListener again instead of using the answer saved in this case (default false)"}}}},
     {"name": "matter.cite_lookup", "description": "Check every case citation in a Markdown or text draft inside MATTER_DIR against CourtListener: is each cite real, and does the case name match? Sends only the bare citations (e.g. '550 U.S. 544'), never the draft's text. Returns the report; first line gives exit=0 (all found and matching), 1 (a cite not found or a name differs: check by hand), 2 (needs a human). record=true adds found cases to the matter's authorities as 'resolved' (not good law). Case cite checking is on for every case unless a person turned it off; it needs a CourtListener key (if it is off or there is no key, the reply explains how; pass that on). One request covers a whole short draft; max_requests above 1 waits about a minute between requests. Cites CourtListener answered before come from the case's saved lookups and are not sent again.",
      "inputSchema": {"type": "object", "required": ["path"],
@@ -291,19 +354,32 @@ def call(name: str, args: dict):
         return caselaw.describe(MATTER_DIR)
     if name == "matter.search":
         from matterkit import caselaw
+        from matterkit import search as S
         from matterkit.consent import ConsentError
         query = (args.get("query") or "").strip()
         if not query:
             raise ValueError("query required")
         limit = max(1, min(int(args.get("limit") or 5), 20))
+        dockets = bool(args.get("dockets"))
+        courts = args.get("courts")
+        if courts is not None and not isinstance(courts, (str, list)):
+            raise ValueError("courts must be a list of court ids")
         try:
-            rows = caselaw.search(MATTER_DIR, "agent", query, limit=limit, fresh=bool(args.get("fresh")))
+            rows = caselaw.search(MATTER_DIR, "agent", query, limit=limit, fresh=bool(args.get("fresh")),
+                                  dockets=dockets, courts=courts)
         except ConsentError as e:
             return _off_reply(e, caselaw.search_on)
         saved = rows and rows[0].provenance.get("saved")
-        out = [f"{len(rows)} CourtListener result(s) for {query!r} (leads only: not source-checked, not good law)"
-               + (f"; saved in this case {str(rows[0].provenance.get('retrieved_at'))[:10]}, nothing sent"
-                  " (fresh=true asks again)" if saved else "")]
+        kept = (f"; saved in this case {str(rows[0].provenance.get('retrieved_at'))[:10]}, nothing sent"
+                " (fresh=true asks again)" if saved else "")
+        if dockets:
+            out = [S.docket_heading(len(rows), query) + kept]
+            for r in rows:
+                out.extend(("- " if i == 0 else "") + line for i, line in enumerate(S.docket_entry_lines(r)))
+            if not rows:
+                out.append(S.NO_DOCKET_HITS)
+            return "\n".join(out)
+        out = [f"{len(rows)} CourtListener result(s) for {query!r} (leads only: not source-checked, not good law)" + kept]
         for r in rows:
             out.append(f"- {r.name}, {r.citation} ({r.effective_date or 'date unknown'}) {r.provenance.get('url')}")
             if r.snippet:
@@ -326,6 +402,18 @@ def call(name: str, args: dict):
         if args.get("record"):
             report.recorded = citelookup.record(store.connect(MATTER_DIR), report.results, by)
         return f"exit={report.exit_code} · {report.summary()}\n\n{report.render()}"
+    if name in ("matter.conduct_list", "matter.conduct_export"):
+        from matterkit import conduct
+        ro = store.connect_readonly(MATTER_DIR)  # a store that predates the log reads as empty; nothing is created
+        try:
+            if name == "matter.conduct_export":
+                return conduct.export(ro, MATTER_DIR, args.get("format", "md"), args.get("status", "active"),
+                                      args.get("sort", "date"), args.get("with_inference", False))["text"]
+            entries = conduct.list_(ro, MATTER_DIR, args.get("status", "active"), args.get("by"), args.get("route"),
+                                    args.get("rule"))
+        finally:
+            ro.close()
+        return json.dumps({"notice": conduct.NOTICE, "entries": entries}, indent=1)
     conn = store.connect(MATTER_DIR)
     if name == "matter.status":
         return pk.status_report(conn, MATTER_DIR)
@@ -370,9 +458,50 @@ def call(name: str, args: dict):
                            args.get("target", amendments.DEFAULT_TARGET), args.get("facts") or [], documents, by,
                            matter_dir=MATTER_DIR)  # raises SubcaseError (-> isError) if a parent: reference changed
         return f"{r['id']} [{r['status_label']}] by {r['created_by']}"
+    if name == "matter.conduct_add":
+        from matterkit import conduct
+        for key in ("inference_note", "status", "court_action"):
+            if key in args:
+                raise ValueError(f"{key} is not something an agent can set: only a person writes the inference note "
+                                 "or changes where an entry stands (matter.py conduct set, or the browser UI)")
+        by = store.attribution(args.get("created_by"), args.get("directed_by"), default="agent")  # raises -> isError
+        kw = {k: args.get(k) for k in ("date", "by_whom", "text", "bears_on", "sanctions_basis", "asked", "facts",
+                                       "warned_by", "warned_on", "repeat_of", "raised_then", "raised_how",
+                                       "delay_days", "expense", "expense_for", "routes")}
+        # raises -> isError, nothing written: a missing source or quote, a quote that is not in its document
+        kw["sources"] = conduct.sources_from_refs(conn, args.get("sources"), args.get("quotes"))
+        kw["warning_sources"] = conduct.sources_from_refs(conn, args.get("warning_sources") or [], args.get("warning_quotes"))
+        kw["expense_sources"] = conduct.sources_from_refs(conn, args.get("expense_sources") or [], args.get("expense_quotes"))
+        return conduct.describe_add(conduct.add(conn, MATTER_DIR, by=by, **kw))  # SubcaseError (-> isError) if a parent: reference changed
     if name == "matter.amend_list":
         from matterkit import amendments
         return json.dumps(amendments.list_(conn, args.get("status", "open"), args.get("target")), indent=1)
+    if name in ("matter.witness_add", "matter.witness_note"):
+        from matterkit import witnesses as wi
+        by = store.attribution(args.get("created_by"), args.get("directed_by"), default="agent")  # raises -> isError
+        if "contact" in args:
+            raise ValueError("contact details are entered by a person (matter.py witness set --contact or the "
+                             "browser UI), never through this tool")
+        for key in ("sources", "facts", "leads"):
+            if not isinstance(args.get(key) or [], list):
+                raise ValueError(f"{key} must be a list")
+        documents = [wi.resolve_source(conn, ref) for ref in args.get("sources") or []]  # raises -> isError
+        if name == "matter.witness_add":
+            w = wi.add(conn, args.get("name"), args.get("description"), args.get("role"), args.get("knowledge"),
+                       args.get("subjects"), args.get("when"), args.get("stance"), args.get("supports"), None,
+                       args.get("facts") or [], documents, args.get("leads") or [], None, by, matter_dir=MATTER_DIR)
+        else:
+            if "status" in args:
+                raise ValueError("a witness's status is a person's record: use matter.py witness set or the browser UI")
+            keys = {"name": "name", "description": "description", "role": "role", "knowledge": "knowledge",
+                    "subjects": "subjects", "when": "when_text", "stance": "stance", "supports": "supports"}
+            fields = {field: args[k] for k, field in keys.items() if k in args}
+            w = wi.update(conn, args.get("witness_id"), by, None, args.get("note"), fields, args.get("facts") or [],
+                          documents, args.get("leads") or [], matter_dir=MATTER_DIR)
+        return f"{w['id']} [{w['status_label']}] {w['display_name']} by {w['history'][-1]['recorded_by']}"
+    if name == "matter.witness_list":
+        from matterkit import witnesses as wi
+        return json.dumps(wi.list_(conn, args.get("status", "open"), args.get("stance")), indent=1)
     if name == "matter.deadline_list":
         from matterkit import deadlines as dl
         rows = []

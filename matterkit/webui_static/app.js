@@ -11,13 +11,13 @@ const LABELS = [
 ];
 const LABEL_NAME = Object.fromEntries(LABELS.map(([k, name]) => [k, name]));
 const TABS = [
-  ["overview", "Overview"], ["documents", "Documents"], ["facts", "Facts"], ["amend", "Next amendment"],
+  ["overview", "Overview"], ["documents", "Documents"], ["facts", "Facts"], ["amend", "Next amendment"], ["conduct", "Conduct log"], ["witnesses", "Witnesses"],
   ["deadlines", "Deadlines"], ["orders", "Review an order"], ["brief", "Brief check"], ["caselaw", "Case law lookups"], ["packet", "Packet"],
 ];
 const LAYER_NAMES = { "30s": "30-second view", "3min": "3-minute view", "15min": "15-minute view" };
 
 let token = null;
-const state = { session: null, cases: [], caseId: null, tab: "overview", layer: "3min", factFilter: "all", amendFilter: "open" };
+const state = { session: null, cases: [], caseId: null, tab: "overview", layer: "3min", factFilter: "all", amendFilter: "open", conductFilter: "active", conductGroup: false, witnessFilter: "open" };
 const $ = (id) => document.getElementById(id);
 
 class ApiError extends Error {
@@ -280,7 +280,7 @@ async function render() {
   const panel = el("div");
   main.append(banner, panel);
   pastDueBanner(banner, c.id);
-  const views = { overview: viewOverview, documents: viewDocuments, facts: viewFacts, amend: viewAmend,
+  const views = { overview: viewOverview, documents: viewDocuments, facts: viewFacts, amend: viewAmend, conduct: viewConduct, witnesses: viewWitnesses,
                   deadlines: viewDeadlines, orders: viewOrder, brief: viewBrief, caselaw: viewCaselaw, packet: viewPacket };
   try {
     await views[state.tab](panel, c, alive);
@@ -340,6 +340,11 @@ async function viewOverview(panel, c) {
   if (queued) {
     items.push(el("li", {}, el("span", { text: `${plural(queued, "change", "changes")} queued for the next amended pleading` }),
       el("a", { href: caseHref(c.id, "amend"), text: "Review them" })));
+  }
+  const people = status.witnesses_open || 0;
+  if (people) {
+    items.push(el("li", {}, el("span", { text: `${plural(people, "potential witness", "potential witnesses")} still in play` }),
+      el("a", { href: caseHref(c.id, "witnesses"), text: "Witnesses" })));
   }
   const verifyOut = el("span");
   items.push(el("li", {}, el("span", {}, `${plural(status.documents_total, "document", "documents")} registered. `, verifyOut),
@@ -434,7 +439,84 @@ function renderDocTable(box, documents) {
 }
 
 // --- facts ---
+let lastCitation = null;
+
+async function viewTimeline(panel, c, alive, base) {
+  panel.append(el("a", { href: caseHref(c.id, "facts"), text: "All facts" }),
+    el("h2", { text: "Timeline" }));
+  const { dated } = await api("GET", `/cases/${c.id}/timeline`);
+  if (!alive()) return;
+  if (!dated.length) {
+    panel.append(el("p", { text: "Add a date to a new fact to see it here. Hypotheses stay in Facts." }));
+    return;
+  }
+  const list = el("ol", { class: "facts" });
+  for (const row of dated) {
+    const sources = row.sources.map(s => {
+      const label = [s.path, s.locator].filter(Boolean).join(", ");
+      if (!s.ref) return el("li", {}, label, el("small", { text: " · Preview requires a PDF page or text line citation in this case." }));
+      return el("li", {}, el("a", { href: base + "/" + row.id + "/" + s.ref,
+        id: "citation-" + s.ref, text: label, onclick: () => { lastCitation = s.ref; } }));
+    });
+    list.append(el("li", { class: "fact", "data-label": row.status },
+      el("strong", { text: row.date }), row.event && el("span", { class: "label", text: (row.conflict ? " · Dates disagree for " : " · ") + row.event }),
+      el("p", { class: "fact-text", text: row.text }),
+      el("span", { class: "label", text: LABEL_NAME[row.status] || row.status }),
+      sources.length ? el("ul", {}, sources) : el("p", { text: "No source recorded." })));
+  }
+  panel.append(list);
+  if (lastCitation) $("citation-" + lastCitation)?.focus();
+}
+
+function passageText(data) {
+  const pre = el("pre", { class: "order-text" });
+  let number = data.first_line;
+  let line = number ? el("span", { class: "source-line" }) : pre;
+  const label = () => el("span", { class: "line-number", text: String(number++) + " " });
+  if (number) line.append(label());
+  for (const [part, marked] of [[data.before, false], [data.match, true], [data.after, false]]) {
+    const parts = data.first_line ? part.split("\n") : [part];
+    parts.forEach((words, i) => {
+      if (i) { pre.append(line); line = el("span", { class: "source-line" }, label()); }
+      if (words) line.append(marked ? el("mark", { text: words }) : document.createTextNode(words));
+    });
+  }
+  if (data.first_line) pre.append(line);
+  return pre;
+}
+
+async function viewPassage(panel, c, alive, base, fact, ref, mode) {
+  panel.append(el("a", { href: base, text: "Back to timeline" }));
+  if (!/^a_[0-9a-f]{12}$/.test(fact) || !/^[0-9a-f]{64}$/.test(ref) || (mode && mode !== "found"))
+    throw new Error("Choose a citation from the timeline.");
+  lastCitation = ref;
+  const data = await api("GET", `/cases/${c.id}/timeline/${fact}/${ref}` + (mode ? "?found=1" : ""));
+  if (!alive()) return;
+  const heading = el("h2", { tabindex: "-1", text: [data.path, data.location].join(", ") });
+  panel.append(heading, el("p", {}, el("strong", { text: LABEL_NAME[data.status] || data.status }), " · " + data.fact),
+    el("p", { text: "Cited location: " + data.locator }));
+  if (data.quote) panel.append(el("blockquote", { text: data.quote }));
+  if (data.reader) panel.append(el("p", { class: "hint", text: data.reader }));
+  panel.append(el("p", { text: data.verdict }));
+  const href = base + "/" + fact + "/" + ref;
+  if (data.alternative) panel.append(el("a", mode ? { href, text: "Return to cited location" } :
+    { href: href + "/found", text: "Open match at " + data.alternative }));
+  if (data.image) panel.append(el("h3", { text: "Original page" }),
+    el("img", { class: "order-page", src: "data:image/png;base64," + data.image, alt: heading.textContent }));
+  if (data.before || data.match || data.after || data.first_line) {
+    panel.append(el("h3", { text: data.first_line ? "Source lines" : "Page text" }), passageText(data));
+  }
+  heading.focus();
+}
+
 async function viewFacts(panel, c, alive) {
+  const base = caseHref(c.id, "facts") + "/timeline";
+  const [, , , , section, fact, ref, mode] = location.hash.split("/");
+  if (section === "timeline") {
+    if (fact || ref) return viewPassage(panel, c, alive, base, fact, ref, mode);
+    return viewTimeline(panel, c, alive, base);
+  }
+  panel.append(el("a", { href: base, text: "Timeline" }));
   const [{ facts }, { documents }] = await Promise.all([api("GET", `/cases/${c.id}/facts`), api("GET", `/cases/${c.id}/documents`)]);
   panel.append(el("section", {}, el("h2", { text: "Add a fact" }), factForm(c, documents, alive)));
   const list = el("ul", { class: "facts" });
@@ -457,6 +539,7 @@ async function viewFacts(panel, c, alive) {
 function factItem(f) {
   const src = f.sources.map((s) => s.rel_path + (s.locator ? `, ${s.locator}` : "")).join("; ");
   return el("li", { class: "fact", "data-label": f.status },
+    f.date && el("strong", { text: [f.date.date_start, f.date.date_end].filter(Boolean).join(" – ") }),
     el("p", { class: "fact-text", text: f.text }),
     el("p", { class: "fact-meta" }, el("span", { class: "label", text: LABEL_NAME[f.status] || f.status }),
       f.unsupported ? el("span", { class: "nosource", text: "No source yet" }) : src),
@@ -466,13 +549,20 @@ function factItem(f) {
 function factForm(c, documents, alive) {
   const err = el("p", { class: "error", role: "alert" });
   const text = el("textarea", { id: "fact-text", required: true });
+  const date = el("input", { id: "fact-date", type: "text", placeholder: "2026-11-06" });
+  const until = el("input", { id: "fact-until", type: "text", placeholder: "For a range" });
+  const event = el("input", { id: "fact-event", type: "text", placeholder: "Notice delivered" });
+  const approximate = el("input", { type: "checkbox" });
+  const inferred = el("input", { type: "checkbox" });
   const sources = el("div");
   const addSource = () => {
     const row = el("div", { class: "source-row" },
       el("select", { "aria-label": "Document" }, el("option", { value: "", text: "Pick a document…" }),
         documents.map((d) => el("option", { value: d.id, text: d.rel_path }))),
-      el("input", { type: "text", "aria-label": "Page or place in the document", placeholder: "Page or ¶", maxlength: 200 }),
-      el("button", { class: "btn quiet", type: "button", text: "Remove", onclick: () => row.remove() }));
+      el("input", { type: "text", "aria-label": "Page or place in the document", placeholder: "p. 2 or L4-L6", maxlength: 200 }),
+      el("button", { class: "btn quiet", type: "button", text: "Remove", onclick: () => row.remove() }),
+      el("label", { class: "source-quote" }, "Exact words from this source (optional)",
+        el("textarea", { placeholder: "Copy the passage as written." })));
     sources.append(row);
   };
   if (documents.length) addSource();
@@ -485,12 +575,21 @@ function factForm(c, documents, alive) {
       const status = form.querySelector("input[name=label]:checked");
       if (!status) { err.textContent = "Pick how sure this fact is."; return; }
       const picked = [...sources.querySelectorAll(".source-row")].map((r) => ({
-        document_id: r.querySelector("select").value, locator: r.querySelector("input").value.trim() })).filter((s) => s.document_id);
+        document_id: r.querySelector("select").value, locator: r.querySelector("input").value.trim(),
+        quote: r.querySelector("textarea").value.trim() })).filter((s) => s.document_id || s.locator || s.quote);
+      if (picked.some(s => !s.document_id)) {
+        err.textContent = "Pick a document for each location or quote."; return;
+      }
       submit.disabled = true;
       try {
-        const { fact } = await api("POST", `/cases/${c.id}/facts`, { text: text.value, status: status.value, sources: picked });
+        const { fact } = await api("POST", `/cases/${c.id}/facts`, { text: text.value, status: status.value, sources: picked,
+          date: date.value.trim(), date_end: until.value.trim(), event: event.value.trim(),
+          approximate: approximate.checked, inferred: inferred.checked });
         toast(`Fact added to ${c.title}.${fact.unsupported ? " It has no source yet." : ""}`);
-        if (alive()) render();  // only if this form is still the one on screen; otherwise it would wipe whatever the user moved on to
+        if (alive()) {
+          if (fact.date && fact.status !== "HYPOTHESIS") location.hash = caseHref(c.id, "facts") + "/timeline";
+          else render();
+        }
       } catch (ex) {
         if (alive()) err.textContent = ex.message;
         else toast(`Couldn't add the fact to ${c.title}: ${ex.message}`);  // this form is gone, so its error line can't be seen
@@ -501,7 +600,15 @@ function factForm(c, documents, alive) {
     el("p", { class: "hint", text: "One fact at a time, in plain words. Include the date and who, if you know them." })),
   el("fieldset", {}, el("legend", { text: "How sure is it?" }), LABELS.map(([k, name, help]) =>
     el("label", { class: "choice" }, el("input", { type: "radio", name: "label", value: k }), el("span", {}, el("b", { text: name }), ` ${help}`)))),
+  el("fieldset", {}, el("legend", { text: "When did it happen? (optional)" }),
+    el("p", { class: "hint", text: "Use a year, month or day (2026, 2026-11 or 2026-11-06). Dated facts appear on the timeline. Hypotheses stay off the timeline." }),
+    el("div", { class: "fact-dates" }, el("label", {}, "Date", date), el("label", {}, "End date", until)),
+    el("label", { class: "choice" }, approximate, "The date is approximate"),
+    el("label", { class: "choice" }, inferred, "I worked out the date from other facts"),
+    el("label", {}, "Event name (optional)", event),
+    el("p", { class: "hint", text: "Reuse this name to compare dates for the same event." })),
   el("fieldset", {}, el("legend", { text: "Where does it come from?" }),
+    el("p", { class: "hint", text: "To open a source from the timeline, enter one PDF page (p. 2) or text lines (L4-L6)." }),
     documents.length ? sources : el("p", { class: "hint", text: "Add documents to this case first; then you can point to them here." }),
     documents.length ? el("button", { class: "btn quiet", type: "button", text: "Add another source", onclick: addSource }) : null),
   err, submit);
@@ -664,12 +771,544 @@ function amendForm(c, facts, documents, alive) {
   return form;
 }
 
+// --- conduct log: what was observed about the other side's conduct, each entry tied to a document and its exact words ---
+const CONDUCT_NOTICE = "What was observed, with sources. Not a finding, and not a legal conclusion.";
+const CONDUCT_STATUS = { observed: "Observed", "raised-with-counsel": "Raised with counsel", "raised-with-court": "Raised with court", "ruled-on": "Ruled on", withdrawn: "Withdrawn" };
+const CONDUCT_FILTERS = [["active", "Everything but withdrawn"], ["all", "Everything, including withdrawn"], ...Object.entries(CONDUCT_STATUS)];
+// What a person can do from each status: [the status it moves to, the button's words]
+const CONDUCT_ACTIONS = {
+  observed: [["raised-with-counsel", "Raised with counsel"], ["raised-with-court", "Raised with court"], ["ruled-on", "Ruled on"], ["withdrawn", "Withdraw"]],
+  "raised-with-counsel": [["raised-with-court", "Raised with court"], ["ruled-on", "Ruled on"], ["observed", "Back to observed"], ["withdrawn", "Withdraw"]],
+  "raised-with-court": [["raised-with-counsel", "Raised with counsel"], ["ruled-on", "Ruled on"], ["observed", "Back to observed"], ["withdrawn", "Withdraw"]],
+  "ruled-on": [["raised-with-counsel", "Raised with counsel"], ["raised-with-court", "Raised with court"], ["observed", "Back to observed"], ["withdrawn", "Withdraw"]],
+  withdrawn: [["observed", "Reopen"]],
+};
+const CONDUCT_ROUTES = [["rule-11", "Rule 11"], ["28-usc-1927", "28 U.S.C. § 1927"], ["inherent-power", "Inherent power"], ["local-rule", "Local rule"], ["other", "Other"]];
+// A mark beside the words, so a verdict never rests on colour alone
+const VERDICT_MARK = { "exact": "✓", "wrong page": "▲", "not found": "✕", "can't check": "?" };
+const WARNER = { "court": "court", "other-party": "other party" };
+
+async function viewConduct(panel, c, alive) {
+  const [{ facts }, { documents }] = await Promise.all([api("GET", `/cases/${c.id}/facts`), api("GET", `/cases/${c.id}/documents`)]);
+  const heading = el("h2", { tabindex: "-1" });
+  const list = el("div", { class: "conduct-list" });
+  const filter = el("select", { id: "conduct-filter" }, CONDUCT_FILTERS.map(([k, name]) => el("option", { value: k, text: name })));
+  filter.value = state.conductFilter;
+  const groupBtn = el("button", { type: "button", text: "Group by rule", onclick: () => { state.conductGroup = !state.conductGroup; paint(); } });
+  const byList = el("datalist", { id: "conduct-by-list" });
+  const bearsList = el("datalist", { id: "conduct-bears-list" });
+  const repeatBox = el("div", { class: "pick-list", role: "group", "aria-label": "Earlier entries" });
+  let shown = null, latest = 0;  // loads can finish out of order; only the newest request may touch the page
+  const checkedRepeats = () => new Set([...repeatBox.querySelectorAll("input[name=conduct-repeat]:checked")].map((i) => i.value));
+  const offerRepeats = (entries) => {
+    const keep = checkedRepeats();
+    clear(repeatBox).append(...(entries.length ? entries.map((e) => el("label", { class: "choice" },
+      el("input", { type: "checkbox", name: "conduct-repeat", value: e.id, checked: keep.has(e.id) }),
+      el("span", {}, el("b", { text: fmtDate(e.date) }), ` ${e.text}`)))
+      : [el("p", { class: "hint", text: "Nothing logged yet to repeat." })]));
+  };
+  const paint = () => {
+    if (!shown) return;
+    groupBtn.setAttribute("aria-pressed", String(state.conductGroup));
+    heading.textContent = `Entries (${shown.conduct.length})`;
+    const redraw = () => draw(true);
+    const items = (entries) => el("ul", { class: "conduct-items" }, entries.map((e) => conductItem(c, e, redraw, alive)));
+    if (!shown.conduct.length) {
+      clear(list).append(el("p", { class: "muted", text: state.conductFilter === "active" || state.conductFilter === "all"
+        ? "Nothing has been logged yet. Use the form above to add what you have seen, with the document and the exact words that show it."
+        : "No entries have this status." }));
+      return;
+    }
+    if (!state.conductGroup) { clear(list).append(items(shown.conduct)); return; }
+    const byId = new Map(shown.conduct.map((e) => [e.id, e]));
+    clear(list).append(...shown.groups.flatMap((g) => [
+      el("h3", { class: "conduct-group-head" }, el("span", { text: g.heading }), " ", el("span", { class: "muted", text: conductSummary(g) })),
+      items(g.entry_ids.map((id) => byId.get(id)).filter(Boolean))]));
+  };
+  const draw = async (keepFocus) => {
+    const mine = ++latest;
+    try {
+      const data = await api("GET", `/cases/${c.id}/conduct?status=${encodeURIComponent(state.conductFilter)}`);
+      if (mine !== latest || !alive()) return;  // a newer load, or this view is gone
+      shown = data;
+      clear(byList).append(...data.suggestions.by_whom.map((v) => el("option", { value: v })));
+      clear(bearsList).append(...data.suggestions.bears_on.map((v) => el("option", { value: v })));
+      if (state.conductFilter === "active" || state.conductFilter === "all") offerRepeats(data.conduct.filter((e) => e.status !== "withdrawn"));
+      paint();
+    } catch (ex) {
+      if (mine === latest && alive()) clear(list).append(el("p", { class: "error", role: "alert", text: ex.message }));
+      return;
+    }
+    if (keepFocus) heading.focus();  // the button that was pressed is gone; keep the keyboard in this part of the page
+  };
+  filter.addEventListener("change", () => { state.conductFilter = filter.value; draw(false); });
+
+  // the table: what is shown now, as a file
+  const format = el("select", { id: "conduct-format" }, el("option", { value: "md", text: "Markdown (reads in any text editor)" }), el("option", { value: "csv", text: "Spreadsheet (CSV)" }));
+  const withInference = el("input", { type: "checkbox", id: "conduct-with-inference" });
+  const dlErr = el("p", { class: "error conduct-download-error", role: "alert" });
+  const dlBtn = el("button", { class: "btn quiet", type: "button", text: "Download table" });
+  const saveFile = (name, text, type) => {
+    const url = URL.createObjectURL(new Blob([text.endsWith("\n") ? text : text + "\n"], { type }));
+    el("a", { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  dlBtn.addEventListener("click", async () => {
+    if (dlBtn.disabled) return;
+    dlErr.textContent = "";
+    dlBtn.disabled = true;
+    const query = `format=${format.value}&sort=${state.conductGroup ? "rule" : "date"}&status=${encodeURIComponent(state.conductFilter)}${withInference.checked ? "&with_inference=1" : ""}`;
+    try {
+      const table = await api("GET", `/cases/${c.id}/conduct/export?${query}`);
+      if (!alive()) { toast(`The table for ${c.title} arrived after you left it, so it was not saved. Choose Download table again.`); return; }
+      const type = table.format === "csv" ? "text/csv" : "text/markdown";
+      saveFile(table.filename, table.text, type);
+      if (table.summary_text) saveFile(table.filename.replace(/\.csv$/, ".summary.csv"), table.summary_text, type);
+      toast(`Saved the table of ${plural(table.count, "entry", "entries")} from ${c.title}.`);
+    } catch (ex) {
+      if (alive()) dlErr.textContent = ex.message;
+      else toast(`Couldn't make the table for ${c.title}: ${ex.message}`);  // this view is gone, so its error line can't be seen
+    }
+    dlBtn.disabled = false;
+  });
+
+  panel.append(el("section", {}, el("h2", { text: "Add what was observed" }),
+    el("p", { class: "lede", text: "Log one thing the other side did, with the document that shows it. An entry can’t be saved without a source: a document in this case, where in it, and the exact words. Matter Kit looks the words up in the document and refuses the entry if they are not there. This is a record of what was observed. It is not a finding, and it does not say that anyone broke a rule." }),
+    conductForm(c, facts, documents, { byList, bearsList, repeatBox }, alive)),
+  el("section", {}, heading,
+    el("p", { class: "conduct-notice", text: CONDUCT_NOTICE }),
+    el("div", { class: "row" },
+      el("div", { class: "field" }, el("label", { for: "conduct-filter", text: "Show" }), filter),
+      el("div", { class: "segmented", role: "group", "aria-label": "Layout" }, groupBtn)),
+    el("div", { class: "row" },
+      el("div", { class: "field" }, el("label", { for: "conduct-format", text: "Table format" }), format),
+      el("div", { class: "field" }, el("label", { class: "choice" }, withInference, el("span", { text: "Include my inference notes (left out unless you ask)" }))),
+      el("div", { class: "field" }, dlBtn)),
+    dlErr, list));
+  await draw(false);
+}
+
+function conductSummary(g) {
+  const span = g.first === g.last ? fmtDate(g.first) : `${fmtDate(g.first)} to ${fmtDate(g.last)}`;
+  const a = g.after_warning;
+  return [`${plural(g.count, "entry", "entries")}, ${span}`, `after a warning: ${a.total} (court ${a.court}, other party ${a.other_party})`,
+    g.delay_days > 0 ? `delay as stated: ${plural(g.delay_days, "day", "days")}` : null,
+    g.expense_cents > 0 ? `expense as stated: $${g.expense}` : null].filter(Boolean).join("; ");
+}
+
+function conductSource(s) {
+  const note = s.note || (s.verdict === "wrong page" && s.where ? `the words are at ${s.where}` : "");
+  return el("li", {}, `${s.rel_path || "A document no longer in this case"}, ${s.locator}: `, el("span", { class: "conduct-quoted", text: `“${s.quote}”` }), " ",
+    el("span", { class: "verdict-tag", "data-verdict": s.verdict, text: `${VERDICT_MARK[s.verdict] || "•"} ${s.verdict}` }),
+    note ? el("span", { class: "muted", text: ` ${note}` }) : null);
+}
+
+function conductItem(c, e, redraw, alive) {
+  const textId = `conduct-item-${e.id}`;
+  const note = el("input", { type: "text", id: `conduct-note-${e.id}`, maxlength: 500, autocomplete: "off" });
+  const courtAction = e.status === "withdrawn" ? null : el("input", { type: "text", name: "conduct-court-action", id: `conduct-court-${e.id}`, maxlength: 300, autocomplete: "off" });
+  const err = el("p", { class: "error", role: "alert" });
+  const actions = el("div", { class: "conduct-actions" });
+  actions.append(...(CONDUCT_ACTIONS[e.status] || []).map(([to, name]) => el("button", {
+    class: to === "withdrawn" ? "btn quiet" : "btn", type: "button", text: name, "aria-describedby": textId,
+    onclick: async () => {
+      const buttons = [...actions.querySelectorAll("button")];
+      if (buttons.some((b) => b.disabled)) return;  // one click, one change
+      err.textContent = "";
+      const action = courtAction ? courtAction.value.trim() : "";
+      if (to === "ruled-on" && !action && !e.court_action) { err.textContent = "Say what the court did before marking this ruled on."; courtAction.focus(); return; }
+      buttons.forEach((b) => { b.disabled = true; });
+      const label = CONDUCT_STATUS[to] || to;
+      const sent = { status: to, note: note.value.trim() };
+      if (action) sent.court_action = action;
+      try {
+        await api("POST", `/cases/${c.id}/conduct/${e.id}/status`, sent);
+        toast(`Marked ${label} in ${c.title}.`);
+        if (alive()) await redraw();  // only if this list is still the one on screen
+      } catch (ex) {
+        if (alive()) {
+          err.textContent = ex.message;
+          buttons.forEach((b) => { b.disabled = false; });
+        } else toast(`Couldn't mark the entry ${label} in ${c.title}: ${ex.message}`);  // this list is gone, so its error line can't be seen
+      }
+    } })));
+  const kind = (r) => WARNER[r] || r;
+  const sourcesOf = (role) => e.sources.filter((s) => s.role === role);
+  const lines = [];
+  if (e.warned) lines.push(el("div", {}, el("p", { class: "conduct-label", text: `Warned by the ${kind(e.warned.by)} on ${fmtDate(e.warned.on)}` }),
+    el("ul", { class: "conduct-sources" }, sourcesOf("warning").map(conductSource))));
+  const facts = e.facts.map((f) => el("li", {}, el("span", { class: "label", text: LABEL_NAME[f.label] || f.label || "Unknown" }), " ", f.text || ""));
+  return el("li", { class: "conduct", "data-status": e.status },
+    el("p", { class: "conduct-head" },
+      el("span", { class: "conduct-status", text: CONDUCT_STATUS[e.status] || e.status }),
+      el("span", { class: "conduct-date", text: fmtDate(e.date) }),
+      el("span", { class: "conduct-by", text: e.by }),
+      el("span", { class: "muted", text: e.id })),
+    el("p", { class: "conduct-text", id: textId, text: e.text }),
+    el("p", { class: "conduct-line" }, el("b", { text: "Rule or order: " }), e.bears_on),
+    e.after_warning ? el("p", { class: "conduct-line conduct-after" }, el("b", { text: `After the ${kind(e.after_warning.by)}’s warning of ${fmtDate(e.after_warning.on)}` })) : null,
+    el("div", {}, el("p", { class: "conduct-label", text: "Source check" }), el("ul", { class: "conduct-sources" }, sourcesOf("event").map(conductSource))),
+    ...lines,
+    ...e.repeats.map((r) => el("p", { class: "conduct-line", text: `Repeat of ${r.id}: ${fmtDate(r.date)}, ${r.text}` })),
+    e.raised_then !== "unknown" ? el("p", { class: "conduct-line", text: `Raised at the time: ${e.raised_then}${e.raised_how ? ` (${e.raised_how})` : ""}` }) : null,
+    e.delay_days != null ? el("p", { class: "conduct-line", text: `Delay: ${plural(e.delay_days, "day", "days")} (as stated by the person)` }) : null,
+    e.expense ? el("div", {}, el("p", { class: "conduct-line", text: `Expense: $${e.expense.amount} for ${e.expense.for} (as stated by the person)` }),
+      sourcesOf("expense").length ? el("ul", { class: "conduct-sources" }, sourcesOf("expense").map(conductSource)) : null) : null,
+    e.routes.length ? el("p", { class: "conduct-line", text: `Could support (a legal judgment, not a finding): ${e.routes.map((r) => r.label).join(", ")}` }) : null,
+    e.sanctions_basis ? el("p", { class: "conduct-line", text: `Possible sanctions basis: ${e.sanctions_basis}` }) : null,
+    e.asked ? el("p", { class: "conduct-line", text: `Asked: ${e.asked}` }) : null,
+    e.court_action ? el("p", { class: "conduct-line", text: `Court did: ${e.court_action}` }) : null,
+    e.inference_note ? el("p", { class: "conduct-line conduct-inference", text: `Inference (not an observed fact): ${e.inference_note}` }) : null,
+    facts.length ? el("div", {}, el("p", { class: "conduct-label", text: "Facts it relates to" }), el("ul", { class: "amend-links" }, facts)) : null,
+    el("p", { class: "fact-meta", text: `Added by ${who(e.created_by)}, ${fmtWhen(e.created_at)}` }),
+    el("details", { class: "amend-history" }, el("summary", { text: `History (${e.history.length})` }),
+      el("ol", {}, e.history.map((h) => el("li", { text: conductHistoryLine(h) })))),
+    el("div", { class: "field" }, el("label", { for: note.getAttribute("id"), text: "Note (optional)" }), note),
+    courtAction ? el("div", { class: "field" }, el("label", { for: courtAction.getAttribute("id"), text: "What the court did (needed for “Ruled on”)" }), courtAction) : null,
+    actions, err);
+}
+
+function conductHistoryLine(h) {
+  const to = CONDUCT_STATUS[h.to_status] || h.to_status;
+  const what = h.from_status ? `${CONDUCT_STATUS[h.from_status] || h.from_status} → ${to}` : `Added as ${to}`;
+  return `${what}, by ${who(h.recorded_by)}, ${fmtWhen(h.created_at)}${h.court_action ? `. The court: ${h.court_action}` : ""}${h.note ? `. Note: ${h.note}` : ""}`;
+}
+
+// One source: the document, where in it, and the exact words. The words are required unless the row is an optional one.
+function conductSourceRow(documents, { required, onRemove }) {
+  return el("div", { class: "conduct-source" },
+    el("select", { "aria-label": "Document" }, el("option", { value: "", text: "Pick a document…" }), documents.map((d) => el("option", { value: d.id, text: d.rel_path }))),
+    el("input", { type: "text", "aria-label": "Page or place in the document", placeholder: "Page or ¶, for example p. 4", maxlength: 200, autocomplete: "off" }),
+    el("textarea", { class: "conduct-quote short", "aria-label": "Exact words from the document", placeholder: "Paste the exact words from the document", required: required ? true : null }),
+    onRemove ? el("button", { class: "btn quiet", type: "button", text: "Remove", onclick: onRemove }) : null);
+}
+
+// -> {document_id, locator, quote} for a filled row, null for an untouched one; throws a sentence for a half-filled one
+function conductReadRow(row) {
+  const document_id = row.querySelector("select").value;
+  const locator = row.querySelector("input").value.trim();
+  const quote = row.querySelector("textarea").value.trim();
+  if (!document_id && !locator && !quote) return null;
+  if (!document_id) throw new Error("Pick the document this comes from.");
+  if (!locator) throw new Error("Say where in the document: a page, a line or a paragraph.");
+  if (!quote) throw new Error("Paste the exact words from the document. An entry can’t be saved without them.");
+  return { document_id, locator, quote };
+}
+
+function conductForm(c, facts, documents, parts, alive) {
+  const err = el("p", { class: "error", role: "alert" });
+  const field = (id, label, control, hint) => el("div", { class: "field" }, el("label", { for: id, text: label }), control, hint ? el("p", { class: "hint", text: hint }) : null);
+  const date = el("input", { type: "date", id: "conduct-date", required: true });
+  const by = el("input", { type: "text", id: "conduct-by", list: "conduct-by-list", maxlength: 200, autocomplete: "off" });
+  const text = el("textarea", { id: "conduct-text", class: "short", maxlength: 300, required: true });
+  const bears = el("input", { type: "text", id: "conduct-bears", list: "conduct-bears-list", maxlength: 200, autocomplete: "off" });
+  const sources = el("div", { id: "conduct-sources" });
+  const addSource = () => {
+    const row = conductSourceRow(documents, { required: true, onRemove: () => { if (sources.querySelectorAll(".conduct-source").length > 1) row.remove(); } });
+    sources.append(row);
+  };
+  if (documents.length) addSource();
+  const sanctions = el("input", { type: "text", id: "conduct-sanctions", maxlength: 300, autocomplete: "off" });
+  const asked = el("input", { type: "text", id: "conduct-asked", maxlength: 300, autocomplete: "off" });
+  const warnedBy = el("select", { id: "conduct-warned-by" }, el("option", { value: "", text: "No warning" }),
+    el("option", { value: "court", text: "The court warned them" }), el("option", { value: "other-party", text: "The other party warned them" }));
+  const warnedOn = el("input", { type: "date", id: "conduct-warned-on" });
+  const warning = el("div", { id: "conduct-warning-source" });
+  const expenseSource = el("div", { id: "conduct-expense-source" });
+  if (documents.length) {
+    warning.append(conductSourceRow(documents, { required: false }));
+    expenseSource.append(conductSourceRow(documents, { required: false }));
+  }
+  const raisedThen = el("select", { id: "conduct-raised-then" }, el("option", { value: "", text: "Not stated" }),
+    el("option", { value: "yes", text: "Yes" }), el("option", { value: "no", text: "No" }));
+  const raisedHow = el("input", { type: "text", id: "conduct-raised-how", maxlength: 300, autocomplete: "off" });
+  const delay = el("input", { type: "text", id: "conduct-delay", inputmode: "numeric", autocomplete: "off" });
+  const expense = el("input", { type: "text", id: "conduct-expense", inputmode: "decimal", autocomplete: "off" });
+  const expenseFor = el("input", { type: "text", id: "conduct-expense-for", maxlength: 300, autocomplete: "off" });
+  const inference = el("textarea", { id: "conduct-inference", class: "short" });
+  const more = el("details", { class: "conduct-more" }, el("summary", { text: "More detail (optional)" }),
+    field("conduct-sanctions", "Possible sanctions basis", sanctions, "A basis you think might apply, in your words. It is kept as your note, not as a finding."),
+    field("conduct-asked", "What you asked for in response", asked),
+    el("fieldset", {}, el("legend", { text: "An earlier warning" }),
+      el("p", { class: "hint", text: "If the court or the other party had already warned them about this, say who, when, and show it in a document. All three are needed." }),
+      field("conduct-warned-by", "Who warned them", warnedBy), field("conduct-warned-on", "Date of the warning", warnedOn),
+      el("div", { class: "field" }, el("p", { class: "conduct-label", text: "Where the warning is shown" }), warning)),
+    el("fieldset", {}, el("legend", { text: "Repeats" }),
+      el("p", { class: "hint", text: "Is this the same thing they did before? Tick the earlier entries." }), parts.repeatBox),
+    field("conduct-raised-then", "Was it raised at the time?", raisedThen), field("conduct-raised-how", "How it was raised", raisedHow),
+    field("conduct-delay", "Delay, in days (as you state it)", delay), field("conduct-expense", "Expense, in dollars (as you state it)", expense, "For example 12.50. Needs what it was for."),
+    field("conduct-expense-for", "What the expense was for", expenseFor),
+    el("div", { class: "field" }, el("p", { class: "conduct-label", text: "Receipt or proof of the expense" }), expenseSource),
+    el("fieldset", {}, el("legend", { text: "What this could support (a legal judgment, not a finding)" }),
+      CONDUCT_ROUTES.map(([k, name]) => el("label", { class: "choice" }, el("input", { type: "checkbox", name: "conduct-route", value: k }), el("span", { text: name })))),
+    el("fieldset", {}, el("legend", { text: "Facts it relates to" }),
+      facts.length ? el("div", { class: "pick-list", role: "group", "aria-label": "Facts in this case" }, facts.map((f) =>
+        el("label", { class: "choice" }, el("input", { type: "checkbox", name: "conduct-fact", value: f.id }), el("span", {}, el("b", { text: LABEL_NAME[f.status] || f.status }), ` ${f.text}`))))
+        : el("p", { class: "hint", text: "This case has no facts yet." })),
+    field("conduct-inference", "Your reading of what this shows", inference, "Kept apart from what was observed, marked as your reading, and left out of a table unless you ask for it."));
+  const submit = el("button", { class: "btn", type: "submit", text: "Add to the log" });
+  const form = el("form", { class: "form-panel", id: "conduct-form",
+    onsubmit: async (ev) => {
+      ev.preventDefault();
+      if (submit.disabled) return;  // a second Enter or click while the first request is still out
+      err.textContent = "";
+      const need = (ok, say, node) => { if (!ok) { err.textContent = say; node.focus(); } return ok; };
+      if (!need(date.value.trim(), "Add the date it happened.", date) || !need(by.value.trim(), "Say who did it: the party or counsel.", by)
+        || !need(text.value.trim(), "Say what happened, in one sentence.", text) || !need(bears.value.trim(), "Say which rule or order it bears on.", bears)) return;
+      const body = { date: date.value.trim(), by_whom: by.value.trim(), text: text.value.trim(), bears_on: bears.value.trim() };
+      try {
+        const rows = [...sources.querySelectorAll(".conduct-source")].map(conductReadRow).filter(Boolean);
+        if (!rows.length) throw new Error(documents.length ? "Paste the exact words from the document. An entry can’t be saved without a source." : "Add documents to this case first. An entry can’t be saved without a source.");
+        body.sources = rows;
+        const warnSource = conductReadRow(warning.querySelector(".conduct-source") || el("div"));
+        if (warnedBy.value || warnedOn.value.trim() || warnSource) {
+          if (!warnedBy.value || !warnedOn.value.trim() || !warnSource) { more.setAttribute("open", ""); throw new Error("A warning needs who warned, the date, and a document with the exact words that show it."); }
+          Object.assign(body, { warned_by: warnedBy.value, warned_on: warnedOn.value.trim(), warning_sources: [warnSource] });
+        }
+        const receipt = conductReadRow(expenseSource.querySelector(".conduct-source") || el("div"));
+        if (receipt) body.expense_sources = [receipt];
+      } catch (ex) { err.textContent = ex.message; return; }
+      const optional = { sanctions_basis: sanctions.value.trim(), asked: asked.value.trim(), raised_then: raisedThen.value, raised_how: raisedHow.value.trim(),
+        delay_days: delay.value.trim(), expense: expense.value.trim(), expense_for: expenseFor.value.trim(), inference_note: inference.value.trim() };
+      for (const [k, v] of Object.entries(optional)) if (v) body[k] = v;
+      const ticked = (name) => [...form.querySelectorAll(`input[name=${name}]:checked`)].map((i) => i.value);
+      for (const [k, name] of [["routes", "conduct-route"], ["facts", "conduct-fact"], ["repeat_of", "conduct-repeat"]]) if (ticked(name).length) body[k] = ticked(name);
+      submit.disabled = true;
+      try {
+        const { entry } = await api("POST", `/cases/${c.id}/conduct`, body);
+        const unchecked = entry.sources.some((s) => s.verdict === "can't check");
+        toast(`Entry added to ${c.title}.` + (unchecked ? " One or more quotes could not be checked (the document has no readable text), so they were saved without a check." : ""));
+        if (alive()) render();  // only if this form is still the one on screen; otherwise it would wipe whatever the user moved on to
+      } catch (ex) {
+        if (alive()) err.textContent = ex.message;
+        else toast(`Couldn't add the entry to ${c.title}: ${ex.message}`);  // this form is gone, so its error line can't be seen
+      }
+      submit.disabled = false;
+    } },
+  field("conduct-date", "Date it happened", date),
+  field("conduct-by", "Who did it", by, "The party or counsel, as the record names them."),
+  field("conduct-text", "What happened", text, "One sentence, in plain words. Say what was done, not what it means."),
+  field("conduct-bears", "Rule or order it bears on", bears, "For example: Local Rule 99(a), or the order of March 3."),
+  parts.byList, parts.bearsList,
+  el("fieldset", {}, el("legend", { text: "Where is it shown?" }),
+    el("p", { class: "hint", text: "Pick the document, say where in it, and paste the exact words. Exact words from the document: copy them as they appear. Matter Kit looks them up and refuses the entry if they are not there." }),
+    documents.length ? sources : el("p", { class: "hint", text: "Add documents to this case first; then you can point to them here." }),
+    documents.length ? el("button", { class: "btn quiet", type: "button", text: "Add another source", onclick: addSource }) : null),
+  more, err, submit);
+  return form;
+}
+
 // --- deadlines ---
 function deadlineBasis(d) {
   let basis = d.confidence === "hard" ? "Firm date" : "Estimate";
   if (d.order && d.order.stated_date === d.due_date) basis = "Date stated on the order";
   return `${basis}, ${VERIFICATION[d.verification] || d.verification}`;
 }
+// --- witnesses: people who may know something, named or known only by description ---
+const WITNESS_STATUS = { unidentified: "Not yet identified", identified: "Identified", located: "Located", contacted: "Contacted",
+  interviewed: "Interviewed", declined: "Declined", unavailable: "Unavailable" };
+const WITNESS_STANCE = { friendly: "Friendly", adverse: "Adverse", neutral: "Neutral", unknown: "Stance unknown" };
+const WITNESS_FILTERS = [["open", "Still in play"], ["all", "Everyone"]];
+const WITNESS_FIELD = { name: "name", description: "description", role: "role", knowledge: "what they know", subjects: "subjects",
+  when_text: "when", stance: "stance", supports: "supports", leads: "leads", links: "facts or documents", contact: "contact details" };
+
+async function viewWitnesses(panel, c, alive) {
+  const [{ facts }, { documents }] = await Promise.all([api("GET", `/cases/${c.id}/facts`), api("GET", `/cases/${c.id}/documents`)]);
+  const heading = el("h2", { tabindex: "-1" });
+  const toggles = WITNESS_FILTERS.map(([k, name]) => el("button", { type: "button", text: name, onclick: () => { state.witnessFilter = k; draw(false); } }));
+  const bar = el("div", { class: "segmented", role: "group", "aria-label": "Show" }, toggles);
+  const list = el("ul", { class: "amend-list witness-list" });
+  const out = el("div", { "aria-live": "polite" });
+  const exportBtn = el("button", { class: "btn quiet", type: "button", text: "Draft the initial-disclosure list",
+    onclick: async () => {
+      exportBtn.disabled = true;
+      try {
+        const { markdown, warnings } = await api("GET", `/cases/${c.id}/witnesses/disclosure`);
+        if (!alive()) return;
+        clear(out).append(
+          el("p", { class: "hint", text: "Names, roles and subjects only. Contact details and your notes are left out. Review it before you serve anything." }),
+          ...warnings.map((w) => el("p", { class: "error", text: w })),
+          el("pre", { class: "witness-export", tabindex: "0", text: markdown }));
+      } catch (ex) {
+        if (alive()) clear(out).append(el("p", { class: "error", role: "alert", text: ex.message }));
+      }
+      exportBtn.disabled = false;
+    } });
+  let latest = 0;
+  const draw = async (keepFocus) => {
+    const mine = ++latest;
+    toggles.forEach((b, i) => b.setAttribute("aria-pressed", String(WITNESS_FILTERS[i][0] === state.witnessFilter)));
+    try {
+      const { witnesses } = await api("GET", `/cases/${c.id}/witnesses?status=${encodeURIComponent(state.witnessFilter)}`);
+      if (mine !== latest || !alive()) return;
+      heading.textContent = state.witnessFilter === "all" ? `Everyone (${witnesses.length})` : `Still in play (${witnesses.length})`;
+      clear(list).append(...(witnesses.length ? witnesses.map((w) => witnessItem(c, w, () => draw(true), alive))
+        : [el("li", { class: "muted", text: state.witnessFilter === "all" ? "No one has been added yet." : "No one is in play. Add someone above, or choose Everyone to see people who declined or can't be reached." })]));
+    } catch (ex) {
+      if (mine === latest && alive()) clear(list).append(el("li", { class: "error", role: "alert", text: ex.message }));
+      return;
+    }
+    if (keepFocus) heading.focus();
+  };
+  panel.append(el("section", {}, el("h2", { text: "Add a potential witness" }),
+    el("p", { class: "lede", text: "List anyone who may know something, even if you don't know their name yet. Describe them (“the driver of the blue van across the street”), say what they saw or heard, and how you might find them. Contact details stay on this computer and are never put in a list or an export." }),
+    witnessForm(c, facts, documents, alive)),
+  el("section", {}, heading, bar, list),
+  el("section", {}, el("h2", { text: "Initial disclosures" }), exportBtn, out));
+  await draw(false);
+}
+
+function witnessHistoryLine(h) {
+  const to = WITNESS_STATUS[h.to_status] || h.to_status;
+  const what = !h.from_status ? `Added as ${to}` : h.from_status !== h.to_status ? `${WITNESS_STATUS[h.from_status] || h.from_status} → ${to}` : "Updated";
+  const fields = (h.changes || []).map((ch) => WITNESS_FIELD[ch.field] || ch.field);
+  return `${what}${fields.length ? ` (${fields.join(", ")})` : ""}, by ${who(h.recorded_by)}, ${fmtWhen(h.created_at)}${h.note ? `. Note: ${h.note}` : ""}`;
+}
+
+function witnessItem(c, w, redraw, alive) {
+  const nameId = `witness-name-${w.id}`;
+  const err = el("p", { class: "error", role: "alert" });
+  const status = el("select", { id: `witness-status-${w.id}`, "aria-describedby": nameId },
+    Object.entries(WITNESS_STATUS).map(([k, name]) => el("option", { value: k, text: name, selected: k === w.status || null })));
+  const newName = el("input", { type: "text", id: `witness-newname-${w.id}`, maxlength: 200, autocomplete: "off", value: w.name || "" });
+  const lead = el("input", { type: "text", id: `witness-lead-${w.id}`, maxlength: 500, autocomplete: "off" });
+  const note = el("input", { type: "text", id: `witness-note-${w.id}`, maxlength: 500, autocomplete: "off" });
+  const contactBox = el("div");
+  const save = el("button", { class: "btn", type: "submit", text: "Save", "aria-describedby": nameId });
+  const form = el("form", { class: "witness-update",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (save.disabled) return;
+      err.textContent = "";
+      const body = { note: note.value.trim() };
+      if (status.value !== w.status) body.status = status.value;
+      if (newName.value.trim() !== (w.name || "")) body.name = newName.value.trim();
+      if (lead.value.trim()) body.leads = [lead.value.trim()];
+      save.disabled = true;
+      try {
+        await api("POST", `/cases/${c.id}/witnesses/${w.id}`, body);
+        toast(`Saved in ${c.title}.`);
+        if (alive()) await redraw();
+      } catch (ex) {
+        if (alive()) err.textContent = ex.message;
+        else toast(`Couldn't save the change in ${c.title}: ${ex.message}`);
+      }
+      save.disabled = false;
+    } },
+    el("div", { class: "field" }, el("label", { for: newName.id, text: "Name" }), newName),
+    el("div", { class: "field" }, el("label", { for: status.id, text: "Where it stands" }), status),
+    el("div", { class: "field" }, el("label", { for: lead.id, text: "Add a lead (optional)" }), lead),
+    el("div", { class: "field" }, el("label", { for: note.id, text: "Note (optional)" }), note),
+    save, err);
+  const showContact = el("button", { class: "btn quiet", type: "button", text: "Show contact details",
+    onclick: async () => {
+      try {
+        const { contact } = await api("GET", `/cases/${c.id}/witnesses/${w.id}/contact`);
+        if (alive()) clear(contactBox).append(el("p", { class: "witness-contact", text: contact || "None on file." }));
+      } catch (ex) { if (alive()) clear(contactBox).append(el("p", { class: "error", text: ex.message })); }
+    } });
+  const factLinks = w.links.facts.map((f) => el("li", {}, el("span", { class: "label", text: LABEL_NAME[f.label] || f.label || "Unknown" }), " ", f.text || ""));
+  const docLinks = w.links.documents.map((d) => el("li", { text: (d.rel_path || d.id) + (d.locator ? `, ${d.locator}` : "") }));
+  const line = (label, value) => value ? el("p", { class: "amend-reason" }, el("b", { text: `${label}: ` }), value) : null;
+  return el("li", { class: "amend witness", "data-status": w.status },
+    el("p", { class: "amend-head" },
+      el("span", { class: "amend-status", text: WITNESS_STATUS[w.status] || w.status }),
+      el("span", { class: "witness-stance", text: WITNESS_STANCE[w.stance] || w.stance }),
+      w.supports ? el("span", { class: "amend-paras", text: w.supports }) : null),
+    el("p", { class: "amend-text", id: nameId, text: w.name || `Not yet named: ${w.description || ""}` }),
+    w.name && w.description ? line("Description", w.description) : null,
+    line("Role", w.role), line("When", w.when_text), line("What they saw or heard", w.knowledge),
+    line("Subjects (for disclosures)", w.subjects),
+    w.leads.length ? el("div", {}, el("p", { class: "amend-label", text: "Leads" }), el("ul", { class: "amend-links" }, w.leads.map((l) => el("li", { text: l.text })))) : null,
+    factLinks.length ? el("div", {}, el("p", { class: "amend-label", text: "Facts" }), el("ul", { class: "amend-links" }, factLinks)) : null,
+    docLinks.length ? el("div", {}, el("p", { class: "amend-label", text: "Documents" }), el("ul", { class: "amend-links" }, docLinks)) : null,
+    w.has_contact ? el("div", {}, showContact, contactBox) : null,
+    el("p", { class: "fact-meta", text: `Added by ${who(w.created_by)}, ${fmtWhen(w.created_at)}` }),
+    el("details", { class: "amend-history" }, el("summary", { text: `History (${w.history.length})` }),
+      el("ol", {}, w.history.map((h) => el("li", { text: witnessHistoryLine(h) })))),
+    el("details", { class: "witness-edit" }, el("summary", { text: "Update" }), form));
+}
+
+function witnessForm(c, facts, documents, alive) {
+  const err = el("p", { class: "error", role: "alert" });
+  const f = {
+    name: el("input", { type: "text", id: "witness-name", maxlength: 200, autocomplete: "off" }),
+    description: el("textarea", { id: "witness-description", class: "short" }),
+    role: el("input", { type: "text", id: "witness-role", maxlength: 200, autocomplete: "off" }),
+    knowledge: el("textarea", { id: "witness-knowledge" }),
+    subjects: el("input", { type: "text", id: "witness-subjects", maxlength: 200, autocomplete: "off" }),
+    when: el("input", { type: "text", id: "witness-when", maxlength: 200, autocomplete: "off" }),
+    supports: el("input", { type: "text", id: "witness-supports", maxlength: 200, autocomplete: "off" }),
+    stance: el("select", { id: "witness-stance" }, Object.entries(WITNESS_STANCE).map(([k, name]) => el("option", { value: k, text: name, selected: k === "unknown" || null }))),
+    leads: el("textarea", { id: "witness-leads", class: "short" }),
+    contact: el("textarea", { id: "witness-contact", class: "short", autocomplete: "off" }),
+  };
+  const find = el("input", { type: "text", id: "witness-find", autocomplete: "off" });
+  const picks = facts.map((x) => ({ x, row: el("label", { class: "choice" }, el("input", { type: "checkbox", name: "witness-fact", value: x.id }),
+    el("span", {}, el("b", { text: LABEL_NAME[x.status] || x.status }), ` ${x.text}`)) }));
+  find.addEventListener("input", () => {
+    const q = find.value.trim().toLowerCase();
+    picks.forEach(({ x, row }) => { row.hidden = !!q && !x.text.toLowerCase().includes(q); });
+  });
+  const docs = el("div");
+  const addDoc = () => {
+    const row = el("div", { class: "source-row" },
+      el("select", { "aria-label": "Document" }, el("option", { value: "", text: "Pick a document…" }),
+        documents.map((d) => el("option", { value: d.id, text: d.rel_path }))),
+      el("input", { type: "text", "aria-label": "Page or place in the document", placeholder: "Page or ¶", maxlength: 200 }),
+      el("button", { class: "btn quiet", type: "button", text: "Remove", onclick: () => row.remove() }));
+    docs.append(row);
+  };
+  if (documents.length) addDoc();
+  const submit = el("button", { class: "btn", type: "submit", text: "Add to the list" });
+  const field = (input, label, hint) => el("div", { class: "field" }, el("label", { for: input.id, text: label }), input,
+    hint ? el("p", { class: "hint", text: hint }) : null);
+  const form = el("form", { class: "form-panel",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (submit.disabled) return;
+      err.textContent = "";
+      if (!f.name.value.trim() && !f.description.value.trim()) { err.textContent = "Give a name, or describe the person if you don't know the name yet."; f.name.focus(); return; }
+      submit.disabled = true;
+      try {
+        await api("POST", `/cases/${c.id}/witnesses`, {
+          name: f.name.value.trim(), description: f.description.value.trim(), role: f.role.value.trim(),
+          knowledge: f.knowledge.value.trim(), subjects: f.subjects.value.trim(), when: f.when.value.trim(),
+          supports: f.supports.value.trim(), stance: f.stance.value, contact: f.contact.value.trim(),
+          leads: f.leads.value.split("\n").map((l) => l.trim()).filter(Boolean),
+          facts: [...form.querySelectorAll("input[name=witness-fact]:checked")].map((i) => i.value),
+          documents: [...docs.querySelectorAll(".source-row")].map((r) => ({
+            document_id: r.querySelector("select").value, locator: r.querySelector("input").value.trim() })).filter((d) => d.document_id) });
+        toast(`Witness added to ${c.title}.`);
+        if (alive()) render();
+      } catch (ex) {
+        if (alive()) err.textContent = ex.message;
+        else toast(`Couldn't add the witness to ${c.title}: ${ex.message}`);
+      }
+      submit.disabled = false;
+    } },
+  field(f.name, "Name (if known)"),
+  field(f.description, "Who are they? (if there's no name yet)", "For example: the driver of the blue van parked across the street"),
+  field(f.role, "Role or affiliation (optional)", "For example: bystander, store clerk, neighbor"),
+  field(f.knowledge, "What did they see or hear? (optional)", "Your working notes. This stays in the case and is never exported."),
+  field(f.subjects, "Subjects, in one line (optional)", "What goes on the initial-disclosure list, for example: what the officers said at the corner that evening"),
+  field(f.when, "When? (optional)", "A date or a window"),
+  field(f.stance, "Likely to help, hurt or neither?"),
+  field(f.supports, "Which paragraphs or claims? (optional)", "For example: ¶¶ 12–15; Count I"),
+  field(f.leads, "Leads for finding them (optional, one per line)", "For example: the parking permit list for that block"),
+  field(f.contact, "Contact details (optional, kept on this computer only)", "Never shown in a list or put in an export. Use Show contact details on the entry to see them."),
+  el("fieldset", {}, el("legend", { text: "Facts that point to them (optional)" }),
+    facts.length ? el("div", {}, el("label", { for: "witness-find", text: "Find a fact" }), find,
+      el("div", { class: "pick-list", role: "group", "aria-label": "Facts in this case" }, picks.map((p) => p.row)))
+      : el("p", { class: "hint", text: "This case has no facts yet." })),
+  el("fieldset", {}, el("legend", { text: "Documents that mention them (optional)" }),
+    documents.length ? docs : el("p", { class: "hint", text: "Add documents to this case first; then you can point to them here." }),
+    documents.length ? el("button", { class: "btn quiet", type: "button", text: "Add another document", onclick: addDoc }) : null),
+  err, submit);
+  return form;
+}
+
+
 async function viewDeadlines(panel, c) {
   const { deadlines } = await api("GET", `/cases/${c.id}/deadlines?all=1`);
   const box = el("div", { class: "wrap" });
@@ -809,14 +1448,14 @@ async function viewBrief(panel, c) {
   const { drafts } = await api("GET", `/cases/${c.id}/drafts`);
   const out = el("div", { "aria-live": "polite" });
   if (!drafts.length) {
-    panel.append(el("section", {}, el("h2", { text: "Check a draft" }), el("p", { class: "lede", text: "There are no drafts in this case yet. Save your draft as a .txt or .md file in the Filings folder, then come back." })));
+    panel.append(el("section", {}, el("h2", { text: "Check a draft" }), el("p", { class: "lede", text: "There are no drafts in this case yet. Save your draft as a .docx, .pdf, .txt or .md file in the Filings folder, then come back." })));
     return;
   }
   // drafts usually live under Filings/; list those first and start on the first one that can be checked
   const ordered = [...drafts.filter((d) => d.path.startsWith("Filings/")), ...drafts.filter((d) => !d.path.startsWith("Filings/"))];
   const first = ordered.find((d) => d.supported);
   const pick = el("select", { id: "draft" }, ordered.map((d) => el("option", { value: d.path, disabled: !d.supported || null,
-    selected: d === first || null, text: d.supported ? d.path : `${d.path} (Word or PDF: save a .txt copy to check it)` })));
+    selected: d === first || null, text: d.supported ? d.path : `${d.path} (save a .docx or .txt copy to check it)` })));
   const mode = (v, name, help) => el("label", { class: "choice" }, el("input", { type: "radio", name: "mode", value: v, checked: v === "brief" || null }),
     el("span", {}, el("b", { text: name }), ` ${help}`));
   const form = el("form", { class: "form-panel",
@@ -831,11 +1470,12 @@ async function viewBrief(panel, c) {
       } catch (ex) { clear(out).append(el("p", { class: "error", role: "alert", text: ex.message })); }
       btn.disabled = false;
     } },
-  el("div", { class: "field" }, el("label", { for: "draft", text: "Draft" }), pick),
+  el("div", { class: "field" }, el("label", { for: "draft", text: "Draft" }), pick,
+    el("p", { class: "hint", text: "Word reports use paragraph numbers. PDF reports use pages and lines and need Poppler installed." })),
   el("fieldset", {}, el("legend", { text: "What kind of paper is it?" }),
     mode("brief", "Brief or motion", "Every factual sentence needs a cite to the record."),
     mode("complaint", "Complaint", "Allegations don't need record cites; every cite and quotation is still checked.")),
-  el("button", { class: "btn", type: "submit", text: "Check this draft" }));
+  el("button", { class: "btn", type: "submit", disabled: !first, text: "Check this draft" }));
   panel.append(el("section", {}, el("h2", { text: "Check a draft" }),
     el("p", { class: "lede", text: "Brief check looks at every cite, quotation and fact in your draft and tells you which ones aren't tied to a document in this case. Passing doesn't mean the law is right or still good law." }),
     form), el("section", {}, out));

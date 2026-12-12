@@ -29,6 +29,37 @@ Usage:
   matter.py amend list <dir> [--status open|all|proposed|approved|incorporated|dropped] [--target T]
   matter.py amend set <dir> <am_id> --status proposed|approved|incorporated|dropped [--note N]
                             [--author agent:MODEL [--directed-by PERSON]]   # appends a history row
+  matter.py witness add <dir> (--name N | --description D) [--role R] [--knowledge K] [--subjects S]
+                              [--when W] [--stance friendly|adverse|neutral|unknown] [--supports "¶¶ 12-15"]
+                              [--status S] [--fact a_ID]... [--source rel@loc]... [--lead L]... [--contact C]
+                              [--author agent:MODEL [--directed-by PERSON]]
+  matter.py witness list <dir> [--status open|all|unidentified|identified|located|contacted|interviewed|
+                               declined|unavailable] [--stance S]   # never prints contact details
+  matter.py witness show <dir> <w_id> [--contact]
+  matter.py witness set <dir> <w_id> [--status S] [--name N] [...same fields as add] [--clear-contact]
+                              [--note N] [--author agent:MODEL [--directed-by PERSON]]   # appends a history row
+  matter.py witness export <dir> [--out FILE] [--include-unidentified] [--stance S]...
+                              # initial-disclosure Markdown: names, roles, subjects; no contact details
+  matter.py conduct add <dir> --date YYYY-MM-DD --by WHO --text T --bears-on RULE_OR_ORDER
+                            --source rel@page --quote "exact words" [--source ... --quote ...]...
+                            [--sanctions-basis B] [--asked A] [--fact a_ID]...
+                            [--warned-by court|other-party --warned-on YYYY-MM-DD
+                             --warning-source rel@page --warning-quote "exact words"]
+                            [--repeat-of ce_ID]... [--raised-then yes|no|unknown] [--raised-how H]
+                            [--delay-days N] [--expense 12.50 --expense-for WHAT
+                             [--expense-source rel@page --expense-quote "exact words"]]
+                            [--route rule-11|28-usc-1927|inherent-power|local-rule|other]...
+                            [--inference NOTE]   # a person's reading; an agent cannot add one
+                            [--author agent:MODEL [--directed-by PERSON]]
+                            # log what was observed; refused unless every source's quote is in its document
+  matter.py conduct list <dir> [--status active|all|observed|raised-with-counsel|raised-with-court|ruled-on|withdrawn]
+                            [--by TEXT] [--route R] [--rule TEXT]   # oldest first; each quote checked now
+  matter.py conduct set <dir> <ce_id> --status observed|raised-with-counsel|raised-with-court|ruled-on|withdrawn
+                            [--court-action WHAT_THE_COURT_DID] [--note N]
+                            [--author human:PERSON]   # a person only; appends a history row
+  matter.py conduct export <dir> [--format md|csv] [--sort date|rule] [--status active|all|...]
+                            [--with-inference] [--out FILE] [--no-pdftotext]
+                            # a table with the line "Not a finding, and not a legal conclusion"; --out never overwrites
   matter.py deadline add <dir> --label L --due YYYY-MM-DD [--rule R] [--confidence hard|working-estimate]
                               [--verification verified-official|secondary-source|unverified]
                               [--owner ours|theirs|court]   # who must act by the date
@@ -78,13 +109,29 @@ Usage:
   matter.py courtlistener on|off|status <dir>   # on: search + case cite checks back on (asks you to type yes);
                                                 # off: both, and both stay off until a person turns them on
   matter.py courtlistener key [--forget]        # save your free CourtListener key (outside every case folder)
+  matter.py search <dir> "WORDS" [--limit N] [--court mssd,msnd] [--dockets] [--fresh] [--record-resolved]
+                       # CourtListener case law (opinions); --court narrows to court ids. --dockets searches
+                       # the docket entries courts filed (RECAP) instead: one result per entry, labelled a
+                       # docket entry, never an opinion, never source-checked; needs the key; refuses
+                       # --record-resolved. A saved answer is read back, nothing sent
+  matter.py search <dir> "WORDS" --provider vaquill [--limit N] [--court US_FED_CA5] [--state MS]
+                       [--date-from YYYY-MM-DD] [--date-to YYYY-MM-DD] [--fresh]
+                       # Vaquill case law (PAID: 4 credits a search): off until you run `consent activate <dir>
+                       # --scope vaquill` and type ACTIVATE; needs your key (`vaquill key`); 25 requests a day;
+                       # one page, never retried; --court takes Vaquill ids; refuses what Vaquill rejects
+                       # (OR, NOT, *, leading -, NEAR/n, w/n, /p, /s, over 50 words, over 3 quoted phrases)
+                       # and SSN-, email- or phone-shaped words, before sending; shows credits charged;
+                       # never offered to agents over MCP; a saved answer is read back, nothing sent
+  matter.py vaquill key [--forget]               # save your Vaquill key (outside every case folder; VAQUILL_API_KEY wins)
+  matter.py vaquill status [<dir>]               # whether a key is set and where from (never shown), and with a
+                                                 # case folder whether Vaquill search is on and today's use
   matter.py city <dir> [CODE | --clear]          # the case's city (TX-AUSTIN): city code cites that name no
                                                 # city ("Municipal Code § 12.03") are checked on Corpus
                                                 # under it; with no CODE, shows it. Sends nothing.
   matter.py city --list [TEXT]                   # Corpus city codes (matching TEXT)
-  matter.py consent decline <dir> --scope statute-lookup|cite-lookup|search|corpus-search
+  matter.py consent decline <dir> --scope statute-lookup|cite-lookup|search|corpus-search|vaquill
                                                 # turn one off for the case; it stays off
-  matter.py consent propose|activate <dir> [--scope search|cite-lookup|statute-lookup|corpus-search] [--caller ID]...
+  matter.py consent propose|activate <dir> [--scope search|cite-lookup|statute-lookup|corpus-search|vaquill] [--caller ID]...
                                                 # narrower grants; activate asks you to type ACTIVATE
   matter.py research log <dir> --source S --query Q --outcome found|nothing|blocked|not-online|paywalled|error
                        [--jurisdiction XX] [--court C] [--years 1990-2005] [--url U] [--note N] [--by NAME]
@@ -114,11 +161,12 @@ Usage:
 import argparse
 import json
 import os
+import sqlite3
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from matterkit import amendments, cases, ingest as ing, packet as pk, store  # noqa: E402
+from matterkit import amendments, cases, conduct, ingest as ing, packet as pk, store  # noqa: E402
 
 FOLDERS = cases.FOLDERS  # cmd_subcase hands these to subcase.init
 
@@ -280,6 +328,190 @@ def cmd_amend(args):
             print(f"{r['id']}: {amendments.LABELS[r['from_status']]} -> {r['status_label']} by {r['recorded_by']}")
     except (amendments.AmendmentError, subcase.SubcaseError) as e:
         sys.exit(f"refused: {e}")
+
+
+def _witness_lines(w, contact=None):
+    import textwrap
+    from matterkit import witnesses as wi
+    head = f"{w['id']} [{w['status_label']}] {w['display_name']}"
+    if w["name"] and w["description"]:
+        head += f" ({w['description']})" if "\n" not in w["description"] else ""
+    lines = [head]
+    for label, key in (("role", "role"), ("when", "when_text"), ("supports", "supports"),
+                       ("subjects", "subjects")):
+        if w[key]:
+            lines.append(f"  {label}: {w[key]}")
+    lines.append(f"  stance: {w['stance']}")
+    if w["knowledge"]:
+        lines.append(textwrap.indent("saw/heard: " + w["knowledge"], "  "))
+    for lead in w["leads"]:
+        lines.append(f"  lead: {lead['text']}")
+    for f in w["links"]["facts"]:
+        lines.append(f"  fact {f['id']} [{f['label']}]: {f['text']}")
+    for d in w["links"]["documents"]:
+        lines.append(f"  source: {d['rel_path']}" + (f"@{d['locator']}" if d["locator"] else ""))
+    if contact is not None:
+        lines.append(textwrap.indent("contact (local only): " + contact, "  "))
+    elif w["has_contact"]:
+        lines.append("  contact details on file (local only; `witness show --contact` prints them)")
+    lines.append(f"  added by {w['created_by'] or 'unrecorded'}, {w['created_at']}")
+    if len(w["history"]) > 1:
+        last = w["history"][-1]
+        moved = (f"{wi.LABELS.get(last['from_status'], last['from_status'])} -> "
+                 f"{wi.LABELS.get(last['to_status'], last['to_status'])}"
+                 if last["from_status"] != last["to_status"] else "updated")
+        note = f" — {last['note']}" if last["note"] else ""
+        lines.append(f"  last change: {moved} by {last['recorded_by']}, {last['created_at']}{note}")
+    return "\n".join(lines)
+
+
+def cmd_witness(args):
+    from matterkit import subcase, witnesses as wi
+    if args.sub in ("list", "show", "export"):  # reads: never create a store or its tables
+        try:
+            conn = store.connect_readonly(args.case_dir)
+        except FileNotFoundError as e:
+            sys.exit(str(e))
+        try:
+            if args.sub == "list":
+                items = wi.list_(conn, args.status, args.stance)
+                print("\n\n".join(_witness_lines(w) for w in items) if items else "No potential witnesses listed.")
+            elif args.sub == "show":
+                w = wi.get(conn, args.witness_id)
+                if w is None:
+                    sys.exit(f"refused: no witness with id '{args.witness_id}' in this case")
+                print(_witness_lines(w, (wi.get_contact(conn, w["id"]) or "(none on file)") if args.contact else None))
+                if len(w["history"]) > 1 or args.contact:
+                    print("  history:")
+                    for h in w["history"]:
+                        what = ", ".join(c["field"] for c in h["changes"])
+                        print(f"    {h['created_at']} {h['from_status'] or '—'} -> {h['to_status']}"
+                              f"{' (' + what + ')' if what else ''} by {h['recorded_by']}"
+                              f"{' — ' + h['note'] if h['note'] else ''}")
+            else:
+                title = os.path.basename(os.path.abspath(args.case_dir))
+                md, warnings = wi.disclosure_markdown(conn, args.include_unidentified, args.stance or None, title)
+                for w in warnings:
+                    print(f"warning: {w}", file=sys.stderr)
+                if args.out:
+                    with open(args.out, "w", encoding="utf-8") as f:
+                        f.write(md)
+                    print(f"wrote {args.out} (no contact details, no internal notes)", file=sys.stderr)
+                else:
+                    sys.stdout.write(md)
+        except wi.WitnessError as e:
+            sys.exit(f"refused: {e}")
+        finally:
+            conn.close()
+        return
+    conn = store.connect(args.case_dir)
+    try:
+        by = store.attribution(args.author, args.directed_by)
+    except ValueError as e:
+        sys.exit(f"invalid attribution: {e}")
+    try:
+        documents = [wi.resolve_source(conn, ref) for ref in args.source]
+        if args.sub == "add":
+            w = wi.add(conn, args.name, args.description, args.role, args.knowledge, args.subjects, args.when,
+                       args.stance, args.supports, args.status, args.fact, documents, args.lead, args.contact, by,
+                       matter_dir=args.case_dir)
+            print(f"{w['id']} [{w['status_label']}] {w['display_name']} by {w['created_by']}")
+        else:
+            fields = {k: v for k, v in (("name", args.name), ("description", args.description), ("role", args.role),
+                                        ("knowledge", args.knowledge), ("subjects", args.subjects),
+                                        ("when_text", args.when), ("stance", args.stance),
+                                        ("supports", args.supports)) if v is not None}
+            contact = "" if args.clear_contact else (args.contact if args.contact is not None else wi._UNSET)
+            w = wi.update(conn, args.witness_id, by, args.status, args.note, fields, args.fact, documents, args.lead,
+                          contact, matter_dir=args.case_dir)
+            last = w["history"][-1]
+            print(f"{w['id']}: {wi.LABELS[last['from_status']]} -> {w['status_label']} "
+                  f"({', '.join(c['field'] for c in last['changes']) or 'status only'}) by {last['recorded_by']}")
+    except (wi.WitnessError, subcase.SubcaseError) as e:
+        sys.exit(f"refused: {e}")
+
+
+def _conduct_store(case_dir):
+    """The read-write store of a case that already has one: the conduct log never starts a case."""
+    try:
+        return store.connect_existing(case_dir)
+    except sqlite3.OperationalError:
+        sys.exit(f"no matter store at {store.db_path(case_dir)}")
+
+
+def _write_new(path, text):
+    """Write `text` to a file that must not exist yet (not even as a dangling link)."""
+    with open(path, "x", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def cmd_conduct(args):
+    if args.sub in ("list", "export"):  # reads: never create a store or its tables
+        try:
+            conn = store.connect_readonly(args.case_dir)
+        except FileNotFoundError as e:
+            sys.exit(str(e))
+        try:
+            if args.sub == "list":
+                sys.stdout.write(conduct.render_list(conduct.list_(conn, args.case_dir, args.status, args.by,
+                                                                   args.route, args.rule)))
+                return
+            result = conduct.export(conn, args.case_dir, args.format, args.status, args.sort, args.with_inference,
+                                    use_pdftotext=not args.no_pdftotext)
+        except conduct.ConductError as e:
+            sys.exit(f"refused: {e}")
+        finally:
+            conn.close()
+        if not args.out:
+            sys.stdout.write(result["text"])
+            return
+        out = os.path.abspath(args.out)
+        summary = None
+        if result["summary_text"] is not None:
+            root, ext = os.path.splitext(out)
+            summary = f"{root}.summary{ext}"
+        for path in (out, summary):
+            if path and os.path.lexists(path):
+                sys.exit(f"refused: {path} already exists; this never replaces a file. Choose another --out or "
+                         "move the old one")
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        try:
+            _write_new(out, result["text"])
+            if summary:
+                _write_new(summary, result["summary_text"])
+        except FileExistsError as e:
+            sys.exit(f"refused: {e.filename} already exists; this never replaces a file")
+        n = result["count"]
+        print(f"wrote {n} {'entry' if n == 1 else 'entries'} to {out}"
+              + (f" and the summary to {summary}" if summary else ""))
+        return
+    try:
+        by = store.attribution(args.author, args.directed_by)
+    except ValueError as e:
+        sys.exit(f"invalid attribution: {e}")
+    conn = _conduct_store(args.case_dir)
+    from matterkit import subcase
+    try:
+        if args.sub == "add":
+            r = conduct.add(
+                conn, args.case_dir, date=args.date, by_whom=args.by, text=args.text, bears_on=args.bears_on,
+                sources=conduct.sources_from_refs(conn, args.source, args.quote),
+                sanctions_basis=args.sanctions_basis, asked=args.asked, facts=args.fact, warned_by=args.warned_by,
+                warned_on=args.warned_on,
+                warning_sources=conduct.sources_from_refs(conn, args.warning_source, args.warning_quote),
+                repeat_of=args.repeat_of, raised_then=args.raised_then, raised_how=args.raised_how,
+                delay_days=args.delay_days, expense=args.expense, expense_for=args.expense_for,
+                expense_sources=conduct.sources_from_refs(conn, args.expense_source, args.expense_quote),
+                routes=args.route, inference_note=args.inference, by=by, use_pdftotext=not args.no_pdftotext)
+            sys.stdout.write(conduct.describe_add(r))  # re-hashes a subcase's parent: references
+        else:
+            r = conduct.set_status(conn, args.entry_id, args.status, court_action=args.court_action,
+                                   note=args.note, by=by)
+            print(f"{r['id']}: {conduct.LABELS[r['from_status']]} -> {r['status_label']} by {r['recorded_by']}")
+    except (conduct.ConductError, subcase.SubcaseError) as e:
+        sys.exit(f"refused: {e}")
+    finally:
+        conn.close()
 
 
 def cmd_deadline(args):
@@ -1003,13 +1235,15 @@ def cmd_consent(args):
     --scope cite-lookup: bare case cites to the citation-lookup URL, and nothing else;
     --scope statute-lookup: bare statute and code cites to corpuslaw.us, and nothing else;
     --scope corpus-search: query_text (free text) to corpuslaw.us.
+    --scope vaquill: query_text to api.vaquill.ai (paid; 25 requests a day; never on by default, issuer only).
     search, cite-lookup and statute-lookup are on by default; decline turns a scope off for the case and
     it stays off until a person activates it (or, for search and cite-lookup, runs `courtlistener on`)."""
     import getpass
-    from matterkit import caselaw, consent
+    from matterkit import caselaw, consent, vaquill
     scopes = dict(caselaw.SCOPES)
     scopes["statute-lookup"] = caselaw.STATUTE_SCOPE
     scopes["corpus-search"] = ("corpus-search", ["corpuslaw.us"], ["query_text"], 50)
+    scopes["vaquill"] = vaquill.SCOPE
     provider, endpoints, payloads, budget = scopes[args.scope]
     if args.sub == "decline":
         if not os.path.isdir(os.path.join(args.case_dir, ".matter")):
@@ -1024,6 +1258,8 @@ def cmd_consent(args):
         print(f"staged INERT proposal for {provider} by {g['created_by']!r} "
               "(authorizes no one until human TTY activate)")
     elif args.sub == "activate":
+        if args.scope == "vaquill":
+            print(vaquill.WHAT_IS_SENT)
         try:
             # statute-lookup and search carry what their defaults carry (bare statute cites, search
             # words), so a person turning one back on opens it to every caller, as the default was,
@@ -1125,20 +1361,88 @@ def _ask_and_save_key(optional=False):
     print(f"Key saved in {where} (only you can read it; never in a case folder).")
 
 
+def cmd_vaquill(args):
+    """vaquill key|status: the Vaquill key (kept outside every case folder, never shown) and, with a case
+    folder, whether Vaquill search is on for it. Sends nothing."""
+    import getpass
+    from matterkit import credentials, vaquill
+    if args.sub == "key":
+        if args.forget:
+            print("Vaquill key removed." if credentials.forget_vaquill_key() else "No saved key.")
+            return
+        print(f"Paste your Vaquill key (it starts with vq_key_; accounts are made at {vaquill.SITE}). "
+              f"Vaquill is paid: {vaquill.COST}. Non-commercial users can ask {vaquill.CREDIT_EMAIL} for free credit.")
+        try:
+            key = getpass.getpass("key: ")
+        except (EOFError, KeyboardInterrupt):
+            key = ""
+        if not key.strip():
+            sys.exit("no key given; nothing saved")
+        try:
+            where = credentials.save_vaquill_key(key)
+        except ValueError as e:
+            sys.exit(str(e))
+        print(f"Key saved in {where} (only you can read it; never in a case folder).")
+        return
+    print(vaquill.key_status())
+    if args.case_dir:
+        if not os.path.isdir(os.path.join(args.case_dir, ".matter")):
+            sys.exit(f"refused: {args.case_dir} is not a case folder (no .matter/)")
+        print(vaquill.describe(args.case_dir))
+
+
+def _print_vaquill(rows, args, kept):
+    from matterkit import vaquill
+    print(vaquill.heading(len(rows), args.query) + kept)
+    line = vaquill.credits_line(rows.meta)
+    if line:
+        print(f"  {line}")
+    for r in rows:
+        print("\n".join("  " + x for x in vaquill.result_lines(r, 160)))
+    print(vaquill.ATTRIBUTION)
+
+
 def cmd_search(args):
     from matterkit import search as S
+    from matterkit import vaquill
     from matterkit.consent import ConsentError
+    provider = getattr(args, "provider", None) or "courtlistener-free"  # a caller that builds its own args may omit it
+    if args.dockets and args.record_resolved:
+        sys.exit("refused: --record-resolved cannot be used with --dockets: a docket entry is not an "
+                 "authority, and nothing was sent")
+    if provider == vaquill.PROVIDER and args.record_resolved:
+        sys.exit("refused: --record-resolved cannot be used with --provider vaquill: a Vaquill hit is a lead, "
+                 "not an authority, and nothing was sent")
+    filters = {k: v for k, v in (("state", getattr(args, "state", None)), ("dateFrom", getattr(args, "date_from", None)),
+                                 ("dateTo", getattr(args, "date_to", None))) if v is not None}
     try:
         rows = S.manual_search(
-            args.case_dir, args.caller, args.query, limit=args.limit,
-            auth_mode=args.auth, fresh=args.fresh)
-    except (LookupError, ConsentError, RuntimeError, ValueError) as e:
+            args.case_dir, args.caller, args.query, provider=provider, limit=args.limit,
+            auth_mode=args.auth, fresh=args.fresh, dockets=args.dockets, courts=args.court, filters=filters)
+    except (LookupError, ConsentError, ValueError) as e:
         sys.exit(f"refused: {e}")
-    saved = rows and rows[0].provenance.get("saved")
+    except RuntimeError as e:  # the provider answered with an error, or did not answer
+        hint = vaquill.suggestion(args.case_dir, args.query, args.limit, args.caller) \
+            if provider != vaquill.PROVIDER else None
+        sys.exit(f"no answer: {e}" + (f"\n{hint}" if hint else ""))
+    paid = provider == vaquill.PROVIDER
+    saved = rows.meta.get("saved") if paid else (rows and rows[0].provenance.get("saved"))
+    when = rows.meta.get("retrieved_at") if paid else (rows[0].provenance.get("retrieved_at") if rows else None)
+    kept = (f"; saved in this case {str(when)[:10]}, nothing sent"
+            + (f", no credits charged (--fresh asks again and costs {vaquill.CREDITS_PER_SEARCH} credits)" if paid
+               else " (--fresh asks again)")) if saved else ""
+    if paid:
+        _print_vaquill(rows, args, kept)
+        return
+    if args.dockets:
+        print(S.docket_heading(len(rows), args.query) + kept)
+        for r in rows:
+            print("\n".join("  " + line for line in S.docket_entry_lines(r, 160)))
+        if not rows:
+            print(f"  {S.NO_DOCKET_HITS}")
+        return
     print(f"{len(rows)} CourtListener hit(s) for {args.query!r} "
-          "(lookup only — not source-checked, not good law)"
-          + (f"; saved in this case {str(rows[0].provenance.get('retrieved_at'))[:10]}, nothing sent"
-             " (--fresh asks again)" if saved else ""))
+          "(lookup only — not source-checked, not good law)" + kept)
     for r in rows:
         print(f"  {r.citation}  {r.name}")
         print(f"    {r.provenance.get('url')}")
@@ -1365,6 +1669,125 @@ def main():
                        help="person who directed an agent author (not an approval); env MATTER_DIRECTED_BY")
     for c in commands.choices.values():
         c.set_defaults(fn=cmd_amend)
+
+    from matterkit import witnesses as wi
+    p = sub.add_parser("witness", help="Potential witnesses, named or known only by description")
+    commands = p.add_subparsers(dest="sub", required=True)
+    for action, text in (("add", "Add a potential witness (a name, or a description until the name is known)"),
+                         ("set", "Change a witness: status, fields, more leads, facts, sources or contact; "
+                                 "every change is kept in its history")):
+        c = commands.add_parser(action, help=text)
+        c.add_argument("case_dir")
+        if action == "set":
+            c.add_argument("witness_id", help="the w_... id from `witness list`")
+        c.add_argument("--name", help="the person's name, once known")
+        c.add_argument("--description", help='who they are while unnamed, e.g. "driver of the blue van across the street; name unknown"')
+        c.add_argument("--role", help="role or affiliation, e.g. 'bystander', 'store clerk'")
+        c.add_argument("--knowledge", help="what they saw or heard (kept in the case; never exported)")
+        c.add_argument("--subjects", help="one disclosure-ready line on the subjects they know about (exported)")
+        c.add_argument("--when", help="event or date window, e.g. '2025-01-01 to 2025-01-03'")
+        c.add_argument("--stance", choices=wi.STANCES, help="friendly, adverse, neutral or unknown (default unknown)")
+        c.add_argument("--supports", help='pleading paragraphs or claims, e.g. "¶¶ 12-15; Count I"')
+        c.add_argument("--status", choices=wi.STATUSES,
+                       help="default on add: identified with a name, unidentified without")
+        c.add_argument("--fact", action="append", default=[], help="a_ID of a fact that points to this person")
+        c.add_argument("--source", action="append", default=[],
+                       help="rel_path@page of a registered document; split on the last '@'")
+        c.add_argument("--lead", action="append", default=[],
+                       help="how to identify or find them, e.g. 'parking permit list for that block'")
+        c.add_argument("--contact", help="address, phone, e-mail: stored apart, local only, never listed or exported")
+        if action == "set":
+            c.add_argument("--clear-contact", action="store_true", help="remove the contact details on file")
+            c.add_argument("--note", help="why (kept in the history)")
+        c.add_argument("--author", default=os.environ.get("MATTER_AUTHOR"),
+                       help="who did the work: 'human' (default) or 'agent:<model>'; env MATTER_AUTHOR")
+        c.add_argument("--directed-by", default=os.environ.get("MATTER_DIRECTED_BY"),
+                       help="person who directed an agent author (not an approval); env MATTER_DIRECTED_BY")
+    c = commands.add_parser("list", help="Show the list (default: everyone not declined or unavailable); "
+                                         "contact details are never shown here")
+    c.add_argument("case_dir")
+    c.add_argument("--status", default="open", choices=["open", "all", *wi.STATUSES])
+    c.add_argument("--stance", choices=wi.STANCES)
+    c = commands.add_parser("show", help="One witness with its history")
+    c.add_argument("case_dir")
+    c.add_argument("witness_id")
+    c.add_argument("--contact", action="store_true", help="also print the contact details (local only)")
+    c = commands.add_parser("export", help="Markdown for initial disclosures: names, roles and subjects only")
+    c.add_argument("case_dir")
+    c.add_argument("--out", help="write to this file instead of standard output")
+    c.add_argument("--include-unidentified", action="store_true", help="also list people known only by description")
+    c.add_argument("--stance", action="append", choices=wi.STANCES, help="only these stances (repeatable)")
+    for c in commands.choices.values():
+        c.set_defaults(fn=cmd_witness)
+
+    p = sub.add_parser("conduct", help="Log what was observed about the other side's conduct, with sources",
+                       formatter_class=argparse.RawDescriptionHelpFormatter,
+                       description=conduct.NOTICE + "\n\nEach entry needs a registered document, a page or place, and the\n"
+                       "exact quote; a quote that is not in the document is refused. Every list and\nexport looks the quotes up "
+                       "again. Nothing is deleted: an entry is marked withdrawn.")
+    commands = p.add_subparsers(dest="sub", required=True)
+    c = commands.add_parser("add", help="Log one observation (refused unless every quote is in its document)")
+    c.add_argument("case_dir")
+    c.add_argument("--date", help="YYYY-MM-DD, the day it happened (required)")
+    c.add_argument("--by", help="who did it: the party or counsel, as the record names them (required)")
+    c.add_argument("--text", help="one sentence, at most 300 characters, of what was observed (required)")
+    c.add_argument("--bears-on", help='the rule or order it bears on, e.g. "Local Rule 99(a)" (required)')
+    c.add_argument("--source", action="append", default=[],
+                   help="rel_path@page of a registered document; split on the last '@' (at least one; "
+                        "a file name containing '@' and no page needs a trailing '@')")
+    c.add_argument("--quote", action="append", default=[],
+                   help="the exact words from the document; one per --source, in the same order (required)")
+    c.add_argument("--sanctions-basis", help="a possible basis, as you write it (not a finding)")
+    c.add_argument("--asked", help="what was asked for in response")
+    c.add_argument("--fact", action="append", default=[], help="a_ID of a fact in this case this relates to")
+    c.add_argument("--warned-by", choices=conduct.WARNED_BY, help="who warned the other side first")
+    c.add_argument("--warned-on", help="YYYY-MM-DD of that warning (a warning needs --warned-by, --warned-on and --warning-source)")
+    c.add_argument("--warning-source", action="append", default=[], help="rel_path@page showing the warning")
+    c.add_argument("--warning-quote", action="append", default=[], help="the exact words of the warning")
+    c.add_argument("--repeat-of", action="append", default=[], help="ce_ID of an earlier entry this repeats")
+    c.add_argument("--raised-then", choices=conduct.RAISED, help="whether it was raised at the time")
+    c.add_argument("--raised-how", help="how it was raised")
+    c.add_argument("--delay-days", help="delay in days, as you state it")
+    c.add_argument("--expense", help="dollars, like 12.50, as you state it (needs --expense-for)")
+    c.add_argument("--expense-for", help="what the expense was for")
+    c.add_argument("--expense-source", action="append", default=[], help="rel_path@page of a receipt")
+    c.add_argument("--expense-quote", action="append", default=[], help="the exact words from the receipt")
+    c.add_argument("--route", action="append", default=[], choices=conduct.ROUTES,
+                   help="what it could support: a legal judgment, not a finding (repeatable)")
+    c.add_argument("--inference", help="your reading of what it shows, kept apart from what was observed "
+                                       "(a person only; left out of an export unless asked for)")
+    c.add_argument("--no-pdftotext", action="store_true")
+    c = commands.add_parser("list", help="Show the log, oldest first, each quote checked now")
+    c.add_argument("case_dir")
+    c.add_argument("--status", default="active", choices=["active", "all", *conduct.STATUSES],
+                   help="active = everything but withdrawn (default)")
+    c.add_argument("--by", help="only entries whose actor contains this text")
+    c.add_argument("--route", choices=conduct.ROUTES, help="only entries tagged with this route")
+    c.add_argument("--rule", help="only entries whose rule or order contains this text")
+    c.add_argument("--no-pdftotext", action="store_true")
+    c = commands.add_parser("set", help="Move an entry to another status; the old status stays in its history")
+    c.add_argument("case_dir")
+    c.add_argument("entry_id", help="the ce_... id from `conduct list`")
+    c.add_argument("--status", required=True, choices=conduct.STATUSES)
+    c.add_argument("--court-action", help="what the court did (required for ruled-on unless already recorded)")
+    c.add_argument("--note", help="why (kept in the history)")
+    c = commands.add_parser("export", help="The log as a table (markdown or CSV), with the check of each quote")
+    c.add_argument("case_dir")
+    c.add_argument("--format", default="md", choices=["md", "csv"])
+    c.add_argument("--sort", default="date", choices=["date", "rule"], help="date: oldest first; rule: grouped, with a summary")
+    c.add_argument("--status", default="active", choices=["active", "all", *conduct.STATUSES],
+                   help="active = everything but withdrawn (default)")
+    c.add_argument("--with-inference", action="store_true", help="include the inference notes (left out by default)")
+    c.add_argument("--out", help="write to this file instead of the screen; never replaces a file (a CSV also "
+                                 "writes <name>.summary.csv beside it)")
+    c.add_argument("--no-pdftotext", action="store_true")
+    for c in (commands.choices["add"], commands.choices["set"]):
+        c.add_argument("--author", default=os.environ.get("MATTER_AUTHOR"),
+                       help="who did the work: 'human' (default) or 'agent:<model>'; env MATTER_AUTHOR")
+        c.add_argument("--directed-by", default=os.environ.get("MATTER_DIRECTED_BY"),
+                       help="person who directed an agent author (not an approval); env MATTER_DIRECTED_BY")
+    for c in commands.choices.values():
+        c.set_defaults(fn=cmd_conduct)
 
     p = sub.add_parser("brief"); p.add_argument("sub", choices=["check"]); p.add_argument("case_dir")
     p.add_argument("draft"); p.add_argument("--out"); p.add_argument("--no-pdftotext", action="store_true")
@@ -1640,7 +2063,7 @@ def main():
 
     p = sub.add_parser("consent"); p.add_argument("sub", choices=["propose", "activate", "decline"])
     p.add_argument("case_dir")
-    p.add_argument("--scope", choices=["search", "cite-lookup", "statute-lookup", "corpus-search"], default="search")
+    p.add_argument("--scope", choices=["search", "cite-lookup", "statute-lookup", "corpus-search", "vaquill"], default="search")
     p.add_argument("--as-user", dest="as_user", default="agent")
     p.add_argument("--issuer", default=os.environ.get("USER", "human"))
     p.add_argument("--caller", action="append", default=[])
@@ -1661,13 +2084,50 @@ def main():
     p.add_argument("--forget", action="store_true", help="key: remove the saved key")
     p.set_defaults(fn=cmd_courtlistener)
 
+    p = sub.add_parser("vaquill", help="Save your Vaquill key, or see whether Vaquill search is on (paid; sends nothing)")
+    p.add_argument("sub", choices=["key", "status"])
+    p.add_argument("case_dir", nargs="?", default=None, help="status: also say whether Vaquill search is on for this case")
+    p.add_argument("--forget", action="store_true", help="key: remove the saved key")
+    p.set_defaults(fn=cmd_vaquill)
+
     p = sub.add_parser("search"); p.add_argument("case_dir")
-    p.add_argument("query")
+    p.add_argument("query",
+                   help="words to send to CourtListener: its opinion search, or with --dockets its index of "
+                        "docket entries (RECAP). Narrow to courts with --court. With --provider vaquill, the words "
+                        "to send to Vaquill instead")
+    p.add_argument("--provider", choices=["courtlistener-free", "vaquill"], default="courtlistener-free",
+                   help="courtlistener-free (default): CourtListener, free. vaquill: Vaquill's case law search, a PAID "
+                        "service (a search costs 4 credits, an empty page too). It is off until a person runs "
+                        "`matter.py consent activate <case folder> --scope vaquill` and types ACTIVATE, needs your "
+                        "Vaquill key (`matter.py vaquill key` or VAQUILL_API_KEY), allows 25 requests a day per case, "
+                        "returns one page (--limit 1 to 100) and is never retried, so a failure cannot charge twice. "
+                        "A failed CourtListener search only suggests this command; it never runs it. "
+                        "--auth anonymous, --dockets and --record-resolved are refused with it. Output carries "
+                        "Vaquill's credit line, the credits charged, and red or yellow citator flags")
+    p.add_argument("--dockets", action="store_true",
+                   help="search the docket entries courts filed (orders, motions, notices: CourtListener's RECAP "
+                        "index) instead of opinions. One result per entry, labelled a docket entry, not an "
+                        "opinion, and never source-checked; --limit counts entries. Needs a CourtListener key. "
+                        "RECAP holds only part of what courts filed, so finding nothing is not proof an entry "
+                        "does not exist. Cannot be combined with --record-resolved")
+    p.add_argument("--state", metavar="XX", help="--provider vaquill only: two-letter state code, e.g. MS")
+    p.add_argument("--date-from", dest="date_from", metavar="YYYY-MM-DD",
+                   help="--provider vaquill only: decisions on or after this day")
+    p.add_argument("--date-to", dest="date_to", metavar="YYYY-MM-DD",
+                   help="--provider vaquill only: decisions on or before this day")
+    p.add_argument("--court", metavar="IDS",
+                   help="only these courts, as CourtListener court ids separated by commas or spaces, e.g. "
+                        "mssd,msnd (2 to 20 letters, digits, _ or -; ids can have capitals, as in txctapp13A). "
+                        "Narrows opinion search and --dockets alike. A misspelled id mixed in with good ones is "
+                        "silently ignored by CourtListener, and an id it does not know, alone, finds nothing: "
+                        "check the spelling if results look too few. With --provider vaquill, give Vaquill court ids "
+                        "instead (US_FED_CA5; CourtListener's ids are not translated)")
     p.add_argument("--caller", default=os.environ.get("USER", "human"))
-    p.add_argument("--limit", type=int, default=5)
+    p.add_argument("--limit", type=int, default=5, help="how many results (Vaquill: 1 to 100, one page)")
     p.add_argument("--auth", choices=["auto", "anonymous", "authenticated"], default="auto",
                    help="auto (default): use the saved or set CourtListener key; refuses, sending nothing, when there is none. anonymous: send without a key (CourtListener now refuses keyless search)")
-    p.add_argument("--record-resolved", action="store_true")
+    p.add_argument("--record-resolved", action="store_true",
+                   help="record each opinion found as a resolved authority (not source-checked); refused with --dockets")
     p.add_argument("--fresh", action="store_true",
                    help="ask CourtListener again instead of using this case's saved answer")
     p.set_defaults(fn=cmd_search)

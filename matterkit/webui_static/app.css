@@ -130,6 +130,11 @@ legend { font-weight: 600; margin-bottom: .4rem; padding: 0; }
 .error { color: var(--alarm); font-weight: 600; max-width: var(--measure); }
 .done { color: var(--ok); font-weight: 600; }
 
+.source-quote { grid-column: 1 / -1; }
+.source-quote textarea { min-height: 3rem; }
+.fact-dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); gap: .5rem; margin-top: .8rem; }
+.fact-dates input { width: 100%; }
+
 /* --- facts: how sure a fact is shows in its margin line --- */
 .facts { list-style: none; margin: 0; padding: 0; max-width: calc(var(--measure) + 2rem); }
 .fact { padding: .2rem 0 .2rem 1rem; margin: 0 0 1.4rem; border-left: 5px solid var(--ink); }
@@ -176,6 +181,44 @@ legend { font-weight: 600; margin-bottom: .4rem; padding: 0; }
 textarea.short { min-height: 3.5rem; }
 .choice[hidden] { display: none; }  /* the fact finder hides rows with the hidden attribute */
 .pick-list { max-height: 14rem; overflow: auto; margin-top: .4rem; padding: .3rem .7rem; max-width: var(--measure); border: 1px solid var(--control-edge); border-radius: 4px; background: var(--paper); }
+
+/* --- conduct log: one card per observation; the label and the margin line say where it stands --- */
+.conduct-list { max-width: calc(var(--measure) + 2rem); }
+.conduct-items { list-style: none; margin: 0 0 1rem; padding: 0; }
+.conduct { padding: .2rem 0 .2rem 1rem; margin: 0 0 1.6rem; border-left: 5px solid var(--ink); }
+.conduct[data-status="observed"] { border-left: 5px solid var(--ink); }
+.conduct[data-status="raised-with-counsel"] { border-left: 5px dashed var(--ink); }
+.conduct[data-status="raised-with-court"] { border-left: 6px double var(--ink); }
+.conduct[data-status="ruled-on"] { border-left: 6px solid var(--ok); }
+.conduct[data-status="withdrawn"] { border-left: 4px dotted var(--ink-2); }
+.conduct[data-status="withdrawn"] .conduct-text { color: var(--ink-2); }
+.conduct-head { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: baseline; margin: 0 0 .4rem; }
+.conduct-status { font-weight: 600; font-size: .85rem; border: 1px solid var(--ink); border-radius: 3px; padding: 0 .5rem; }
+.conduct[data-status="ruled-on"] .conduct-status { background: var(--ok); border-color: var(--ok); color: var(--paper); }
+.conduct[data-status="withdrawn"] .conduct-status { border-style: dotted; color: var(--ink-2); border-color: var(--ink-2); }
+.conduct-date { font-weight: 600; font-variant-numeric: tabular-nums; }
+.conduct-text { font-family: var(--record); font-size: 1.08rem; line-height: 1.6; margin: 0 0 .4rem; }
+.conduct-line { margin: 0 0 .35rem; max-width: var(--measure); }
+.conduct-after { color: var(--ink); }
+.conduct-inference { font-style: italic; color: var(--ink-2); }
+.conduct-label { margin: .5rem 0 .15rem; font-size: .85rem; font-weight: 600; color: var(--ink-2); }
+.conduct-sources { margin: 0 0 .4rem; padding-left: 1.1rem; font-size: .93rem; }
+.conduct-quoted { font-family: var(--record); }
+.verdict-tag { font-size: .85rem; font-weight: 600; border: 1px solid var(--ink); border-radius: 3px; padding: 0 .35rem; white-space: nowrap; }
+.verdict-tag[data-verdict="exact"] { border-color: var(--ok); color: var(--ok); }
+.verdict-tag[data-verdict="wrong page"] { border-style: dashed; }
+.verdict-tag[data-verdict="not found"] { border-color: var(--alarm); color: var(--alarm); border-width: 2px; }
+.verdict-tag[data-verdict="can't check"] { border-style: dotted; color: var(--ink-2); border-color: var(--ink-2); }
+.conduct-notice { color: var(--ink-2); font-style: italic; margin: 0 0 1rem; max-width: var(--measure); }
+.conduct-group-head { font-size: 1.05rem; margin: 1.4rem 0 .6rem; padding-bottom: .3rem; border-bottom: 1px solid var(--rule); }
+.conduct-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.conduct .field { margin: .6rem 0; }
+.conduct-source { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto; gap: .5rem; max-width: var(--measure); margin-bottom: .6rem; }
+.conduct-source textarea { grid-column: 1 / -1; max-width: none; }
+.conduct-more { margin: 0 0 1.1rem; }
+.conduct-more summary { cursor: pointer; color: var(--action); font-weight: 600; margin-bottom: .6rem; }
+input[type="date"], input[type="number"] { padding: .55rem .65rem; border: 1px solid var(--control-edge); border-radius: 4px; background: var(--surface); }
+@media (max-width: 760px) { .conduct-source { grid-template-columns: 1fr; } }
 
 /* --- documents --- */
 .drop {
@@ -232,3 +275,15 @@ tr.overdue td:first-child { color: var(--alarm); font-weight: 600; }
 .order-form [hidden] { display: none; }
 .order-form label > :is(input:not([type=checkbox]), textarea) { display: block; width: 100%; }
 @media (max-width: 760px) { .order-review { grid-template-columns: 1fr; } }
+
+.source-line { display: block; }
+.line-number { display: inline-block; min-width: 3ch; opacity: .75; user-select: none; }
+/* --- witnesses: the amendment cards' layout, with the stance beside the status --- */
+.witness[data-status="unidentified"] { border-left: 5px dashed var(--ink); }
+.witness[data-status="interviewed"] { border-left: 6px solid var(--ok); }
+.witness[data-status="declined"], .witness[data-status="unavailable"] { border-left: 4px dotted var(--ink-2); }
+.witness-stance { font-size: .85rem; color: var(--ink-2); }
+.witness-edit { margin: .4rem 0; }
+.witness-edit summary { cursor: pointer; color: var(--action); }
+.witness-contact { white-space: pre-wrap; border: 1px dashed var(--ink-2); padding: .4rem .6rem; max-width: var(--measure); }
+.witness-export { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--ink-2); padding: .6rem; max-width: var(--measure); }

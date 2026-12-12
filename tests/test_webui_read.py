@@ -4,6 +4,9 @@ Design: docs/superpowers/specs/2026-10-31-local-frontend-design.md §2, §6 task
 Run: python3 -m unittest discover -s tests -v
 """
 import os
+import shutil
+from pathlib import Path
+from unittest import mock
 import sys
 import unittest
 
@@ -118,11 +121,11 @@ class TestFacts(ServerCase):
 
 
 class TestDraftsAndBriefCheck(ServerCase):
-    def test_drafts_marks_word_files_unsupported(self):
+    def test_drafts_offers_word_files(self):
         _, _, data = self.api("GET", self.case_path("Alpha v. City", "/drafts"))
         rows = {d["path"]: d["supported"] for d in data["drafts"]}
         self.assertTrue(rows["Filings/drafts/response_v1.md"])
-        self.assertFalse(rows["Filings/drafts/response_v1.docx"])
+        self.assertTrue(rows["Filings/drafts/response_v1.docx"])
         self.assertTrue(rows["Evidence/memo.md"])
         self.assertNotIn(".matter", str(rows))
 
@@ -140,11 +143,35 @@ class TestDraftsAndBriefCheck(ServerCase):
         self.assertIn("cited or tagged sentences", data["summary"])
         self.assertTrue(data["report"])
 
-    def test_brief_check_word_file_explains(self):
+    def test_brief_check_invalid_word_file_explains(self):
         status, _, data = self.api("POST", self.case_path("Alpha v. City", "/brief-check"),
                                    {"path": "Filings/drafts/response_v1.docx"})
         self.assertEqual(status, 400)
-        self.assertIn("Plain Text", data["error"])
+        self.assertIn("Brief check refused", data["error"])
+
+    def check_binary(self, path, raw, location):
+        Path(self.alpha, path).write_bytes(raw)
+        code, _, data = self.api("POST", self.case_path("Alpha v. City", "/brief-check"), {"path": path})
+        self.assertEqual(code, 200, data)
+        self.assertIn(location, data["report"])
+
+    def test_word_report_preserves_paragraphs(self):
+        from draft_builders import docx, para
+        self.check_binary("Filings/test.docx", docx(para("The order is at Doc. 99.")), "para. 1")
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "requires Poppler")
+    def test_pdf_report_preserves_locations(self):
+        from draft_builders import text_pdf
+        self.check_binary("Filings/test.pdf", text_pdf([["The order is at Doc. 99."]]), "p. 1:1")
+
+    def test_large_binary_is_refused_before_review(self):
+        from matterkit import draftdocs, briefcheck
+        with mock.patch.object(draftdocs, "MAX_DRAFT_BYTES", 4), mock.patch.object(briefcheck, "check") as check:
+            code, _, data = self.api("POST", self.case_path("Alpha v. City", "/brief-check"),
+                                     {"path": "Filings/drafts/response_v1.docx"})
+            self.assertEqual(code, 400)
+            self.assertIn("size limit", data["error"])
+            check.assert_not_called()
 
     def test_brief_check_refuses_paths_outside_the_list(self):
         for path in ("../Beta Matter/x.md", "/etc/hosts", ".matter/matter.db", "Evidence/../../x.md", None, 3):
