@@ -201,7 +201,7 @@ def route_samples(case_id):
     out = []
     for method, pattern, _, _ in webui.ROUTES:
         pattern = pattern.replace(webui.ORDER_PAGE, webui.CASE + "/orders/" + "0" * 64 + "/1")
-        path = webui.API + pattern.replace(webui.CASE, f"/cases/{case_id}").replace(webui.ITEM, "am_000000000000")
+        path = webui.API + pattern.replace(webui.CASE, f"/cases/{case_id}").replace(webui.ITEM, "am_000000000000").replace(webui.CITEM, "ce_000000000000")
         if method == "PUT":
             path += "?folder=Evidence&name=x.txt"
         body = {"text": "x", "status": "UNKNOWN"} if method == "POST" else None

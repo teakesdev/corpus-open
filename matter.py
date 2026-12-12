@@ -29,6 +29,26 @@ Usage:
   matter.py amend list <dir> [--status open|all|proposed|approved|incorporated|dropped] [--target T]
   matter.py amend set <dir> <am_id> --status proposed|approved|incorporated|dropped [--note N]
                             [--author agent:MODEL [--directed-by PERSON]]   # appends a history row
+  matter.py conduct add <dir> --date YYYY-MM-DD --by WHO --text T --bears-on RULE_OR_ORDER
+                            --source rel@page --quote "exact words" [--source ... --quote ...]...
+                            [--sanctions-basis B] [--asked A] [--fact a_ID]...
+                            [--warned-by court|other-party --warned-on YYYY-MM-DD
+                             --warning-source rel@page --warning-quote "exact words"]
+                            [--repeat-of ce_ID]... [--raised-then yes|no|unknown] [--raised-how H]
+                            [--delay-days N] [--expense 12.50 --expense-for WHAT
+                             [--expense-source rel@page --expense-quote "exact words"]]
+                            [--route rule-11|28-usc-1927|inherent-power|local-rule|other]...
+                            [--inference NOTE]   # a person's reading; an agent cannot add one
+                            [--author agent:MODEL [--directed-by PERSON]]
+                            # log what was observed; refused unless every source's quote is in its document
+  matter.py conduct list <dir> [--status active|all|observed|raised-with-counsel|raised-with-court|ruled-on|withdrawn]
+                            [--by TEXT] [--route R] [--rule TEXT]   # oldest first; each quote checked now
+  matter.py conduct set <dir> <ce_id> --status observed|raised-with-counsel|raised-with-court|ruled-on|withdrawn
+                            [--court-action WHAT_THE_COURT_DID] [--note N]
+                            [--author human:PERSON]   # a person only; appends a history row
+  matter.py conduct export <dir> [--format md|csv] [--sort date|rule] [--status active|all|...]
+                            [--with-inference] [--out FILE] [--no-pdftotext]
+                            # a table with the line "Not a finding, and not a legal conclusion"; --out never overwrites
   matter.py deadline add <dir> --label L --due YYYY-MM-DD [--rule R] [--confidence hard|working-estimate]
                               [--verification verified-official|secondary-source|unverified]
                               [--owner ours|theirs|court]   # who must act by the date
@@ -130,11 +150,12 @@ Usage:
 import argparse
 import json
 import os
+import sqlite3
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from matterkit import amendments, cases, ingest as ing, packet as pk, store  # noqa: E402
+from matterkit import amendments, cases, conduct, ingest as ing, packet as pk, store  # noqa: E402
 
 FOLDERS = cases.FOLDERS  # cmd_subcase hands these to subcase.init
 
@@ -296,6 +317,89 @@ def cmd_amend(args):
             print(f"{r['id']}: {amendments.LABELS[r['from_status']]} -> {r['status_label']} by {r['recorded_by']}")
     except (amendments.AmendmentError, subcase.SubcaseError) as e:
         sys.exit(f"refused: {e}")
+
+
+def _conduct_store(case_dir):
+    """The read-write store of a case that already has one: the conduct log never starts a case."""
+    try:
+        return store.connect_existing(case_dir)
+    except sqlite3.OperationalError:
+        sys.exit(f"no matter store at {store.db_path(case_dir)}")
+
+
+def _write_new(path, text):
+    """Write `text` to a file that must not exist yet (not even as a dangling link)."""
+    with open(path, "x", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def cmd_conduct(args):
+    if args.sub in ("list", "export"):  # reads: never create a store or its tables
+        try:
+            conn = store.connect_readonly(args.case_dir)
+        except FileNotFoundError as e:
+            sys.exit(str(e))
+        try:
+            if args.sub == "list":
+                sys.stdout.write(conduct.render_list(conduct.list_(conn, args.case_dir, args.status, args.by,
+                                                                   args.route, args.rule)))
+                return
+            result = conduct.export(conn, args.case_dir, args.format, args.status, args.sort, args.with_inference,
+                                    use_pdftotext=not args.no_pdftotext)
+        except conduct.ConductError as e:
+            sys.exit(f"refused: {e}")
+        finally:
+            conn.close()
+        if not args.out:
+            sys.stdout.write(result["text"])
+            return
+        out = os.path.abspath(args.out)
+        summary = None
+        if result["summary_text"] is not None:
+            root, ext = os.path.splitext(out)
+            summary = f"{root}.summary{ext}"
+        for path in (out, summary):
+            if path and os.path.lexists(path):
+                sys.exit(f"refused: {path} already exists; this never replaces a file. Choose another --out or "
+                         "move the old one")
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        try:
+            _write_new(out, result["text"])
+            if summary:
+                _write_new(summary, result["summary_text"])
+        except FileExistsError as e:
+            sys.exit(f"refused: {e.filename} already exists; this never replaces a file")
+        n = result["count"]
+        print(f"wrote {n} {'entry' if n == 1 else 'entries'} to {out}"
+              + (f" and the summary to {summary}" if summary else ""))
+        return
+    try:
+        by = store.attribution(args.author, args.directed_by)
+    except ValueError as e:
+        sys.exit(f"invalid attribution: {e}")
+    conn = _conduct_store(args.case_dir)
+    from matterkit import subcase
+    try:
+        if args.sub == "add":
+            r = conduct.add(
+                conn, args.case_dir, date=args.date, by_whom=args.by, text=args.text, bears_on=args.bears_on,
+                sources=conduct.sources_from_refs(conn, args.source, args.quote),
+                sanctions_basis=args.sanctions_basis, asked=args.asked, facts=args.fact, warned_by=args.warned_by,
+                warned_on=args.warned_on,
+                warning_sources=conduct.sources_from_refs(conn, args.warning_source, args.warning_quote),
+                repeat_of=args.repeat_of, raised_then=args.raised_then, raised_how=args.raised_how,
+                delay_days=args.delay_days, expense=args.expense, expense_for=args.expense_for,
+                expense_sources=conduct.sources_from_refs(conn, args.expense_source, args.expense_quote),
+                routes=args.route, inference_note=args.inference, by=by, use_pdftotext=not args.no_pdftotext)
+            sys.stdout.write(conduct.describe_add(r))  # re-hashes a subcase's parent: references
+        else:
+            r = conduct.set_status(conn, args.entry_id, args.status, court_action=args.court_action,
+                                   note=args.note, by=by)
+            print(f"{r['id']}: {conduct.LABELS[r['from_status']]} -> {r['status_label']} by {r['recorded_by']}")
+    except (conduct.ConductError, subcase.SubcaseError) as e:
+        sys.exit(f"refused: {e}")
+    finally:
+        conn.close()
 
 
 def cmd_deadline(args):
@@ -1438,6 +1542,75 @@ def main():
                        help="person who directed an agent author (not an approval); env MATTER_DIRECTED_BY")
     for c in commands.choices.values():
         c.set_defaults(fn=cmd_amend)
+
+    p = sub.add_parser("conduct", help="Log what was observed about the other side's conduct, with sources",
+                       formatter_class=argparse.RawDescriptionHelpFormatter,
+                       description=conduct.NOTICE + "\n\nEach entry needs a registered document, a page or place, and the\n"
+                       "exact quote; a quote that is not in the document is refused. Every list and\nexport looks the quotes up "
+                       "again. Nothing is deleted: an entry is marked withdrawn.")
+    commands = p.add_subparsers(dest="sub", required=True)
+    c = commands.add_parser("add", help="Log one observation (refused unless every quote is in its document)")
+    c.add_argument("case_dir")
+    c.add_argument("--date", help="YYYY-MM-DD, the day it happened (required)")
+    c.add_argument("--by", help="who did it: the party or counsel, as the record names them (required)")
+    c.add_argument("--text", help="one sentence, at most 300 characters, of what was observed (required)")
+    c.add_argument("--bears-on", help='the rule or order it bears on, e.g. "Local Rule 99(a)" (required)')
+    c.add_argument("--source", action="append", default=[],
+                   help="rel_path@page of a registered document; split on the last '@' (at least one; "
+                        "a file name containing '@' and no page needs a trailing '@')")
+    c.add_argument("--quote", action="append", default=[],
+                   help="the exact words from the document; one per --source, in the same order (required)")
+    c.add_argument("--sanctions-basis", help="a possible basis, as you write it (not a finding)")
+    c.add_argument("--asked", help="what was asked for in response")
+    c.add_argument("--fact", action="append", default=[], help="a_ID of a fact in this case this relates to")
+    c.add_argument("--warned-by", choices=conduct.WARNED_BY, help="who warned the other side first")
+    c.add_argument("--warned-on", help="YYYY-MM-DD of that warning (a warning needs --warned-by, --warned-on and --warning-source)")
+    c.add_argument("--warning-source", action="append", default=[], help="rel_path@page showing the warning")
+    c.add_argument("--warning-quote", action="append", default=[], help="the exact words of the warning")
+    c.add_argument("--repeat-of", action="append", default=[], help="ce_ID of an earlier entry this repeats")
+    c.add_argument("--raised-then", choices=conduct.RAISED, help="whether it was raised at the time")
+    c.add_argument("--raised-how", help="how it was raised")
+    c.add_argument("--delay-days", help="delay in days, as you state it")
+    c.add_argument("--expense", help="dollars, like 12.50, as you state it (needs --expense-for)")
+    c.add_argument("--expense-for", help="what the expense was for")
+    c.add_argument("--expense-source", action="append", default=[], help="rel_path@page of a receipt")
+    c.add_argument("--expense-quote", action="append", default=[], help="the exact words from the receipt")
+    c.add_argument("--route", action="append", default=[], choices=conduct.ROUTES,
+                   help="what it could support: a legal judgment, not a finding (repeatable)")
+    c.add_argument("--inference", help="your reading of what it shows, kept apart from what was observed "
+                                       "(a person only; left out of an export unless asked for)")
+    c.add_argument("--no-pdftotext", action="store_true")
+    c = commands.add_parser("list", help="Show the log, oldest first, each quote checked now")
+    c.add_argument("case_dir")
+    c.add_argument("--status", default="active", choices=["active", "all", *conduct.STATUSES],
+                   help="active = everything but withdrawn (default)")
+    c.add_argument("--by", help="only entries whose actor contains this text")
+    c.add_argument("--route", choices=conduct.ROUTES, help="only entries tagged with this route")
+    c.add_argument("--rule", help="only entries whose rule or order contains this text")
+    c.add_argument("--no-pdftotext", action="store_true")
+    c = commands.add_parser("set", help="Move an entry to another status; the old status stays in its history")
+    c.add_argument("case_dir")
+    c.add_argument("entry_id", help="the ce_... id from `conduct list`")
+    c.add_argument("--status", required=True, choices=conduct.STATUSES)
+    c.add_argument("--court-action", help="what the court did (required for ruled-on unless already recorded)")
+    c.add_argument("--note", help="why (kept in the history)")
+    c = commands.add_parser("export", help="The log as a table (markdown or CSV), with the check of each quote")
+    c.add_argument("case_dir")
+    c.add_argument("--format", default="md", choices=["md", "csv"])
+    c.add_argument("--sort", default="date", choices=["date", "rule"], help="date: oldest first; rule: grouped, with a summary")
+    c.add_argument("--status", default="active", choices=["active", "all", *conduct.STATUSES],
+                   help="active = everything but withdrawn (default)")
+    c.add_argument("--with-inference", action="store_true", help="include the inference notes (left out by default)")
+    c.add_argument("--out", help="write to this file instead of the screen; never replaces a file (a CSV also "
+                                 "writes <name>.summary.csv beside it)")
+    c.add_argument("--no-pdftotext", action="store_true")
+    for c in (commands.choices["add"], commands.choices["set"]):
+        c.add_argument("--author", default=os.environ.get("MATTER_AUTHOR"),
+                       help="who did the work: 'human' (default) or 'agent:<model>'; env MATTER_AUTHOR")
+        c.add_argument("--directed-by", default=os.environ.get("MATTER_DIRECTED_BY"),
+                       help="person who directed an agent author (not an approval); env MATTER_DIRECTED_BY")
+    for c in commands.choices.values():
+        c.set_defaults(fn=cmd_conduct)
 
     p = sub.add_parser("brief"); p.add_argument("sub", choices=["check"]); p.add_argument("case_dir")
     p.add_argument("draft"); p.add_argument("--out"); p.add_argument("--no-pdftotext", action="store_true")

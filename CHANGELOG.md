@@ -35,7 +35,6 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   for an opinion search or the reverse; answers saved earlier still answer plain opinion searches.
   `research list` shows which kind each kit search was and which courts. Over MCP, `matter.search`
   takes `dockets` and `courts`.
-
 - **Vaquill case law search (paid, off until a person turns it on).** `matter.py search <case>
   "qualified immunity" --provider vaquill` searches [Vaquill](https://www.vaquill.ai) as a second
   source beside CourtListener, with `--court` (Vaquill's own ids, such as `US_FED_CA5`; nothing is guessed
@@ -58,6 +57,23 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   provider each search used. A CourtListener search that gets no answer prints the exact Vaquill command
   when Vaquill is on and a key is set, and never runs it. Vaquill is not offered over MCP or to the Hermes
   plugin. RFC 0001 has an amendment for the new recipient.
+- A conduct log: a per-case record of what was observed about the other side's conduct, with
+  `matter.py conduct add | list | set | export`, a **Conduct log** tab in the browser, and the MCP
+  tools `matter.conduct_add`, `matter.conduct_list` and `matter.conduct_export`. An entry cannot
+  be saved without a source: a registered document, a page or place in it and the exact quote,
+  which is looked up in the document with the timeline's check. A quote that is not in a readable
+  document refuses the entry and writes nothing; a document with no readable text is saved and
+  labelled "can't check". Nothing about a check is stored, so every list, screen and table looks
+  each quote up again. Every list and table carries the line "What was observed, with sources.
+  Not a finding, and not a legal conclusion." An entry can note an earlier warning by the court or
+  the other party (counted separately as "after a warning"), the entry it repeats, whether it was
+  raised at the time, a delay and an expense as the person states them, what it could support,
+  and the person's own inference, which an agent cannot write and a table leaves out unless asked.
+  A person moves an entry between observed, raised with counsel, raised with court, ruled on and
+  withdrawn, with who, when and why recorded; nothing is deleted. `export` writes markdown or CSV,
+  oldest first or grouped by rule with a summary for each, never replaces a file, and escapes
+  pipes, line breaks and spreadsheet formula characters. Six new tables, all additive: an older
+  case gets them on its next write and reads as empty until then. Nothing is sent over the network.
 
 ### Fixed
 

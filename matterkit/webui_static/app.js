@@ -11,13 +11,13 @@ const LABELS = [
 ];
 const LABEL_NAME = Object.fromEntries(LABELS.map(([k, name]) => [k, name]));
 const TABS = [
-  ["overview", "Overview"], ["documents", "Documents"], ["facts", "Facts"], ["amend", "Next amendment"],
+  ["overview", "Overview"], ["documents", "Documents"], ["facts", "Facts"], ["amend", "Next amendment"], ["conduct", "Conduct log"],
   ["deadlines", "Deadlines"], ["orders", "Review an order"], ["brief", "Brief check"], ["caselaw", "Case law lookups"], ["packet", "Packet"],
 ];
 const LAYER_NAMES = { "30s": "30-second view", "3min": "3-minute view", "15min": "15-minute view" };
 
 let token = null;
-const state = { session: null, cases: [], caseId: null, tab: "overview", layer: "3min", factFilter: "all", amendFilter: "open" };
+const state = { session: null, cases: [], caseId: null, tab: "overview", layer: "3min", factFilter: "all", amendFilter: "open", conductFilter: "active", conductGroup: false };
 const $ = (id) => document.getElementById(id);
 
 class ApiError extends Error {
@@ -280,7 +280,7 @@ async function render() {
   const panel = el("div");
   main.append(banner, panel);
   pastDueBanner(banner, c.id);
-  const views = { overview: viewOverview, documents: viewDocuments, facts: viewFacts, amend: viewAmend,
+  const views = { overview: viewOverview, documents: viewDocuments, facts: viewFacts, amend: viewAmend, conduct: viewConduct,
                   deadlines: viewDeadlines, orders: viewOrder, brief: viewBrief, caselaw: viewCaselaw, packet: viewPacket };
   try {
     await views[state.tab](panel, c, alive);
@@ -661,6 +661,333 @@ function amendForm(c, facts, documents, alive) {
     documents.length ? docs : el("p", { class: "hint", text: "Add documents to this case first; then you can point to them here." }),
     documents.length ? el("button", { class: "btn quiet", type: "button", text: "Add another document", onclick: addDoc }) : null),
   err, submit);
+  return form;
+}
+
+// --- conduct log: what was observed about the other side's conduct, each entry tied to a document and its exact words ---
+const CONDUCT_NOTICE = "What was observed, with sources. Not a finding, and not a legal conclusion.";
+const CONDUCT_STATUS = { observed: "Observed", "raised-with-counsel": "Raised with counsel", "raised-with-court": "Raised with court", "ruled-on": "Ruled on", withdrawn: "Withdrawn" };
+const CONDUCT_FILTERS = [["active", "Everything but withdrawn"], ["all", "Everything, including withdrawn"], ...Object.entries(CONDUCT_STATUS)];
+// What a person can do from each status: [the status it moves to, the button's words]
+const CONDUCT_ACTIONS = {
+  observed: [["raised-with-counsel", "Raised with counsel"], ["raised-with-court", "Raised with court"], ["ruled-on", "Ruled on"], ["withdrawn", "Withdraw"]],
+  "raised-with-counsel": [["raised-with-court", "Raised with court"], ["ruled-on", "Ruled on"], ["observed", "Back to observed"], ["withdrawn", "Withdraw"]],
+  "raised-with-court": [["raised-with-counsel", "Raised with counsel"], ["ruled-on", "Ruled on"], ["observed", "Back to observed"], ["withdrawn", "Withdraw"]],
+  "ruled-on": [["raised-with-counsel", "Raised with counsel"], ["raised-with-court", "Raised with court"], ["observed", "Back to observed"], ["withdrawn", "Withdraw"]],
+  withdrawn: [["observed", "Reopen"]],
+};
+const CONDUCT_ROUTES = [["rule-11", "Rule 11"], ["28-usc-1927", "28 U.S.C. § 1927"], ["inherent-power", "Inherent power"], ["local-rule", "Local rule"], ["other", "Other"]];
+// A mark beside the words, so a verdict never rests on colour alone
+const VERDICT_MARK = { "exact": "✓", "wrong page": "▲", "not found": "✕", "can't check": "?" };
+const WARNER = { "court": "court", "other-party": "other party" };
+
+async function viewConduct(panel, c, alive) {
+  const [{ facts }, { documents }] = await Promise.all([api("GET", `/cases/${c.id}/facts`), api("GET", `/cases/${c.id}/documents`)]);
+  const heading = el("h2", { tabindex: "-1" });
+  const list = el("div", { class: "conduct-list" });
+  const filter = el("select", { id: "conduct-filter" }, CONDUCT_FILTERS.map(([k, name]) => el("option", { value: k, text: name })));
+  filter.value = state.conductFilter;
+  const groupBtn = el("button", { type: "button", text: "Group by rule", onclick: () => { state.conductGroup = !state.conductGroup; paint(); } });
+  const byList = el("datalist", { id: "conduct-by-list" });
+  const bearsList = el("datalist", { id: "conduct-bears-list" });
+  const repeatBox = el("div", { class: "pick-list", role: "group", "aria-label": "Earlier entries" });
+  let shown = null, latest = 0;  // loads can finish out of order; only the newest request may touch the page
+  const checkedRepeats = () => new Set([...repeatBox.querySelectorAll("input[name=conduct-repeat]:checked")].map((i) => i.value));
+  const offerRepeats = (entries) => {
+    const keep = checkedRepeats();
+    clear(repeatBox).append(...(entries.length ? entries.map((e) => el("label", { class: "choice" },
+      el("input", { type: "checkbox", name: "conduct-repeat", value: e.id, checked: keep.has(e.id) }),
+      el("span", {}, el("b", { text: fmtDate(e.date) }), ` ${e.text}`)))
+      : [el("p", { class: "hint", text: "Nothing logged yet to repeat." })]));
+  };
+  const paint = () => {
+    if (!shown) return;
+    groupBtn.setAttribute("aria-pressed", String(state.conductGroup));
+    heading.textContent = `Entries (${shown.conduct.length})`;
+    const redraw = () => draw(true);
+    const items = (entries) => el("ul", { class: "conduct-items" }, entries.map((e) => conductItem(c, e, redraw, alive)));
+    if (!shown.conduct.length) {
+      clear(list).append(el("p", { class: "muted", text: state.conductFilter === "active" || state.conductFilter === "all"
+        ? "Nothing has been logged yet. Use the form above to add what you have seen, with the document and the exact words that show it."
+        : "No entries have this status." }));
+      return;
+    }
+    if (!state.conductGroup) { clear(list).append(items(shown.conduct)); return; }
+    const byId = new Map(shown.conduct.map((e) => [e.id, e]));
+    clear(list).append(...shown.groups.flatMap((g) => [
+      el("h3", { class: "conduct-group-head" }, el("span", { text: g.heading }), " ", el("span", { class: "muted", text: conductSummary(g) })),
+      items(g.entry_ids.map((id) => byId.get(id)).filter(Boolean))]));
+  };
+  const draw = async (keepFocus) => {
+    const mine = ++latest;
+    try {
+      const data = await api("GET", `/cases/${c.id}/conduct?status=${encodeURIComponent(state.conductFilter)}`);
+      if (mine !== latest || !alive()) return;  // a newer load, or this view is gone
+      shown = data;
+      clear(byList).append(...data.suggestions.by_whom.map((v) => el("option", { value: v })));
+      clear(bearsList).append(...data.suggestions.bears_on.map((v) => el("option", { value: v })));
+      if (state.conductFilter === "active" || state.conductFilter === "all") offerRepeats(data.conduct.filter((e) => e.status !== "withdrawn"));
+      paint();
+    } catch (ex) {
+      if (mine === latest && alive()) clear(list).append(el("p", { class: "error", role: "alert", text: ex.message }));
+      return;
+    }
+    if (keepFocus) heading.focus();  // the button that was pressed is gone; keep the keyboard in this part of the page
+  };
+  filter.addEventListener("change", () => { state.conductFilter = filter.value; draw(false); });
+
+  // the table: what is shown now, as a file
+  const format = el("select", { id: "conduct-format" }, el("option", { value: "md", text: "Markdown (reads in any text editor)" }), el("option", { value: "csv", text: "Spreadsheet (CSV)" }));
+  const withInference = el("input", { type: "checkbox", id: "conduct-with-inference" });
+  const dlErr = el("p", { class: "error conduct-download-error", role: "alert" });
+  const dlBtn = el("button", { class: "btn quiet", type: "button", text: "Download table" });
+  const saveFile = (name, text, type) => {
+    const url = URL.createObjectURL(new Blob([text.endsWith("\n") ? text : text + "\n"], { type }));
+    el("a", { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  dlBtn.addEventListener("click", async () => {
+    if (dlBtn.disabled) return;
+    dlErr.textContent = "";
+    dlBtn.disabled = true;
+    const query = `format=${format.value}&sort=${state.conductGroup ? "rule" : "date"}&status=${encodeURIComponent(state.conductFilter)}${withInference.checked ? "&with_inference=1" : ""}`;
+    try {
+      const table = await api("GET", `/cases/${c.id}/conduct/export?${query}`);
+      if (!alive()) { toast(`The table for ${c.title} arrived after you left it, so it was not saved. Choose Download table again.`); return; }
+      const type = table.format === "csv" ? "text/csv" : "text/markdown";
+      saveFile(table.filename, table.text, type);
+      if (table.summary_text) saveFile(table.filename.replace(/\.csv$/, ".summary.csv"), table.summary_text, type);
+      toast(`Saved the table of ${plural(table.count, "entry", "entries")} from ${c.title}.`);
+    } catch (ex) {
+      if (alive()) dlErr.textContent = ex.message;
+      else toast(`Couldn't make the table for ${c.title}: ${ex.message}`);  // this view is gone, so its error line can't be seen
+    }
+    dlBtn.disabled = false;
+  });
+
+  panel.append(el("section", {}, el("h2", { text: "Add what was observed" }),
+    el("p", { class: "lede", text: "Log one thing the other side did, with the document that shows it. An entry can’t be saved without a source: a document in this case, where in it, and the exact words. Matter Kit looks the words up in the document and refuses the entry if they are not there. This is a record of what was observed. It is not a finding, and it does not say that anyone broke a rule." }),
+    conductForm(c, facts, documents, { byList, bearsList, repeatBox }, alive)),
+  el("section", {}, heading,
+    el("p", { class: "conduct-notice", text: CONDUCT_NOTICE }),
+    el("div", { class: "row" },
+      el("div", { class: "field" }, el("label", { for: "conduct-filter", text: "Show" }), filter),
+      el("div", { class: "segmented", role: "group", "aria-label": "Layout" }, groupBtn)),
+    el("div", { class: "row" },
+      el("div", { class: "field" }, el("label", { for: "conduct-format", text: "Table format" }), format),
+      el("div", { class: "field" }, el("label", { class: "choice" }, withInference, el("span", { text: "Include my inference notes (left out unless you ask)" }))),
+      el("div", { class: "field" }, dlBtn)),
+    dlErr, list));
+  await draw(false);
+}
+
+function conductSummary(g) {
+  const span = g.first === g.last ? fmtDate(g.first) : `${fmtDate(g.first)} to ${fmtDate(g.last)}`;
+  const a = g.after_warning;
+  return [`${plural(g.count, "entry", "entries")}, ${span}`, `after a warning: ${a.total} (court ${a.court}, other party ${a.other_party})`,
+    g.delay_days > 0 ? `delay as stated: ${plural(g.delay_days, "day", "days")}` : null,
+    g.expense_cents > 0 ? `expense as stated: $${g.expense}` : null].filter(Boolean).join("; ");
+}
+
+function conductSource(s) {
+  const note = s.note || (s.verdict === "wrong page" && s.where ? `the words are at ${s.where}` : "");
+  return el("li", {}, `${s.rel_path || "A document no longer in this case"}, ${s.locator}: `, el("span", { class: "conduct-quoted", text: `“${s.quote}”` }), " ",
+    el("span", { class: "verdict-tag", "data-verdict": s.verdict, text: `${VERDICT_MARK[s.verdict] || "•"} ${s.verdict}` }),
+    note ? el("span", { class: "muted", text: ` ${note}` }) : null);
+}
+
+function conductItem(c, e, redraw, alive) {
+  const textId = `conduct-item-${e.id}`;
+  const note = el("input", { type: "text", id: `conduct-note-${e.id}`, maxlength: 500, autocomplete: "off" });
+  const courtAction = e.status === "withdrawn" ? null : el("input", { type: "text", name: "conduct-court-action", id: `conduct-court-${e.id}`, maxlength: 300, autocomplete: "off" });
+  const err = el("p", { class: "error", role: "alert" });
+  const actions = el("div", { class: "conduct-actions" });
+  actions.append(...(CONDUCT_ACTIONS[e.status] || []).map(([to, name]) => el("button", {
+    class: to === "withdrawn" ? "btn quiet" : "btn", type: "button", text: name, "aria-describedby": textId,
+    onclick: async () => {
+      const buttons = [...actions.querySelectorAll("button")];
+      if (buttons.some((b) => b.disabled)) return;  // one click, one change
+      err.textContent = "";
+      const action = courtAction ? courtAction.value.trim() : "";
+      if (to === "ruled-on" && !action && !e.court_action) { err.textContent = "Say what the court did before marking this ruled on."; courtAction.focus(); return; }
+      buttons.forEach((b) => { b.disabled = true; });
+      const label = CONDUCT_STATUS[to] || to;
+      const sent = { status: to, note: note.value.trim() };
+      if (action) sent.court_action = action;
+      try {
+        await api("POST", `/cases/${c.id}/conduct/${e.id}/status`, sent);
+        toast(`Marked ${label} in ${c.title}.`);
+        if (alive()) await redraw();  // only if this list is still the one on screen
+      } catch (ex) {
+        if (alive()) {
+          err.textContent = ex.message;
+          buttons.forEach((b) => { b.disabled = false; });
+        } else toast(`Couldn't mark the entry ${label} in ${c.title}: ${ex.message}`);  // this list is gone, so its error line can't be seen
+      }
+    } })));
+  const kind = (r) => WARNER[r] || r;
+  const sourcesOf = (role) => e.sources.filter((s) => s.role === role);
+  const lines = [];
+  if (e.warned) lines.push(el("div", {}, el("p", { class: "conduct-label", text: `Warned by the ${kind(e.warned.by)} on ${fmtDate(e.warned.on)}` }),
+    el("ul", { class: "conduct-sources" }, sourcesOf("warning").map(conductSource))));
+  const facts = e.facts.map((f) => el("li", {}, el("span", { class: "label", text: LABEL_NAME[f.label] || f.label || "Unknown" }), " ", f.text || ""));
+  return el("li", { class: "conduct", "data-status": e.status },
+    el("p", { class: "conduct-head" },
+      el("span", { class: "conduct-status", text: CONDUCT_STATUS[e.status] || e.status }),
+      el("span", { class: "conduct-date", text: fmtDate(e.date) }),
+      el("span", { class: "conduct-by", text: e.by }),
+      el("span", { class: "muted", text: e.id })),
+    el("p", { class: "conduct-text", id: textId, text: e.text }),
+    el("p", { class: "conduct-line" }, el("b", { text: "Rule or order: " }), e.bears_on),
+    e.after_warning ? el("p", { class: "conduct-line conduct-after" }, el("b", { text: `After the ${kind(e.after_warning.by)}’s warning of ${fmtDate(e.after_warning.on)}` })) : null,
+    el("div", {}, el("p", { class: "conduct-label", text: "Source check" }), el("ul", { class: "conduct-sources" }, sourcesOf("event").map(conductSource))),
+    ...lines,
+    ...e.repeats.map((r) => el("p", { class: "conduct-line", text: `Repeat of ${r.id}: ${fmtDate(r.date)}, ${r.text}` })),
+    e.raised_then !== "unknown" ? el("p", { class: "conduct-line", text: `Raised at the time: ${e.raised_then}${e.raised_how ? ` (${e.raised_how})` : ""}` }) : null,
+    e.delay_days != null ? el("p", { class: "conduct-line", text: `Delay: ${plural(e.delay_days, "day", "days")} (as stated by the person)` }) : null,
+    e.expense ? el("div", {}, el("p", { class: "conduct-line", text: `Expense: $${e.expense.amount} for ${e.expense.for} (as stated by the person)` }),
+      sourcesOf("expense").length ? el("ul", { class: "conduct-sources" }, sourcesOf("expense").map(conductSource)) : null) : null,
+    e.routes.length ? el("p", { class: "conduct-line", text: `Could support (a legal judgment, not a finding): ${e.routes.map((r) => r.label).join(", ")}` }) : null,
+    e.sanctions_basis ? el("p", { class: "conduct-line", text: `Possible sanctions basis: ${e.sanctions_basis}` }) : null,
+    e.asked ? el("p", { class: "conduct-line", text: `Asked: ${e.asked}` }) : null,
+    e.court_action ? el("p", { class: "conduct-line", text: `Court did: ${e.court_action}` }) : null,
+    e.inference_note ? el("p", { class: "conduct-line conduct-inference", text: `Inference (not an observed fact): ${e.inference_note}` }) : null,
+    facts.length ? el("div", {}, el("p", { class: "conduct-label", text: "Facts it relates to" }), el("ul", { class: "amend-links" }, facts)) : null,
+    el("p", { class: "fact-meta", text: `Added by ${who(e.created_by)}, ${fmtWhen(e.created_at)}` }),
+    el("details", { class: "amend-history" }, el("summary", { text: `History (${e.history.length})` }),
+      el("ol", {}, e.history.map((h) => el("li", { text: conductHistoryLine(h) })))),
+    el("div", { class: "field" }, el("label", { for: note.getAttribute("id"), text: "Note (optional)" }), note),
+    courtAction ? el("div", { class: "field" }, el("label", { for: courtAction.getAttribute("id"), text: "What the court did (needed for “Ruled on”)" }), courtAction) : null,
+    actions, err);
+}
+
+function conductHistoryLine(h) {
+  const to = CONDUCT_STATUS[h.to_status] || h.to_status;
+  const what = h.from_status ? `${CONDUCT_STATUS[h.from_status] || h.from_status} → ${to}` : `Added as ${to}`;
+  return `${what}, by ${who(h.recorded_by)}, ${fmtWhen(h.created_at)}${h.court_action ? `. The court: ${h.court_action}` : ""}${h.note ? `. Note: ${h.note}` : ""}`;
+}
+
+// One source: the document, where in it, and the exact words. The words are required unless the row is an optional one.
+function conductSourceRow(documents, { required, onRemove }) {
+  return el("div", { class: "conduct-source" },
+    el("select", { "aria-label": "Document" }, el("option", { value: "", text: "Pick a document…" }), documents.map((d) => el("option", { value: d.id, text: d.rel_path }))),
+    el("input", { type: "text", "aria-label": "Page or place in the document", placeholder: "Page or ¶, for example p. 4", maxlength: 200, autocomplete: "off" }),
+    el("textarea", { class: "conduct-quote short", "aria-label": "Exact words from the document", placeholder: "Paste the exact words from the document", required: required ? true : null }),
+    onRemove ? el("button", { class: "btn quiet", type: "button", text: "Remove", onclick: onRemove }) : null);
+}
+
+// -> {document_id, locator, quote} for a filled row, null for an untouched one; throws a sentence for a half-filled one
+function conductReadRow(row) {
+  const document_id = row.querySelector("select").value;
+  const locator = row.querySelector("input").value.trim();
+  const quote = row.querySelector("textarea").value.trim();
+  if (!document_id && !locator && !quote) return null;
+  if (!document_id) throw new Error("Pick the document this comes from.");
+  if (!locator) throw new Error("Say where in the document: a page, a line or a paragraph.");
+  if (!quote) throw new Error("Paste the exact words from the document. An entry can’t be saved without them.");
+  return { document_id, locator, quote };
+}
+
+function conductForm(c, facts, documents, parts, alive) {
+  const err = el("p", { class: "error", role: "alert" });
+  const field = (id, label, control, hint) => el("div", { class: "field" }, el("label", { for: id, text: label }), control, hint ? el("p", { class: "hint", text: hint }) : null);
+  const date = el("input", { type: "date", id: "conduct-date", required: true });
+  const by = el("input", { type: "text", id: "conduct-by", list: "conduct-by-list", maxlength: 200, autocomplete: "off" });
+  const text = el("textarea", { id: "conduct-text", class: "short", maxlength: 300, required: true });
+  const bears = el("input", { type: "text", id: "conduct-bears", list: "conduct-bears-list", maxlength: 200, autocomplete: "off" });
+  const sources = el("div", { id: "conduct-sources" });
+  const addSource = () => {
+    const row = conductSourceRow(documents, { required: true, onRemove: () => { if (sources.querySelectorAll(".conduct-source").length > 1) row.remove(); } });
+    sources.append(row);
+  };
+  if (documents.length) addSource();
+  const sanctions = el("input", { type: "text", id: "conduct-sanctions", maxlength: 300, autocomplete: "off" });
+  const asked = el("input", { type: "text", id: "conduct-asked", maxlength: 300, autocomplete: "off" });
+  const warnedBy = el("select", { id: "conduct-warned-by" }, el("option", { value: "", text: "No warning" }),
+    el("option", { value: "court", text: "The court warned them" }), el("option", { value: "other-party", text: "The other party warned them" }));
+  const warnedOn = el("input", { type: "date", id: "conduct-warned-on" });
+  const warning = el("div", { id: "conduct-warning-source" });
+  const expenseSource = el("div", { id: "conduct-expense-source" });
+  if (documents.length) {
+    warning.append(conductSourceRow(documents, { required: false }));
+    expenseSource.append(conductSourceRow(documents, { required: false }));
+  }
+  const raisedThen = el("select", { id: "conduct-raised-then" }, el("option", { value: "", text: "Not stated" }),
+    el("option", { value: "yes", text: "Yes" }), el("option", { value: "no", text: "No" }));
+  const raisedHow = el("input", { type: "text", id: "conduct-raised-how", maxlength: 300, autocomplete: "off" });
+  const delay = el("input", { type: "text", id: "conduct-delay", inputmode: "numeric", autocomplete: "off" });
+  const expense = el("input", { type: "text", id: "conduct-expense", inputmode: "decimal", autocomplete: "off" });
+  const expenseFor = el("input", { type: "text", id: "conduct-expense-for", maxlength: 300, autocomplete: "off" });
+  const inference = el("textarea", { id: "conduct-inference", class: "short" });
+  const more = el("details", { class: "conduct-more" }, el("summary", { text: "More detail (optional)" }),
+    field("conduct-sanctions", "Possible sanctions basis", sanctions, "A basis you think might apply, in your words. It is kept as your note, not as a finding."),
+    field("conduct-asked", "What you asked for in response", asked),
+    el("fieldset", {}, el("legend", { text: "An earlier warning" }),
+      el("p", { class: "hint", text: "If the court or the other party had already warned them about this, say who, when, and show it in a document. All three are needed." }),
+      field("conduct-warned-by", "Who warned them", warnedBy), field("conduct-warned-on", "Date of the warning", warnedOn),
+      el("div", { class: "field" }, el("p", { class: "conduct-label", text: "Where the warning is shown" }), warning)),
+    el("fieldset", {}, el("legend", { text: "Repeats" }),
+      el("p", { class: "hint", text: "Is this the same thing they did before? Tick the earlier entries." }), parts.repeatBox),
+    field("conduct-raised-then", "Was it raised at the time?", raisedThen), field("conduct-raised-how", "How it was raised", raisedHow),
+    field("conduct-delay", "Delay, in days (as you state it)", delay), field("conduct-expense", "Expense, in dollars (as you state it)", expense, "For example 12.50. Needs what it was for."),
+    field("conduct-expense-for", "What the expense was for", expenseFor),
+    el("div", { class: "field" }, el("p", { class: "conduct-label", text: "Receipt or proof of the expense" }), expenseSource),
+    el("fieldset", {}, el("legend", { text: "What this could support (a legal judgment, not a finding)" }),
+      CONDUCT_ROUTES.map(([k, name]) => el("label", { class: "choice" }, el("input", { type: "checkbox", name: "conduct-route", value: k }), el("span", { text: name })))),
+    el("fieldset", {}, el("legend", { text: "Facts it relates to" }),
+      facts.length ? el("div", { class: "pick-list", role: "group", "aria-label": "Facts in this case" }, facts.map((f) =>
+        el("label", { class: "choice" }, el("input", { type: "checkbox", name: "conduct-fact", value: f.id }), el("span", {}, el("b", { text: LABEL_NAME[f.status] || f.status }), ` ${f.text}`))))
+        : el("p", { class: "hint", text: "This case has no facts yet." })),
+    field("conduct-inference", "Your reading of what this shows", inference, "Kept apart from what was observed, marked as your reading, and left out of a table unless you ask for it."));
+  const submit = el("button", { class: "btn", type: "submit", text: "Add to the log" });
+  const form = el("form", { class: "form-panel", id: "conduct-form",
+    onsubmit: async (ev) => {
+      ev.preventDefault();
+      if (submit.disabled) return;  // a second Enter or click while the first request is still out
+      err.textContent = "";
+      const need = (ok, say, node) => { if (!ok) { err.textContent = say; node.focus(); } return ok; };
+      if (!need(date.value.trim(), "Add the date it happened.", date) || !need(by.value.trim(), "Say who did it: the party or counsel.", by)
+        || !need(text.value.trim(), "Say what happened, in one sentence.", text) || !need(bears.value.trim(), "Say which rule or order it bears on.", bears)) return;
+      const body = { date: date.value.trim(), by_whom: by.value.trim(), text: text.value.trim(), bears_on: bears.value.trim() };
+      try {
+        const rows = [...sources.querySelectorAll(".conduct-source")].map(conductReadRow).filter(Boolean);
+        if (!rows.length) throw new Error(documents.length ? "Paste the exact words from the document. An entry can’t be saved without a source." : "Add documents to this case first. An entry can’t be saved without a source.");
+        body.sources = rows;
+        const warnSource = conductReadRow(warning.querySelector(".conduct-source") || el("div"));
+        if (warnedBy.value || warnedOn.value.trim() || warnSource) {
+          if (!warnedBy.value || !warnedOn.value.trim() || !warnSource) { more.setAttribute("open", ""); throw new Error("A warning needs who warned, the date, and a document with the exact words that show it."); }
+          Object.assign(body, { warned_by: warnedBy.value, warned_on: warnedOn.value.trim(), warning_sources: [warnSource] });
+        }
+        const receipt = conductReadRow(expenseSource.querySelector(".conduct-source") || el("div"));
+        if (receipt) body.expense_sources = [receipt];
+      } catch (ex) { err.textContent = ex.message; return; }
+      const optional = { sanctions_basis: sanctions.value.trim(), asked: asked.value.trim(), raised_then: raisedThen.value, raised_how: raisedHow.value.trim(),
+        delay_days: delay.value.trim(), expense: expense.value.trim(), expense_for: expenseFor.value.trim(), inference_note: inference.value.trim() };
+      for (const [k, v] of Object.entries(optional)) if (v) body[k] = v;
+      const ticked = (name) => [...form.querySelectorAll(`input[name=${name}]:checked`)].map((i) => i.value);
+      for (const [k, name] of [["routes", "conduct-route"], ["facts", "conduct-fact"], ["repeat_of", "conduct-repeat"]]) if (ticked(name).length) body[k] = ticked(name);
+      submit.disabled = true;
+      try {
+        const { entry } = await api("POST", `/cases/${c.id}/conduct`, body);
+        const unchecked = entry.sources.some((s) => s.verdict === "can't check");
+        toast(`Entry added to ${c.title}.` + (unchecked ? " One or more quotes could not be checked (the document has no readable text), so they were saved without a check." : ""));
+        if (alive()) render();  // only if this form is still the one on screen; otherwise it would wipe whatever the user moved on to
+      } catch (ex) {
+        if (alive()) err.textContent = ex.message;
+        else toast(`Couldn't add the entry to ${c.title}: ${ex.message}`);  // this form is gone, so its error line can't be seen
+      }
+      submit.disabled = false;
+    } },
+  field("conduct-date", "Date it happened", date),
+  field("conduct-by", "Who did it", by, "The party or counsel, as the record names them."),
+  field("conduct-text", "What happened", text, "One sentence, in plain words. Say what was done, not what it means."),
+  field("conduct-bears", "Rule or order it bears on", bears, "For example: Local Rule 99(a), or the order of March 3."),
+  parts.byList, parts.bearsList,
+  el("fieldset", {}, el("legend", { text: "Where is it shown?" }),
+    el("p", { class: "hint", text: "Pick the document, say where in it, and paste the exact words. Exact words from the document: copy them as they appear. Matter Kit looks them up and refuses the entry if they are not there." }),
+    documents.length ? sources : el("p", { class: "hint", text: "Add documents to this case first; then you can point to them here." }),
+    documents.length ? el("button", { class: "btn quiet", type: "button", text: "Add another source", onclick: addSource }) : null),
+  more, err, submit);
   return form;
 }
 
