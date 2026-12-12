@@ -272,7 +272,7 @@ def extract_pdf(path: str) -> DocumentText:
 
 
 def _page_digest(sha, pages):
-    """Bind ordered text (including blank positions) to the document and reader."""
+    """Bind ordered text (including blank positions) to the document and extraction format."""
     digest = hashlib.sha256(b"poppler-v1\0" + sha.encode())
     for text in pages:
         digest.update(hashlib.sha256(text.encode()).digest())

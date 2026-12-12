@@ -906,14 +906,18 @@ def _extract_snapshot(path, expected):
 
 def cmd_pages(args):
     """Index physical PDF pages, text files and structural DOCX blocks."""
+    import sqlite3
     from matterkit import extract, ingest
     conn = store.connect(args.case_dir)
     files = {r["rel_path"]: r["sha256"] for r in conn.execute("SELECT rel_path, sha256 FROM documents")
              if not r["rel_path"].startswith("parent:")}
     if args.path:
-        rel = os.path.relpath(args.path, args.case_dir) if os.path.isabs(args.path) else os.path.normpath(args.path)
+        candidate = ingest.resolve_in_matter(args.path, args.case_dir)
+        if candidate is None or not os.path.isfile(candidate):
+            raise SystemExit("Cannot index a missing file or a path outside the case folder.")
+        rel = ingest.to_rel_path(candidate, args.case_dir)
         if rel not in files:
-            print(f"{rel} is not registered. Extraction alone does not register evidence.", file=sys.stderr)
+            print(f"{rel} is not registered. Any extracted text will be indexed by content hash only.", file=sys.stderr)
         files = {rel: files.get(rel)}
     total_ok = total_fail = refused = 0
     for rel, expected in files.items():
@@ -923,7 +927,19 @@ def cmd_pages(args):
                     or not ingest.is_within_matter(os.path.realpath(path), os.path.realpath(args.case_dir))):
                 raise ValueError("missing or outside the case folder. Check the case-relative path and registration.")
             sha, doc = _extract_snapshot(path, expected)
-        except (ValueError, OSError) as exc:
+            if sha is not None:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if doc.locator_scheme == extract.LOCATOR_SCHEME_DOCX:
+                        conn.execute("DELETE FROM document_blocks WHERE document_sha256=?", (sha,))
+                        extract.record_blocks(conn, sha, doc)
+                    elif doc.status != "extracted" and extract.cached_pdf_pages(conn, sha):
+                        total_fail += 1
+                        print(f"⚠ {rel}: {doc.reason} Kept existing verified page index.")
+                        continue
+                    else:
+                        extract.record_pages(conn, sha, doc)
+        except (ValueError, OSError, sqlite3.OperationalError) as exc:
             refused += 1
             print(f"Cannot index {rel}: {exc}", file=sys.stderr)
             continue
@@ -932,9 +948,6 @@ def cmd_pages(args):
             print(f"✗ {rel}: {doc.reason}")
             continue
         if doc.locator_scheme == extract.LOCATOR_SCHEME_DOCX:
-            with conn:
-                conn.execute("DELETE FROM document_blocks WHERE document_sha256=?", (sha,))
-                extract.record_blocks(conn, sha, doc)
             name = os.path.basename(path)
             if doc.status == "extracted":
                 total_ok += len(doc.blocks)
@@ -951,13 +964,6 @@ def cmd_pages(args):
                 print(f"✗ {name}: extraction failed (0 block(s))")
                 print(f"   ⚠ {doc.reason}")
             continue
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
-            if doc.status != "extracted" and extract.cached_pdf_pages(conn, sha):
-                total_fail += 1
-                print(f"⚠ {rel}: {doc.reason} Kept existing verified page index.")
-                continue
-            extract.record_pages(conn, sha, doc)
         for pg in doc.pages:
             if pg.status == "extracted":
                 total_ok += 1

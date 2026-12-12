@@ -1117,7 +1117,7 @@ class Report:
                f"- Draft: `{self.draft_path}` · sha256 `{self.draft_sha256}`",
                f"- Matter: `{os.path.abspath(self.matter_dir)}` · store opened read-only",
                f"- Docket map: `{self.docket_path}` " + (f"sha256 `{self.docket_sha}`" if self.docket_sha else "(none)"),
-               f"- PDF text: {self.pdftotext_version or 'not used (PDF quotes without a text copy are unchecked)'}",
+               f"- PDF text: {self.pdftotext_version or 'pdftotext not run here. Verified indexes and registered text copies can still be used.'}",
                f"- Mode: {self.mode}" + (" (allegations need no record cite; uncited sentences and alleged "
                                          "quotations are not flagged; every cite, authority and sourced quotation is "
                                          "still checked)" if self.mode == "complaint" else

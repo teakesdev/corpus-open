@@ -341,7 +341,7 @@ def connect_readonly(matter_dir: str) -> sqlite3.Connection:
 def _migrate(conn: sqlite3.Connection) -> None:
     """Backward-compatible migrations for stores created before v0.2 (RFC 0001)."""
     cols = [r[1] for r in conn.execute("PRAGMA table_info(pdf_page_sets)")]
-    if cols and "reader" not in cols:
+    if cols and "reader" not in cols:  # pre-release indexes without a recorded Poppler version
         conn.execute("ALTER TABLE pdf_page_sets ADD COLUMN reader TEXT")
         conn.commit()
     cols = [r[1] for r in conn.execute("PRAGMA table_info(authorities)")]
