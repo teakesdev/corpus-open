@@ -4,6 +4,7 @@ Builds synthetic PDFs in-process (no fixture files needed): a minimal FlateDecod
 text PDF and an image-only (binary-only) PDF. Verifies honest extraction vs
 honest failure, stdlib-only importability, and offset stability.
 """
+import shutil
 import sys
 import unittest
 import zlib
@@ -11,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from draft_builders import pdf as build_pdf
 from matterkit import extract  # noqa: E402
 
 
@@ -42,10 +44,9 @@ class TestStdlibOnly(unittest.TestCase):
 
 
 class TestPDFExtraction(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("pdftotext"), "requires Poppler")
     def test_flatdecode_two_pages_extract(self):
-        s1 = b"BT (Page one text.) Tj ET"
-        s2 = b"BT (Page two text.) Tj ET"
-        pdf = _make_pdf([s1, s2])
+        pdf = build_pdf([[(50, 500, "Page one text.")], [(50, 500, "Page two text.")]], compress=True)
         import tempfile, os
         with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
             f.write(pdf)
@@ -53,6 +54,7 @@ class TestPDFExtraction(unittest.TestCase):
         try:
             doc = extract.extract_pdf(p)
             self.assertEqual(doc.kind, "pdf")
+            self.assertEqual([p.text.strip() for p in doc.pages], ["Page one text.", "Page two text."])
             statuses = [pg.status for pg in doc.pages]
             self.assertTrue(any(s == "extracted" for s in statuses))
             self.assertTrue(any("Page one" in pg.text for pg in doc.pages))

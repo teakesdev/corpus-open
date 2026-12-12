@@ -385,8 +385,14 @@ def export(case_dir: str, draft_path: str, alias: str, doctype: str, caption_pat
         raise ExportRefused(f"brief check blocks this draft ({report.summary()}), so it is not exported:\n  - "
                             f"{listed}{more}\nFix these, run `matter.py brief check` again, then export.")
     unchecked = sum(1 for f in report.findings if f.severity == "UNCHECKED")
-    with open(draft_path, encoding="utf-8") as f:
-        raw = f.read()
+    with open(draft_path, "rb") as f:
+        checked = f.read()
+    if hashlib.sha256(checked).hexdigest() != report.draft_sha256:
+        raise ExportRefused("the draft changed after brief check. Check it again before exporting.")
+    try:
+        raw = checked.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError:
+        raise ExportRefused("the draft is not valid UTF-8. Save it as UTF-8 and check it again.") from None
     body, title, italicized, notes = convert_body(raw, template)
     meta, cap_notes = check_caption(load_caption(caption_path), template, title)
     notes = cap_notes + notes
@@ -395,7 +401,7 @@ def export(case_dir: str, draft_path: str, alias: str, doctype: str, caption_pat
     if italicized:
         notes.append(f"{len(italicized)} case name(s) put in italics (L.U.Civ.R. 7(b)(5)(C)); short forms, "
                      "signals and \"Id.\" are as you wrote them")
-    sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    sha = report.draft_sha256
     head = [
         f"# Exported by Corpus Open for formbook's {template.alias} {template.doctype} template",
         f"# ({template.court}): {template.folder}",
