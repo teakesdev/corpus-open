@@ -83,13 +83,24 @@ Usage:
                        # the docket entries courts filed (RECAP) instead: one result per entry, labelled a
                        # docket entry, never an opinion, never source-checked; needs the key; refuses
                        # --record-resolved. A saved answer is read back, nothing sent
+  matter.py search <dir> "WORDS" --provider vaquill [--limit N] [--court US_FED_CA5] [--state MS]
+                       [--date-from YYYY-MM-DD] [--date-to YYYY-MM-DD] [--fresh]
+                       # Vaquill case law (PAID: 4 credits a search): off until you run `consent activate <dir>
+                       # --scope vaquill` and type ACTIVATE; needs your key (`vaquill key`); 25 requests a day;
+                       # one page, never retried; --court takes Vaquill ids; refuses what Vaquill rejects
+                       # (OR, NOT, *, leading -, NEAR/n, w/n, /p, /s, over 50 words, over 3 quoted phrases)
+                       # and SSN-, email- or phone-shaped words, before sending; shows credits charged;
+                       # never offered to agents over MCP; a saved answer is read back, nothing sent
+  matter.py vaquill key [--forget]               # save your Vaquill key (outside every case folder; VAQUILL_API_KEY wins)
+  matter.py vaquill status [<dir>]               # whether a key is set and where from (never shown), and with a
+                                                 # case folder whether Vaquill search is on and today's use
   matter.py city <dir> [CODE | --clear]          # the case's city (TX-AUSTIN): city code cites that name no
                                                 # city ("Municipal Code § 12.03") are checked on Corpus
                                                 # under it; with no CODE, shows it. Sends nothing.
   matter.py city --list [TEXT]                   # Corpus city codes (matching TEXT)
-  matter.py consent decline <dir> --scope statute-lookup|cite-lookup|search|corpus-search
+  matter.py consent decline <dir> --scope statute-lookup|cite-lookup|search|corpus-search|vaquill
                                                 # turn one off for the case; it stays off
-  matter.py consent propose|activate <dir> [--scope search|cite-lookup|statute-lookup|corpus-search] [--caller ID]...
+  matter.py consent propose|activate <dir> [--scope search|cite-lookup|statute-lookup|corpus-search|vaquill] [--caller ID]...
                                                 # narrower grants; activate asks you to type ACTIVATE
   matter.py research log <dir> --source S --query Q --outcome found|nothing|blocked|not-online|paywalled|error
                        [--jurisdiction XX] [--court C] [--years 1990-2005] [--url U] [--note N] [--by NAME]
@@ -993,13 +1004,15 @@ def cmd_consent(args):
     --scope cite-lookup: bare case cites to the citation-lookup URL, and nothing else;
     --scope statute-lookup: bare statute and code cites to corpuslaw.us, and nothing else;
     --scope corpus-search: query_text (free text) to corpuslaw.us.
+    --scope vaquill: query_text to api.vaquill.ai (paid; 25 requests a day; never on by default, issuer only).
     search, cite-lookup and statute-lookup are on by default; decline turns a scope off for the case and
     it stays off until a person activates it (or, for search and cite-lookup, runs `courtlistener on`)."""
     import getpass
-    from matterkit import caselaw, consent
+    from matterkit import caselaw, consent, vaquill
     scopes = dict(caselaw.SCOPES)
     scopes["statute-lookup"] = caselaw.STATUTE_SCOPE
     scopes["corpus-search"] = ("corpus-search", ["corpuslaw.us"], ["query_text"], 50)
+    scopes["vaquill"] = vaquill.SCOPE
     provider, endpoints, payloads, budget = scopes[args.scope]
     if args.sub == "decline":
         if not os.path.isdir(os.path.join(args.case_dir, ".matter")):
@@ -1014,6 +1027,8 @@ def cmd_consent(args):
         print(f"staged INERT proposal for {provider} by {g['created_by']!r} "
               "(authorizes no one until human TTY activate)")
     elif args.sub == "activate":
+        if args.scope == "vaquill":
+            print(vaquill.WHAT_IS_SENT)
         try:
             # statute-lookup and search carry what their defaults carry (bare statute cites, search
             # words), so a person turning one back on opens it to every caller, as the default was,
@@ -1115,23 +1130,79 @@ def _ask_and_save_key(optional=False):
     print(f"Key saved in {where} (only you can read it; never in a case folder).")
 
 
+def cmd_vaquill(args):
+    """vaquill key|status: the Vaquill key (kept outside every case folder, never shown) and, with a case
+    folder, whether Vaquill search is on for it. Sends nothing."""
+    import getpass
+    from matterkit import credentials, vaquill
+    if args.sub == "key":
+        if args.forget:
+            print("Vaquill key removed." if credentials.forget_vaquill_key() else "No saved key.")
+            return
+        print(f"Paste your Vaquill key (it starts with vq_key_; accounts are made at {vaquill.SITE}). "
+              f"Vaquill is paid: {vaquill.COST}. Non-commercial users can ask {vaquill.CREDIT_EMAIL} for free credit.")
+        try:
+            key = getpass.getpass("key: ")
+        except (EOFError, KeyboardInterrupt):
+            key = ""
+        if not key.strip():
+            sys.exit("no key given; nothing saved")
+        try:
+            where = credentials.save_vaquill_key(key)
+        except ValueError as e:
+            sys.exit(str(e))
+        print(f"Key saved in {where} (only you can read it; never in a case folder).")
+        return
+    print(vaquill.key_status())
+    if args.case_dir:
+        if not os.path.isdir(os.path.join(args.case_dir, ".matter")):
+            sys.exit(f"refused: {args.case_dir} is not a case folder (no .matter/)")
+        print(vaquill.describe(args.case_dir))
+
+
+def _print_vaquill(rows, args, kept):
+    from matterkit import vaquill
+    print(vaquill.heading(len(rows), args.query) + kept)
+    line = vaquill.credits_line(rows.meta)
+    if line:
+        print(f"  {line}")
+    for r in rows:
+        print("\n".join("  " + x for x in vaquill.result_lines(r, 160)))
+    print(vaquill.ATTRIBUTION)
+
+
 def cmd_search(args):
     from matterkit import search as S
+    from matterkit import vaquill
     from matterkit.consent import ConsentError
+    provider = getattr(args, "provider", None) or "courtlistener-free"  # a caller that builds its own args may omit it
     if args.dockets and args.record_resolved:
         sys.exit("refused: --record-resolved cannot be used with --dockets: a docket entry is not an "
                  "authority, and nothing was sent")
+    if provider == vaquill.PROVIDER and args.record_resolved:
+        sys.exit("refused: --record-resolved cannot be used with --provider vaquill: a Vaquill hit is a lead, "
+                 "not an authority, and nothing was sent")
+    filters = {k: v for k, v in (("state", getattr(args, "state", None)), ("dateFrom", getattr(args, "date_from", None)),
+                                 ("dateTo", getattr(args, "date_to", None))) if v is not None}
     try:
         rows = S.manual_search(
-            args.case_dir, args.caller, args.query, limit=args.limit,
-            auth_mode=args.auth, fresh=args.fresh, dockets=args.dockets, courts=args.court)
+            args.case_dir, args.caller, args.query, provider=provider, limit=args.limit,
+            auth_mode=args.auth, fresh=args.fresh, dockets=args.dockets, courts=args.court, filters=filters)
     except (LookupError, ConsentError, ValueError) as e:
         sys.exit(f"refused: {e}")
-    except RuntimeError as e:  # CourtListener answered with an error, or did not answer
-        sys.exit(f"no answer: {e}")
-    saved = rows and rows[0].provenance.get("saved")
-    kept = (f"; saved in this case {str(rows[0].provenance.get('retrieved_at'))[:10]}, nothing sent"
-            " (--fresh asks again)" if saved else "")
+    except RuntimeError as e:  # the provider answered with an error, or did not answer
+        hint = vaquill.suggestion(args.case_dir, args.query, args.limit, args.caller) \
+            if provider != vaquill.PROVIDER else None
+        sys.exit(f"no answer: {e}" + (f"\n{hint}" if hint else ""))
+    paid = provider == vaquill.PROVIDER
+    saved = rows.meta.get("saved") if paid else (rows and rows[0].provenance.get("saved"))
+    when = rows.meta.get("retrieved_at") if paid else (rows[0].provenance.get("retrieved_at") if rows else None)
+    kept = (f"; saved in this case {str(when)[:10]}, nothing sent"
+            + (f", no credits charged (--fresh asks again and costs {vaquill.CREDITS_PER_SEARCH} credits)" if paid
+               else " (--fresh asks again)")) if saved else ""
+    if paid:
+        _print_vaquill(rows, args, kept)
+        return
     if args.dockets:
         print(S.docket_heading(len(rows), args.query) + kept)
         for r in rows:
@@ -1642,7 +1713,7 @@ def main():
 
     p = sub.add_parser("consent"); p.add_argument("sub", choices=["propose", "activate", "decline"])
     p.add_argument("case_dir")
-    p.add_argument("--scope", choices=["search", "cite-lookup", "statute-lookup", "corpus-search"], default="search")
+    p.add_argument("--scope", choices=["search", "cite-lookup", "statute-lookup", "corpus-search", "vaquill"], default="search")
     p.add_argument("--as-user", dest="as_user", default="agent")
     p.add_argument("--issuer", default=os.environ.get("USER", "human"))
     p.add_argument("--caller", action="append", default=[])
@@ -1663,24 +1734,46 @@ def main():
     p.add_argument("--forget", action="store_true", help="key: remove the saved key")
     p.set_defaults(fn=cmd_courtlistener)
 
+    p = sub.add_parser("vaquill", help="Save your Vaquill key, or see whether Vaquill search is on (paid; sends nothing)")
+    p.add_argument("sub", choices=["key", "status"])
+    p.add_argument("case_dir", nargs="?", default=None, help="status: also say whether Vaquill search is on for this case")
+    p.add_argument("--forget", action="store_true", help="key: remove the saved key")
+    p.set_defaults(fn=cmd_vaquill)
+
     p = sub.add_parser("search"); p.add_argument("case_dir")
     p.add_argument("query",
                    help="words to send to CourtListener: its opinion search, or with --dockets its index of "
-                        "docket entries (RECAP). Narrow to courts with --court")
+                        "docket entries (RECAP). Narrow to courts with --court. With --provider vaquill, the words "
+                        "to send to Vaquill instead")
+    p.add_argument("--provider", choices=["courtlistener-free", "vaquill"], default="courtlistener-free",
+                   help="courtlistener-free (default): CourtListener, free. vaquill: Vaquill's case law search, a PAID "
+                        "service (a search costs 4 credits, an empty page too). It is off until a person runs "
+                        "`matter.py consent activate <case folder> --scope vaquill` and types ACTIVATE, needs your "
+                        "Vaquill key (`matter.py vaquill key` or VAQUILL_API_KEY), allows 25 requests a day per case, "
+                        "returns one page (--limit 1 to 100) and is never retried, so a failure cannot charge twice. "
+                        "A failed CourtListener search only suggests this command; it never runs it. "
+                        "--auth anonymous, --dockets and --record-resolved are refused with it. Output carries "
+                        "Vaquill's credit line, the credits charged, and red or yellow citator flags")
     p.add_argument("--dockets", action="store_true",
                    help="search the docket entries courts filed (orders, motions, notices: CourtListener's RECAP "
                         "index) instead of opinions. One result per entry, labelled a docket entry, not an "
                         "opinion, and never source-checked; --limit counts entries. Needs a CourtListener key. "
                         "RECAP holds only part of what courts filed, so finding nothing is not proof an entry "
                         "does not exist. Cannot be combined with --record-resolved")
+    p.add_argument("--state", metavar="XX", help="--provider vaquill only: two-letter state code, e.g. MS")
+    p.add_argument("--date-from", dest="date_from", metavar="YYYY-MM-DD",
+                   help="--provider vaquill only: decisions on or after this day")
+    p.add_argument("--date-to", dest="date_to", metavar="YYYY-MM-DD",
+                   help="--provider vaquill only: decisions on or before this day")
     p.add_argument("--court", metavar="IDS",
                    help="only these courts, as CourtListener court ids separated by commas or spaces, e.g. "
                         "mssd,msnd (2 to 20 letters, digits, _ or -; ids can have capitals, as in txctapp13A). "
                         "Narrows opinion search and --dockets alike. A misspelled id mixed in with good ones is "
                         "silently ignored by CourtListener, and an id it does not know, alone, finds nothing: "
-                        "check the spelling if results look too few")
+                        "check the spelling if results look too few. With --provider vaquill, give Vaquill court ids "
+                        "instead (US_FED_CA5; CourtListener's ids are not translated)")
     p.add_argument("--caller", default=os.environ.get("USER", "human"))
-    p.add_argument("--limit", type=int, default=5)
+    p.add_argument("--limit", type=int, default=5, help="how many results (Vaquill: 1 to 100, one page)")
     p.add_argument("--auth", choices=["auto", "anonymous", "authenticated"], default="auto",
                    help="auto (default): use the saved or set CourtListener key; refuses, sending nothing, when there is none. anonymous: send without a key (CourtListener now refuses keyless search)")
     p.add_argument("--record-resolved", action="store_true",

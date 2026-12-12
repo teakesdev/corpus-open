@@ -184,6 +184,87 @@ python3 matter.py search ~/cases/my-case "qualified immunity" --court mssd,msnd 
   was which. Answers saved before this option still answer plain opinion searches.
 
 Over MCP, `matter.search` takes `dockets` (true or false) and `courts` (a list of ids).
+Vaquill, a second and paid source, is in [its own section](#searching-vaquill-paid-off-until-you-turn-it-on).
+
+### Searching Vaquill (paid, off until you turn it on)
+
+[Vaquill](https://www.vaquill.ai) is a paid case law search with its own index of US
+opinions, a citator flag on each hit and the matching passage. It is a second source beside
+CourtListener, and unlike CourtListener it costs money, so it is the most guarded lookup in
+the kit: **no case has it on by default, nothing an agent does can turn it on or run it, and it
+is not offered over MCP.** Legal data by Vaquill AI (https://www.vaquill.ai).
+
+**Cost.** A search costs 4 credits ($0.04) from your Vaquill account, and a page with no hits
+is charged too. Use that is not commercial (a person handling their own case, say) can be free:
+Vaquill grants credit to non-commercial users on request, by email to contact@vaquill.ai <!-- leak-scan: allow -->.
+That credit is at Vaquill's discretion and it may withdraw it (its terms, section 21.5), so check
+your balance on your Vaquill account. The terms were last updated 2026-12-04.
+
+**Set up, once:**
+
+1. Create an account at https://www.vaquill.ai and, if your use is non-commercial, email
+   contact@vaquill.ai <!-- leak-scan: allow --> to ask for credit.
+2. Save your key. It starts with `vq_key_`, is not shown as you paste it, and is kept in your settings
+   folder (`~/.config/matter-kit/vaquill-key`, readable only by you), never in a case folder.
+   `VAQUILL_API_KEY`, if set, is used instead:
+
+   ```bash
+   python3 matter.py vaquill key [--forget]
+   python3 matter.py vaquill status [~/cases/my-case]   # is a key set and from where (never the key); with a case, is Vaquill on and today's use
+   ```
+
+3. Turn it on for the case. It prints what is sent and what it costs, then asks you to type
+   `ACTIVATE`. The grant is yours alone (name anyone else with `--caller`) and allows 25 requests a
+   day for the case:
+
+   ```bash
+   python3 matter.py consent activate ~/cases/my-case --scope vaquill
+   python3 matter.py consent decline ~/cases/my-case --scope vaquill   # off again, and it stays off
+   ```
+
+4. Try one harmless search, then look at the charge it reports:
+
+   ```bash
+   python3 matter.py search ~/cases/my-case "qualified immunity" --provider vaquill --limit 5
+   python3 matter.py search ~/cases/my-case "qualified immunity" --provider vaquill --court US_FED_CA5 \
+       --state MS --date-from 2000-01-01 --date-to 2010-12-31 --limit 20
+   ```
+
+**What leaves the computer:** the search words, and the court ids, state and dates you give, to
+`api.vaquill.ai`, with your key. The words can describe your facts. The kit refuses, before
+anything is sent or charged, words shaped like a Social Security number, an email address or a
+phone number. Your documents and drafts never go. Every request is logged (hash only) in the
+case's `.matter/egress.jsonl`; Vaquill's terms say it keeps none of the query text.
+
+**What it shows:** each hit with its citation, case name, court, date, publication status, a link,
+and the matching passage; a red or yellow citator flag with Vaquill's label (a green one is not
+shown); the credits charged, also when nothing matched; and the credit line "Legal data by Vaquill
+AI". A result is a lookup, never source-checked, and `--record-resolved` is refused with it.
+
+- **Only what Vaquill accepts is sent.** The kit refuses these itself, so they cost nothing:
+  more than 50 words or 1,000 characters, more than 3 quoted phrases, an unclosed or empty quote,
+  uppercase `OR` or `NOT`, a word starting with `-`, `*`, and `NEAR/n`, `w/n`, `/p` or `/s`.
+- **One page, `--limit` 1 to 100.** There is no paging.
+- **`--court` takes Vaquill court ids** (`US_FED_CA5`: `US_`, then capitals, digits and
+  underscores), separated by commas or spaces. CourtListener's ids (`mssd`) are another list and are
+  not translated; Vaquill lists its ids at its `/api/v1/us/courts` endpoint. `--state` is two letters;
+  `--date-from` and `--date-to` are `YYYY-MM-DD`.
+- **`--auth anonymous` and `--dockets` are refused.** Vaquill holds opinions, not docket entries.
+- **One request, never retried.** A search is never retried, because a retry could charge a second time, so a timeout, a 503 or any other failure
+  ends with `no answer:` and a sentence saying whether Vaquill charged: a 422 and a 502 are not
+  charged, a 500 and a 503 are refunded, and a 504 or a timeout is unknown (check your Vaquill
+  account before asking again). A 401, 402, 403 and 429 say what to fix, and a 429 gives Vaquill's
+  Retry-After. Your key is never in any message.
+- **Saved answers.** A Vaquill answer is kept in the case like CourtListener's, with the credits
+  charged, so the same search again costs nothing, even with Vaquill off or no key (`--fresh` asks
+  again and is charged). A saved Vaquill answer is never given for a CourtListener search, or the
+  reverse, and `research list` says which provider each search used. The terms let you keep results
+  for your own work, not hand them on as a dataset or API or build a competing product.
+- **A failed CourtListener search never calls Vaquill.** When one gets no answer and Vaquill is
+  on for you with a key set, it prints the exact `--provider vaquill` command to run if you want
+  to; running it is your call.
+- **Agents.** Vaquill is not over MCP: no MCP tool and no Hermes tool searches it, and an agent is not
+  named in the grant unless you add it with `--caller`.
 
 ### Case law research log
 
