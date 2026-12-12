@@ -98,8 +98,9 @@ def preview(raw, name, locator, quote, found=False, *, pages=None, reader=None):
     if kind == "page":
         page = order_review.pdf_page(raw, lo, preview=True, read_text=False)
         image = page["image"]
-        if pages is None:
+        if pages is None or len(pages) != page["count"]:
             pages = extract.physical_pages(raw, shutil.which("pdftotext"))
+            reader = None
         if not pages or len(pages) != page["count"]:
             if found:
                 raise ValueError("No verified alternative page is available.")

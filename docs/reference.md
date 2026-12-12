@@ -1166,7 +1166,8 @@ python3 matter.py timeline ~/cases/my-case --label allegation    # or --doc Fili
   A PDF citation opens the original page alongside selectable text. A text or Markdown citation
   opens numbered lines in context. The reader checks the registered fingerprint each time.
   PDF previews label registered text copies and indexed text. If the page counts
-  disagree, check the original image. A quote spanning two pages is flagged for review.
+  disagree, the reader tries the physical PDF pages. If it cannot confirm a page,
+  check the original image. A quote spanning two pages is flagged for review.
   Highlighting identifies a unique passage in the displayed text. If the quote is on a
   different page or line, follow **Open match** to inspect it. **Back to timeline** returns
   to the citation. Supported locations are one physical PDF page or a text line or range.

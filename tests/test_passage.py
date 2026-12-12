@@ -8,7 +8,7 @@ import unittest
 
 from webui_helpers import build_workspace, call, direct_app
 from draft_builders import text_pdf
-from matterkit import cases, facts, ingest, passage, store
+from matterkit import cases, extract, facts, ingest, passage, store
 
 
 class TestCitedPassage(unittest.TestCase):
@@ -106,6 +106,32 @@ class TestCitedPassage(unittest.TestCase):
         for name, loc in [("x.docx", "p. 1"), ("x.pdf", "pp. 1-2"), ("x.txt", "L8")]:
             with self.assertRaises(ValueError):
                 passage.preview(b"Notice.", name, loc, None)
+
+    @unittest.skipUnless(all(shutil.which(t) for t in ("pdfinfo", "pdftotext", "pdftoppm")), "needs Poppler")
+    def test_unpaged_copy_falls_back_to_real_pages_with_and_without_index(self):
+        pdf = Path(self.case, "Evidence/receipt.pdf")
+        pdf.write_bytes(text_pdf([[], ["Delivery confirmed"]]))
+        copy = Path(self.case, "Evidence/copy.txt")
+        copy.write_text("Delivery confirmed")
+        Path(self.case, ".matter/docket.json").write_text(json.dumps(
+            {"text_copies": {"Evidence/receipt.pdf": "Evidence/copy.txt"}}))
+        with closing(store.connect(self.case)) as conn:
+            ingest.ingest_paths(conn, self.case, [str(pdf), str(copy)])
+            facts.add(conn, self.case, "Receipt arrived.", "DOCUMENTED FACT", ["Evidence/receipt.pdf@p. 1"],
+                      date="2026-11-01", quotes=["Delivery confirmed"])
+            sha = ingest.sha256_file(str(pdf))
+        row = self.get(self.base)[1]["dated"][0]
+        url = self.base + "/" + row["id"] + "/" + row["sources"][0]["ref"]
+        for indexed in (False, True):
+            if indexed:
+                with closing(store.connect(self.case)) as conn, conn:
+                    extract.record_pages(conn, sha, extract.extract_pdf(str(pdf)))
+            view = self.get(url)[1]
+            self.assertEqual(view["alternative"], "p. 2")
+            self.assertNotIn("copy.txt", view["reader"] or "")
+            if indexed:
+                self.assertIn("Indexed PDF", view["reader"])
+            self.assertEqual(self.get(url + "?found=1")[1]["match"], "Delivery confirmed")
 
     @unittest.skipUnless(all(shutil.which(t) for t in ("pdfinfo", "pdftotext", "pdftoppm")), "needs Poppler")
     def test_cross_page_quote_is_identified(self):

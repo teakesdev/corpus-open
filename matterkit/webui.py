@@ -533,6 +533,7 @@ def _passage_text(conn, pin, src):
         raw = pin.meta.read("docket.json")
     except cases.CaseChanged:
         raw = b"{}"
+    cached = extract.cached_pdf_pages(conn, src["sha256"])
     name = briefcheck.parse_docket(raw).get("text_copies", {}).get(src["rel_path"])
     if name:
         copy = conn.execute("SELECT rel_path,sha256 FROM documents WHERE rel_path=?", (name,)).fetchone()
@@ -543,8 +544,9 @@ def _passage_text(conn, pin, src):
                 pass  # a missing or changed copy cannot supply the quote
             else:
                 pages, _ = briefcheck._split_pages(data.decode("utf-8", "replace"))
-                return pages, "Registered text copy · " + name
-    cached = extract.cached_pdf_pages(conn, src["sha256"])
+                # Without an index, preview compares the copy to pdfinfo's page count.
+                if not cached or len(pages) == len(cached[0]):
+                    return pages, "Registered text copy · " + name
     if cached:
         pages, version = cached
         return pages, "Indexed PDF text · " + (version or "pdftotext")
