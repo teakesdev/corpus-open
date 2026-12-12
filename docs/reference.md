@@ -681,8 +681,10 @@ forms, `Id.`, `Fed. R. Civ. P.`, `Rule 15`, `L.U.Civ.R.`, statutes), quotation
 and fact tag (`<!-- fact:a_… -->`) that is not tied to a hash-verified source.
 Quotations are searched on the pinned page of the cited document: Markdown and
 text sources directly, PDFs through a text copy named in `docket.json`
-(`text_copies`) or, when installed, `pdftotext` (used transiently, never
-stored). Uncited sentences in a Facts/Background section are flagged. It also
+(`text_copies`), a verified page index, or a temporary `pdftotext` extraction.
+If the copy's page count cannot be matched to the PDF, page checks use the
+index or temporary extraction instead. Without either, the copy can confirm
+words in the document but cannot confirm a page. Uncited sentences in a Facts/Background section are flagged. It also
 asks CourtListener whether each case cite is real: a saved answer first, else
 one request of bare cites; a cite CourtListener does not have, or that names a
 different case there, blocks, and a cite with no answer (no key, turned off,
