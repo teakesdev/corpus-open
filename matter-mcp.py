@@ -123,10 +123,12 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "matter.caselaw_status", "description": "Which lookups are on for this case, today's use against each daily limit, and whether a CourtListener key is saved. Case cite checking (bare case cites to CourtListener), statute and code cite checking (bare cites to Corpus, corpuslaw.us) and case law search (query words to CourtListener) are on for every case unless a person turned them off. The text says exactly how the person turns each on or off: tell them that in plain words. Read-only. No network.",
      "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "matter.search", "description": "Search CourtListener's case law (court opinions) for a question or phrase, e.g. 'inherent authority to manage docket'. Sends only the query text; returns case names, citations, CourtListener links and snippets. Results are leads, not good law and not source-checked: read the opinion before relying on one. Case law search is on for every case unless a person turned it off (if off, or there is no key, the reply explains how; pass that on). Uses the saved CourtListener key when there is one. A search asked before is answered from the case's saved lookups: nothing is sent and it works even with lookups off.",
+    {"name": "matter.search", "description": "Search CourtListener's case law (court opinions) for a question or phrase, e.g. 'inherent authority to manage docket'. Sends only the query text; returns case names, citations, CourtListener links and snippets. Results are leads, not good law and not source-checked: read the opinion before relying on one. Case law search is on for every case unless a person turned it off (if off, or there is no key, the reply explains how; pass that on). Uses the saved CourtListener key when there is one. A search asked before is answered from the case's saved lookups: nothing is sent and it works even with lookups off. courts (CourtListener court ids such as mssd, msnd; 2 to 20 letters, digits, _ or -) narrows the search to those courts; a misspelled id mixed in with good ones is silently ignored by CourtListener. dockets=true searches the docket entries courts filed (CourtListener's RECAP index: orders, motions, notices) instead of opinions: one result per matching entry (limit counts entries) with case, court, docket number, entry number, filing date, description, the text when CourtListener holds the filing, and a link. Each is a docket entry, not an opinion, and never source-checked; it needs the key; RECAP holds only part of what courts filed, so no hits does not mean an entry was never filed. A saved docket answer is never returned for an opinion search or the reverse.",
      "inputSchema": {"type": "object", "required": ["query"],
                      "properties": {"query": {"type": "string"},
                                     "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "default 5"},
+                                    "dockets": {"type": "boolean", "description": "search docket entries (RECAP) instead of opinions (default false)"},
+                                    "courts": {"type": "array", "items": {"type": "string"}, "description": "only these CourtListener court ids, e.g. [\"mssd\", \"msnd\"]; works for opinions and docket entries"},
                                     "fresh": {"type": "boolean", "description": "ask CourtListener again instead of using the answer saved in this case (default false)"}}}},
     {"name": "matter.cite_lookup", "description": "Check every case citation in a Markdown or text draft inside MATTER_DIR against CourtListener: is each cite real, and does the case name match? Sends only the bare citations (e.g. '550 U.S. 544'), never the draft's text. Returns the report; first line gives exit=0 (all found and matching), 1 (a cite not found or a name differs: check by hand), 2 (needs a human). record=true adds found cases to the matter's authorities as 'resolved' (not good law). Case cite checking is on for every case unless a person turned it off; it needs a CourtListener key (if it is off or there is no key, the reply explains how; pass that on). One request covers a whole short draft; max_requests above 1 waits about a minute between requests. Cites CourtListener answered before come from the case's saved lookups and are not sent again.",
      "inputSchema": {"type": "object", "required": ["path"],
@@ -291,19 +293,32 @@ def call(name: str, args: dict):
         return caselaw.describe(MATTER_DIR)
     if name == "matter.search":
         from matterkit import caselaw
+        from matterkit import search as S
         from matterkit.consent import ConsentError
         query = (args.get("query") or "").strip()
         if not query:
             raise ValueError("query required")
         limit = max(1, min(int(args.get("limit") or 5), 20))
+        dockets = bool(args.get("dockets"))
+        courts = args.get("courts")
+        if courts is not None and not isinstance(courts, (str, list)):
+            raise ValueError("courts must be a list of court ids")
         try:
-            rows = caselaw.search(MATTER_DIR, "agent", query, limit=limit, fresh=bool(args.get("fresh")))
+            rows = caselaw.search(MATTER_DIR, "agent", query, limit=limit, fresh=bool(args.get("fresh")),
+                                  dockets=dockets, courts=courts)
         except ConsentError as e:
             return _off_reply(e, caselaw.search_on)
         saved = rows and rows[0].provenance.get("saved")
-        out = [f"{len(rows)} CourtListener result(s) for {query!r} (leads only: not source-checked, not good law)"
-               + (f"; saved in this case {str(rows[0].provenance.get('retrieved_at'))[:10]}, nothing sent"
-                  " (fresh=true asks again)" if saved else "")]
+        kept = (f"; saved in this case {str(rows[0].provenance.get('retrieved_at'))[:10]}, nothing sent"
+                " (fresh=true asks again)" if saved else "")
+        if dockets:
+            out = [S.docket_heading(len(rows), query) + kept]
+            for r in rows:
+                out.extend(("- " if i == 0 else "") + line for i, line in enumerate(S.docket_entry_lines(r)))
+            if not rows:
+                out.append(S.NO_DOCKET_HITS)
+            return "\n".join(out)
+        out = [f"{len(rows)} CourtListener result(s) for {query!r} (leads only: not source-checked, not good law)" + kept]
         for r in rows:
             out.append(f"- {r.name}, {r.citation} ({r.effective_date or 'date unknown'}) {r.provenance.get('url')}")
             if r.snippet:
