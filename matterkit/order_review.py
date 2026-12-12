@@ -50,7 +50,7 @@ def _poppler(tool, args, raw):
     return result.stdout
 
 
-def pdf_page(raw, page, *, preview):
+def pdf_page(raw, page, *, preview, read_text=True):
     image = None
     info = _poppler("pdfinfo", ["-"], raw)
     total = re.search(rb"^Pages:\s*(\d+)\s*$", info, re.M)
@@ -60,7 +60,9 @@ def pdf_page(raw, page, *, preview):
     if not 1 <= page <= count:
         raise OrderError("That page is outside the document.")
     args = ["-f", str(page), "-l", str(page)]
-    text = _poppler("pdftotext", [*args, "-layout", "-enc", "UTF-8", "-", "-"], raw).decode("utf-8").rstrip("\f")
+    text = ""
+    if read_text:
+        text = _poppler("pdftotext", [*args, "-layout", "-enc", "UTF-8", "-", "-"], raw).decode("utf-8").rstrip("\f")
     if preview:
         png = _poppler("pdftoppm", [*args, "-scale-to", "1400", "-singlefile", "-png", "-"], raw)
         image = base64.b64encode(png).decode("ascii")

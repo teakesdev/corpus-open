@@ -2,6 +2,7 @@
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import json
 import shutil
 import unittest
 
@@ -105,6 +106,33 @@ class TestCitedPassage(unittest.TestCase):
         for name, loc in [("x.docx", "p. 1"), ("x.pdf", "pp. 1-2"), ("x.txt", "L8")]:
             with self.assertRaises(ValueError):
                 passage.preview(b"Notice.", name, loc, None)
+
+    @unittest.skipUnless(all(shutil.which(t) for t in ("pdfinfo", "pdftotext", "pdftoppm")), "needs Poppler")
+    def test_cross_page_quote_is_identified(self):
+        data = text_pdf([["Delivery was"], ["confirmed Tuesday."]])
+        view = passage.preview(data, "record.pdf", "p. 2", "Delivery was confirmed Tuesday")
+        self.assertIn("spans pages 1 and 2", view["verdict"])
+        self.assertFalse(view["match"])
+
+    @unittest.skipUnless(all(shutil.which(t) for t in ("pdfinfo", "pdftotext", "pdftoppm")), "needs Poppler")
+    def test_registered_transcript_is_labelled_and_revalidated(self):
+        pdf = Path(self.case, "Evidence/scan.pdf")
+        pdf.write_bytes(text_pdf([[], []]))
+        transcript = Path(self.case, "Evidence/copy.txt")
+        transcript.write_text("First page\fReceipt signed")
+        with closing(store.connect(self.case)) as conn:
+            ingest.ingest_paths(conn, self.case, [str(pdf), str(transcript)])
+            facts.add(conn, self.case, "Receipt signed.", "DOCUMENTED FACT", ["Evidence/scan.pdf@p. 2"],
+                      date="2026-11-01", quotes=["Receipt signed"])
+        Path(self.case, ".matter/docket.json").write_text(json.dumps(
+            {"text_copies": {"Evidence/scan.pdf": "Evidence/copy.txt"}}))
+        row = self.get(self.base)[1]["dated"][0]
+        url = self.base + "/" + row["id"] + "/" + row["sources"][0]["ref"]
+        view = self.get(url)[1]
+        self.assertIn("copy.txt", view["reader"])
+        self.assertEqual(view["match"], "Receipt signed")
+        transcript.write_text("First page\fReceipt signed by someone else")
+        self.assertIn("No searchable text", self.get(url)[1]["verdict"])
 
     @unittest.skipUnless(all(shutil.which(t) for t in ("pdfinfo", "pdftotext", "pdftoppm")), "needs Poppler")
     def test_two_accounts_wrong_pdf_page_and_scan(self):

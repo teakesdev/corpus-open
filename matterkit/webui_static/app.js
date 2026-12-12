@@ -496,6 +496,7 @@ async function viewPassage(panel, c, alive, base, fact, ref, mode) {
   panel.append(heading, el("p", {}, el("strong", { text: LABEL_NAME[data.status] || data.status }), " · " + data.fact),
     el("p", { text: "Cited location: " + data.locator }));
   if (data.quote) panel.append(el("blockquote", { text: data.quote }));
+  if (data.reader) panel.append(el("p", { class: "hint", text: data.reader }));
   panel.append(el("p", { text: data.verdict }));
   const href = base + "/" + fact + "/" + ref;
   if (data.alternative) panel.append(el("a", mode ? { href, text: "Return to cited location" } :
@@ -503,7 +504,7 @@ async function viewPassage(panel, c, alive, base, fact, ref, mode) {
   if (data.image) panel.append(el("h3", { text: "Original page" }),
     el("img", { class: "order-page", src: "data:image/png;base64," + data.image, alt: heading.textContent }));
   if (data.before || data.match || data.after || data.first_line) {
-    panel.append(el("h3", { text: data.first_line ? "Source lines" : "Extracted page text" }), passageText(data));
+    panel.append(el("h3", { text: data.first_line ? "Source lines" : "Page text" }), passageText(data));
   }
   heading.focus();
 }

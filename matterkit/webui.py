@@ -524,6 +524,33 @@ def h_timeline(app, req, case):
         return {"dated": rows}
 
 
+def _passage_text(conn, pin, src):
+    """Use only a registered, verified in-case text copy or a complete physical-page cache."""
+    from . import briefcheck, extract
+    if not src["rel_path"].lower().endswith(".pdf"):
+        return None, None
+    try:
+        raw = pin.meta.read("docket.json")
+    except cases.CaseChanged:
+        raw = b"{}"
+    name = briefcheck.parse_docket(raw).get("text_copies", {}).get(src["rel_path"])
+    if name:
+        copy = conn.execute("SELECT rel_path,sha256 FROM documents WHERE rel_path=?", (name,)).fetchone()
+        if copy:
+            try:
+                data = _verified_bytes(pin, copy)
+            except HttpError:
+                pass  # a missing or changed copy cannot supply the quote
+            else:
+                pages, _ = briefcheck._split_pages(data.decode("utf-8", "replace"))
+                return pages, "Registered text copy · " + name
+    cached = extract.cached_pdf_pages(conn, src["sha256"])
+    if cached:
+        pages, version = cached
+        return pages, "Indexed PDF text · " + (version or "pdftotext")
+    return None, None
+
+
 def h_passage(app, req, case):
     with _store(app, case) as (conn, pin):
         src = passage.source(conn, case["id"], req.params["fact"], req.params["ref"])
@@ -531,7 +558,9 @@ def h_passage(app, req, case):
             raise HttpError(404, "That citation is unavailable in this case.")
         raw = _verified_bytes(pin, src)
         try:
-            data = passage.preview(raw, src["rel_path"], src["locator"], src["quote"], req.query.get("found") == "1")
+            pages, reader = _passage_text(conn, pin, src)
+            data = passage.preview(raw, src["rel_path"], src["locator"], src["quote"],
+                                   req.query.get("found") == "1", pages=pages, reader=reader)
         except ValueError as e:
             raise HttpError(400, str(e)) from None
         pin.check()

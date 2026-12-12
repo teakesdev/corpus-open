@@ -2,9 +2,10 @@
 import hashlib
 import json
 import re
+import shutil
 from pathlib import Path
 
-from . import briefcheck, order_review, timeline
+from . import briefcheck, extract, order_review, timeline
 
 
 def _reference(case_id, source):
@@ -83,7 +84,7 @@ def _marked(text, frags):
     return [text[:start], text[start:end], text[end:]]
 
 
-def preview(raw, name, locator, quote, found=False):
+def preview(raw, name, locator, quote, found=False, *, pages=None, reader=None):
     location = _location(name, locator)
     if not location:
         raise ValueError("This viewer opens a single PDF page or numbered text lines.")
@@ -93,18 +94,34 @@ def preview(raw, name, locator, quote, found=False):
     image = None
     before = after = ""
     first_line = None
+    span_note = None
     if kind == "page":
-        page = order_review.pdf_page(raw, lo, preview=True)
-        text, image = page["text"], page["image"]
+        page = order_review.pdf_page(raw, lo, preview=True, read_text=False)
+        image = page["image"]
+        if pages is None:
+            pages = extract.physical_pages(raw, shutil.which("pdftotext"))
+        if not pages or len(pages) != page["count"]:
+            if found:
+                raise ValueError("No verified alternative page is available.")
+            return {"location": locator, "image": image, "alternative": None, "first_line": None,
+                    "verdict": "Cannot check this quote. The text could not be aligned to the original pages.",
+                    "reader": reader, "before": "", "match": "", "after": ""}
+        text = pages[lo - 1]
         if frags and briefcheck._find(frags, text) is None:
-            pages = order_review._poppler("pdftotext", ["-layout", "-enc", "UTF-8", "-", "-"], raw)
-            for number, contents in enumerate(pages.decode("utf-8").split("\f"), 1):
-                if number != lo and briefcheck._find(frags, contents) is not None:
+            for number, contents in enumerate(pages, 1):
+                if briefcheck._find(frags, contents) is not None:
                     alternative = f"p. {number}"
                     if found:
-                        page = order_review.pdf_page(raw, number, preview=True)
-                        text, image = page["text"], page["image"]
+                        image = order_review.pdf_page(raw, number, preview=True, read_text=False)["image"]
+                        text = contents
                     break
+            else:
+                for n in range(len(pages) - 1):
+                    if briefcheck._find(frags, pages[n] + "\n" + pages[n + 1]) is not None:
+                        span_note = f"The quote spans pages {n + 1} and {n + 2}. Check both pages."
+                        break
+                if not span_note and briefcheck._find(frags, "\n".join(pages)) is not None:
+                    span_note = "The words span several pages. Check the original document."
     else:
         try:
             lines = raw.decode("utf-8-sig").splitlines()
@@ -131,6 +148,8 @@ def preview(raw, name, locator, quote, found=False):
         verdict = "No quote recorded."
     elif alternative and not found:
         verdict = f"The quote is outside the cited location. Found at {alternative}."
+    elif span_note:
+        verdict = span_note
     elif not text.strip():
         verdict = "No searchable text at this location."
     elif not frags:
@@ -141,5 +160,5 @@ def preview(raw, name, locator, quote, found=False):
         mark = _marked(text, frags)
         verdict = "Quote matches here." if mark else "Words matched here. A unique continuous highlight is unavailable."
     prefix, match, suffix = mark or (text, "", "")
-    return {"location": alternative if found else locator, "alternative": alternative, "verdict": verdict,
+    return {"reader": reader, "location": alternative if found else locator, "alternative": alternative, "verdict": verdict,
             "first_line": first_line, "image": image, "before": before + prefix, "match": match, "after": suffix + after}

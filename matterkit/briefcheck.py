@@ -988,6 +988,11 @@ def load_docket(matter_dir, path=None):
         return {}, None
     with open(p, "rb") as f:
         raw = f.read()
+    return parse_docket(raw, p), hashlib.sha256(raw).hexdigest()
+
+
+def parse_docket(raw, p=".matter/docket.json"):
+    """Validate the same map for path-based and pinned readers."""
     try:
         d = json.loads(raw.decode("utf-8"))
     except ValueError as e:
@@ -1004,7 +1009,7 @@ def load_docket(matter_dir, path=None):
     for name in ("bare_rule", "local_rule", "operative_pleading"):
         if name in d and not isinstance(d[name], str):
             raise ValueError(f"docket map {p}: '{name}' must be a string")
-    return d, hashlib.sha256(raw).hexdigest()
+    return d
 
 
 def rule_prefixes(docket: dict) -> tuple[str, str]:
