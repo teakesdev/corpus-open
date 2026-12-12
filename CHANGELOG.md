@@ -11,6 +11,13 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Added
 
+- **Facts and timeline.** Save an event, date range and quotes in the browser.
+  Open a cited passage to see the original page or numbered lines. The practice
+  case includes two examples.
+- **Witness list.** Track people, leads and supporting documents through the CLI,
+  MCP and browser. Contact details stay out of lists and disclosure drafts.
+- **Browser brief check.** Word and PDF drafts now show findings by paragraph
+  or page and line.
 - **formbook export.** `matter.py formbook export` writes a Markdown draft that passed brief
   check as the input file of a [formbook](https://github.com/davidawad/formbook) court template
   (David Awad and contributors, GPL-3.0), and `matter.py formbook caption` writes the caption
@@ -77,6 +84,9 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Fixed
 
+- **Verification.** PDF indexes preserve blank pages and ignore incomplete or older
+  indexes. Run `matter.py pages` with Poppler to rebuild them. Changed sources are
+  refused before indexing. Formbook checks the draft fingerprint again before export.
 - **The Case pane in Hermes Desktop can be closed.** It had no close control, and the only one
   Hermes offers (Close in the tab's right-click menu) turns off a plugin whose only pane it is,
   taking the tools and the cite and quote guards with it. The pane now has its own × in every
@@ -89,9 +99,7 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   traceback. A request now waits 120 seconds (`MATTER_COURTLISTENER_TIMEOUT` sets another
   number), a timeout or a 502/503/504 is tried once more, and a search that still gets no answer
   ends with `no answer:` and a sentence saying that this tells you nothing about whether cases
-  exist. A redirect, a refused key and a throttle are never tried again. `search --help` now says
-  that only opinions are searched (not docket text orders) and shows `court_id:` for narrowing to
-  courts.
+  exist. A redirect, a refused key and a throttle are never tried again.
 
 ## [0.9.0] (2026-12-07)
 

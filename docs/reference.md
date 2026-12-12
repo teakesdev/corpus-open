@@ -63,7 +63,8 @@ a case, and subcases show under their parent. In the browser you can:
 - check that no file has changed;
 - review a scheduling order and save stated dates, with a link back to each source page;
 - see deadlines, with any that have passed shown first;
-- add facts with a label and the document and page they come from;
+- add facts with dates, event names and a quote for each source, then open
+  **Facts → Timeline** to check the cited passages and compare dates,
 - keep the list of changes for the next amended pleading (the "Next amendment"
   tab): add a change with the facts and documents behind it, then approve it,
   mark it "in the draft", drop it or reopen it, with a note if you like. The
@@ -76,7 +77,8 @@ a case, and subcases show under their parent. In the browser you can:
   known only by description: what they saw or heard, leads for finding them,
   where the effort stands, and contact details that are shown only on request
   and never listed or exported; draft the initial-disclosure list from it;
-- run brief check on a `.md` or `.txt` draft;
+- run brief check on Markdown, text, Word (`.docx`) or PDF drafts. Word reports
+  identify paragraphs. PDF reports identify pages and lines and require Poppler.
 - turn case law lookups on or off for a case, and save your free CourtListener
   key (the "Case law lookups" tab; see below);
 - read, copy or save the counsel packet.
@@ -1152,9 +1154,17 @@ python3 matter.py timeline ~/cases/my-case --conflicts          # only the event
 python3 matter.py timeline ~/cases/my-case --label allegation    # or --doc Filings/complaint.pdf, --hypotheses
 ```
 
+- **Add a dated fact in the browser.** Under **Facts**, enter the date and optionally
+  the end date. Reuse an event name to compare two accounts of the same event.
+  Select the document, enter a location such as `p. 4` for PDF or `L3-L5` for text,
+  and paste the exact words. Choose **Add fact** to see it on the timeline.
+  Hypotheses stay off this timeline. To practice, try the two dated sources in a new
+  `/matter demo` case.
 - **Open a cited passage.** In the local browser choose **Facts → Timeline**, then a source.
   A PDF citation opens the original page alongside selectable text. A text or Markdown citation
   opens numbered lines in context. The reader checks the registered fingerprint each time.
+  PDF previews label registered text copies and indexed text. If the page counts
+  disagree, check the original image. A quote spanning two pages is flagged for review.
   Highlighting identifies a unique passage in the displayed text. If the quote is on a
   different page or line, follow **Open match** to inspect it. **Back to timeline** returns
   to the citation. Supported locations are one physical PDF page or a text line or range.
