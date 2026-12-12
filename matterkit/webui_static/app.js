@@ -1447,14 +1447,14 @@ async function viewBrief(panel, c) {
   const { drafts } = await api("GET", `/cases/${c.id}/drafts`);
   const out = el("div", { "aria-live": "polite" });
   if (!drafts.length) {
-    panel.append(el("section", {}, el("h2", { text: "Check a draft" }), el("p", { class: "lede", text: "There are no drafts in this case yet. Save your draft as a .txt or .md file in the Filings folder, then come back." })));
+    panel.append(el("section", {}, el("h2", { text: "Check a draft" }), el("p", { class: "lede", text: "There are no drafts in this case yet. Save your draft as a .docx, .pdf, .txt or .md file in the Filings folder, then come back." })));
     return;
   }
   // drafts usually live under Filings/; list those first and start on the first one that can be checked
   const ordered = [...drafts.filter((d) => d.path.startsWith("Filings/")), ...drafts.filter((d) => !d.path.startsWith("Filings/"))];
   const first = ordered.find((d) => d.supported);
   const pick = el("select", { id: "draft" }, ordered.map((d) => el("option", { value: d.path, disabled: !d.supported || null,
-    selected: d === first || null, text: d.supported ? d.path : `${d.path} (Word or PDF: save a .txt copy to check it)` })));
+    selected: d === first || null, text: d.supported ? d.path : `${d.path} (save a .docx or .txt copy to check it)` })));
   const mode = (v, name, help) => el("label", { class: "choice" }, el("input", { type: "radio", name: "mode", value: v, checked: v === "brief" || null }),
     el("span", {}, el("b", { text: name }), ` ${help}`));
   const form = el("form", { class: "form-panel",
@@ -1469,11 +1469,12 @@ async function viewBrief(panel, c) {
       } catch (ex) { clear(out).append(el("p", { class: "error", role: "alert", text: ex.message })); }
       btn.disabled = false;
     } },
-  el("div", { class: "field" }, el("label", { for: "draft", text: "Draft" }), pick),
+  el("div", { class: "field" }, el("label", { for: "draft", text: "Draft" }), pick,
+    el("p", { class: "hint", text: "Word reports use paragraph numbers. PDF reports use pages and lines and need Poppler installed." })),
   el("fieldset", {}, el("legend", { text: "What kind of paper is it?" }),
     mode("brief", "Brief or motion", "Every factual sentence needs a cite to the record."),
     mode("complaint", "Complaint", "Allegations don't need record cites; every cite and quotation is still checked.")),
-  el("button", { class: "btn", type: "submit", text: "Check this draft" }));
+  el("button", { class: "btn", type: "submit", disabled: !first, text: "Check this draft" }));
   panel.append(el("section", {}, el("h2", { text: "Check a draft" }),
     el("p", { class: "lede", text: "Brief check looks at every cite, quotation and fact in your draft and tells you which ones aren't tied to a document in this case. Passing doesn't mean the law is right or still good law." }),
     form), el("section", {}, out));

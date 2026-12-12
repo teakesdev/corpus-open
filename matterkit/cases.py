@@ -219,8 +219,8 @@ class Dir:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | getattr(os, "O_BINARY", 0)
         return os.open(name, flags, mode, dir_fd=self.fd) if DIR_FD else os.open(self._p(name), flags, mode)
 
-    def read(self, name):
-        """The bytes of the regular file `name` here, not following a link."""
+    def read(self, name, *, limit=None):
+        """Read without following a link. With a limit, return at most one extra byte to detect overflow."""
         flags = os.O_RDONLY | _NOFOLLOW | getattr(os, "O_BINARY", 0)
         try:
             if not DIR_FD and stat.S_ISLNK(os.lstat(self._p(name)).st_mode):
@@ -231,7 +231,7 @@ class Dir:
         with os.fdopen(fd, "rb") as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 raise CaseChanged(f"{self._p(name)} is not a regular file")
-            return f.read()
+            return f.read() if limit is None else f.read(limit + 1)
 
     def link_from(self, src, src_name, name):
         """Give `src`/`src_name` a second name here. Fails if `name` exists: never replaces."""
@@ -278,7 +278,7 @@ class Pinned:
         self._opened.append(d)
         return d
 
-    def read(self, rel):
+    def read(self, rel, *, limit=None):
         """The bytes of the case file at rel (a/b/c), reached folder by folder without links."""
         *dirs, name = rel.split("/")
         opened, cur = [], self.dir
@@ -286,7 +286,7 @@ class Pinned:
             for part in dirs:
                 cur = cur.sub(part)
                 opened.append(cur)
-            return cur.read(name)
+            return cur.read(name, limit=limit)
         finally:
             for d in opened:
                 d.close()

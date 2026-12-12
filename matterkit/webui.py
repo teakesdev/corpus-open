@@ -52,8 +52,8 @@ BUSY = "Another program is writing to this case right now. Wait a moment and try
 CHANGED = ("This case's folder was moved, renamed or replaced while Matter Kit was using it, so nothing "
            "was saved. Reload the page and try again.")
 LAYERS = ("30s", "3min", "15min")
-DRAFT_EXTS = (".md", ".markdown", ".txt")
-UNSUPPORTED_DRAFT_EXTS = (".docx", ".doc", ".pdf", ".rtf", ".odt", ".pages")
+DRAFT_EXTS = (".md", ".markdown", ".txt", ".docx", ".pdf")
+UNSUPPORTED_DRAFT_EXTS = (".doc", ".rtf", ".odt", ".pages")
 # The server sets the author. A body naming one is refused, so a page can't write as someone else.
 AUTHOR_KEYS = {"author", "by", "created_by", "directed_by", "identity", "operator", "recorded_by"}
 _NAME_BAD = re.compile(r"[\x00-\x1f\x7f/\\]")
@@ -773,7 +773,7 @@ def h_drafts(app, req, case):
 
 
 def h_brief_check(app, req, case):
-    from . import briefcheck
+    from . import briefcheck, draftdocs
     body = req.json()
     path, mode = body.get("path"), body.get("mode") or "brief"
     if mode not in ("brief", "complaint"):
@@ -782,15 +782,18 @@ def h_brief_check(app, req, case):
         if not isinstance(path, str) or path not in _drafts(pin.path):  # only names this case's own walk produced
             raise HttpError(400, "Pick a draft from this case.")
         if path.lower().endswith(UNSUPPORTED_DRAFT_EXTS):
-            raise HttpError(400, "Brief check reads .md and .txt drafts only for now. In Word, use "
-                                 "File > Save As > Plain Text (.txt), put the copy in the case, and check that.")
-        shown = hashlib.sha256(pin.read(path)).hexdigest()  # read without following a link
+            raise HttpError(400, "Save the draft as .docx, .pdf, .md or .txt and select that copy.")
+        limit = draftdocs.MAX_DRAFT_BYTES if path.lower().endswith((".pdf", ".docx")) else None
+        draft = pin.read(path, limit=limit)
+        if limit is not None and len(draft) > limit:
+            raise HttpError(400, f"This draft exceeds the {limit}-byte size limit.")
         cites = briefcheck.CiteCheck(caller_id=req.identity.name)  # bare case cites to CourtListener, by default
         try:
-            rep = briefcheck.check(pin.path, os.path.join(pin.path, path), mode=mode, cites=cites)
+            rep = briefcheck.check(pin.path, os.path.join(pin.path, path), mode=mode, cites=cites,
+                                   draft_bytes=draft)
         except (ValueError, FileNotFoundError) as e:
             raise HttpError(400, f"Brief check refused: {e}") from None
-        if rep.draft_sha256 != shown:  # the report must describe the file that was picked
+        if rep.draft_sha256 != hashlib.sha256(pin.read(path, limit=len(draft))).hexdigest():
             raise HttpError(409, "The draft changed while it was being checked. Save it, then run the check again.")
         pin.check()
     return {"exit_code": rep.exit_code, "summary": rep.summary(), "report": rep.render()}
