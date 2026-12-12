@@ -434,7 +434,83 @@ function renderDocTable(box, documents) {
 }
 
 // --- facts ---
+let lastCitation = null;
+
+async function viewTimeline(panel, c, alive, base) {
+  panel.append(el("a", { href: caseHref(c.id, "facts"), text: "All facts" }),
+    el("h2", { text: "Timeline" }));
+  const { dated } = await api("GET", `/cases/${c.id}/timeline`);
+  if (!alive()) return;
+  if (!dated.length) {
+    panel.append(el("p", { text: "No dated facts to show." }));
+    return;
+  }
+  const list = el("ol", { class: "facts" });
+  for (const row of dated) {
+    const sources = row.sources.map(s => {
+      const label = [s.path, s.locator].filter(Boolean).join(", ");
+      if (!s.ref) return el("li", {}, label, el("small", { text: " · Preview requires a PDF page or text line citation in this case." }));
+      return el("li", {}, el("a", { href: base + "/" + row.id + "/" + s.ref,
+        id: "citation-" + s.ref, text: label, onclick: () => { lastCitation = s.ref; } }));
+    });
+    list.append(el("li", { class: "fact", "data-label": row.status },
+      el("strong", { text: row.date }), row.conflict && el("span", { class: "label", text: " · Dates disagree for " + row.event }),
+      el("p", { class: "fact-text", text: row.text }),
+      el("span", { class: "label", text: LABEL_NAME[row.status] || row.status }),
+      sources.length ? el("ul", {}, sources) : el("p", { text: "No source recorded." })));
+  }
+  panel.append(list);
+  if (lastCitation) $("citation-" + lastCitation)?.focus();
+}
+
+function passageText(data) {
+  const pre = el("pre", { class: "order-text" });
+  let number = data.first_line;
+  let line = number ? el("span", { class: "source-line" }) : pre;
+  const label = () => el("span", { class: "line-number", text: String(number++) + " " });
+  if (number) line.append(label());
+  for (const [part, marked] of [[data.before, false], [data.match, true], [data.after, false]]) {
+    const parts = data.first_line ? part.split("\n") : [part];
+    parts.forEach((words, i) => {
+      if (i) { pre.append(line); line = el("span", { class: "source-line" }, label()); }
+      if (words) line.append(marked ? el("mark", { text: words }) : document.createTextNode(words));
+    });
+  }
+  if (data.first_line) pre.append(line);
+  return pre;
+}
+
+async function viewPassage(panel, c, alive, base, fact, ref, mode) {
+  panel.append(el("a", { href: base, text: "Back to timeline" }));
+  if (!/^a_[0-9a-f]{12}$/.test(fact) || !/^[0-9a-f]{64}$/.test(ref) || (mode && mode !== "found"))
+    throw new Error("Choose a citation from the timeline.");
+  lastCitation = ref;
+  const data = await api("GET", `/cases/${c.id}/timeline/${fact}/${ref}` + (mode ? "?found=1" : ""));
+  if (!alive()) return;
+  const heading = el("h2", { tabindex: "-1", text: [data.path, data.location].join(", ") });
+  panel.append(heading, el("p", {}, el("strong", { text: LABEL_NAME[data.status] || data.status }), " · " + data.fact),
+    el("p", { text: "Cited location: " + data.locator }));
+  if (data.quote) panel.append(el("blockquote", { text: data.quote }));
+  panel.append(el("p", { text: data.verdict }));
+  const href = base + "/" + fact + "/" + ref;
+  if (data.alternative) panel.append(el("a", mode ? { href, text: "Return to cited location" } :
+    { href: href + "/found", text: "Open match at " + data.alternative }));
+  if (data.image) panel.append(el("h3", { text: "Original page" }),
+    el("img", { class: "order-page", src: "data:image/png;base64," + data.image, alt: heading.textContent }));
+  if (data.before || data.match || data.after || data.first_line) {
+    panel.append(el("h3", { text: data.first_line ? "Source lines" : "Extracted page text" }), passageText(data));
+  }
+  heading.focus();
+}
+
 async function viewFacts(panel, c, alive) {
+  const base = caseHref(c.id, "facts") + "/timeline";
+  const [, , , , section, fact, ref, mode] = location.hash.split("/");
+  if (section === "timeline") {
+    if (fact || ref) return viewPassage(panel, c, alive, base, fact, ref, mode);
+    return viewTimeline(panel, c, alive, base);
+  }
+  panel.append(el("a", { href: base, text: "Timeline" }));
   const [{ facts }, { documents }] = await Promise.all([api("GET", `/cases/${c.id}/facts`), api("GET", `/cases/${c.id}/documents`)]);
   panel.append(el("section", {}, el("h2", { text: "Add a fact" }), factForm(c, documents, alive)));
   const list = el("ul", { class: "facts" });

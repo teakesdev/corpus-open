@@ -270,3 +270,6 @@ tr.overdue td:first-child { color: var(--alarm); font-weight: 600; }
 .order-form [hidden] { display: none; }
 .order-form label > :is(input:not([type=checkbox]), textarea) { display: block; width: 100%; }
 @media (max-width: 760px) { .order-review { grid-template-columns: 1fr; } }
+
+.source-line { display: block; }
+.line-number { display: inline-block; min-width: 3ch; opacity: .75; user-select: none; }

@@ -14,10 +14,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from webui_helpers import KIT, build_workspace, cases, webui  # noqa: E402
+from matterkit import facts, store  # noqa: E402
 
 HARNESS = os.path.join(KIT, "tests", "loopback_sitecustomize")
 
@@ -127,7 +129,14 @@ class TestUiUnderHarness(unittest.TestCase):
             "bears_on": "Local Rule 99(a)", "sources": [{"document_id": memo, "locator": "p. 1", "quote": "arrived at 9:14 PM"}]})
         self.assertEqual(status, 200, made)
         entry = made["entry"]["id"]
-        calls = [("GET", "/session", None, None), ("GET", "/cases", None, None),
+        with closing(store.connect(self.alpha)) as conn:
+            facts.add(conn, self.alpha, "An arrival was recorded.", "DOCUMENTED FACT",
+                      ["Evidence/memo.md@L3"], date="2026-11-04")
+        _, listed = self.call("GET", c + "/timeline")
+        row, = listed["dated"]
+        citation = c + "/timeline/" + row["id"] + "/" + row["sources"][0]["ref"]
+        calls = [("GET", c + "/timeline", None, None), ("GET", citation, None, None),
+                 ("GET", "/session", None, None), ("GET", "/cases", None, None),
                  ("POST", "/cases", {"name": "Gamma v. County"}, None),
                  ("GET", c + "/status", None, None), ("GET", c + "/documents", None, None),
                  ("POST", c + "/verify", {}, None), ("POST", c + "/scan", {}, None),
@@ -151,7 +160,8 @@ class TestUiUnderHarness(unittest.TestCase):
                  ("GET", c + "/caselaw", None, None), ("POST", c + "/caselaw", {"on": True}, None),
                  ("POST", "/courtlistener-key", {"key": "0123456789abcdef0123456789abcdef01234567"}, None)]
         # every route in the table is exercised here
-        exercised = {(m, re.sub(r"\?.*$", "", p).replace(page, webui.ORDER_PAGE).replace(c, webui.CASE).replace(item, webui.ITEM).replace(entry, webui.CITEM))
+        exercised = {(m, re.sub(r"\?.*$", "", p).replace(citation, webui.PASSAGE).replace(page, webui.ORDER_PAGE)
+                      .replace(c, webui.CASE).replace(item, webui.ITEM).replace(entry, webui.CITEM))
                      for m, p, _, _ in calls}
         self.assertEqual(exercised, {(m, p) for m, p, _, _ in webui.ROUTES})
         for method, path, body, raw in calls:

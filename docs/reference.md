@@ -1109,6 +1109,12 @@ python3 matter.py timeline ~/cases/my-case --conflicts          # only the event
 python3 matter.py timeline ~/cases/my-case --label allegation    # or --doc Filings/complaint.pdf, --hypotheses
 ```
 
+- **Open a cited passage.** In the local browser choose **Facts → Timeline**, then a source.
+  A PDF citation opens the original page alongside selectable text. A text or Markdown citation
+  opens numbered lines in context. The reader checks the registered fingerprint each time.
+  Highlighting identifies a unique passage in the displayed text. If the quote is on a
+  different page or line, follow **Open match** to inspect it. **Back to timeline** returns
+  to the citation. Supported locations are one physical PDF page or a text line or range.
 - **Dates** are `YYYY-MM-DD`, `YYYY-MM` or `YYYY`, only as precise as a source is.
   `--date-end` makes a range, `--approx` marks "on or about", and `--inferred`
   marks a date worked out rather than stated by any source. A month sorts before
