@@ -130,6 +130,11 @@ legend { font-weight: 600; margin-bottom: .4rem; padding: 0; }
 .error { color: var(--alarm); font-weight: 600; max-width: var(--measure); }
 .done { color: var(--ok); font-weight: 600; }
 
+.source-quote { grid-column: 1 / -1; }
+.source-quote textarea { min-height: 3rem; }
+.fact-dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); gap: .5rem; margin-top: .8rem; }
+.fact-dates input { width: 100%; }
+
 /* --- facts: how sure a fact is shows in its margin line --- */
 .facts { list-style: none; margin: 0; padding: 0; max-width: calc(var(--measure) + 2rem); }
 .fact { padding: .2rem 0 .2rem 1rem; margin: 0 0 1.4rem; border-left: 5px solid var(--ink); }

@@ -35,6 +35,40 @@ class TestCitedPassage(unittest.TestCase):
         row, = self.get(self.base)[1]["dated"]
         return [self.base + "/" + self.fact + "/" + s["ref"] for s in row["sources"]]
 
+    def test_add_dated_fact_then_open_both_sources(self):
+        case = self.base.removesuffix("/timeline")
+        docs = self.get(case + "/documents")[1]["documents"]
+        ids = {d["rel_path"]: d["id"] for d in docs}
+        body = {"text": "Two accounts of arrival.", "status": "ALLEGATION", "date": "2026-11-03",
+                "date_end": "2026-11-04", "approximate": True, "inferred": True, "event": "Delivery",
+                "sources": [{"document_id": ids["Evidence/memo.md"], "locator": "L3", "quote": "arrived at 9:14 PM"},
+                            {"document_id": ids["Evidence/declaration.md"], "locator": "L2", "quote": "Notice arrived"}]}
+        code, result = call(self.app, "POST", case + "/facts", body)
+        self.assertEqual(code, 200, result)
+        fact = result["fact"]
+        self.assertEqual(fact["quotes"], 2)
+        self.assertTrue(fact["date"]["inferred"] and fact["date"]["approximate"])
+        row, other = self.get(self.base)[1]["dated"]
+        self.assertEqual(row["id"], fact["id"])
+        self.assertTrue(row["conflict"] and other["conflict"])
+        for source in row["sources"]:
+            code, preview = self.get(self.base + "/" + fact["id"] + "/" + source["ref"])
+            self.assertEqual(code, 200)
+            self.assertEqual(preview["match"].split(), preview["quote"].split())
+
+    def test_malformed_fact_fields_do_not_partially_save(self):
+        case = self.base.removesuffix("/timeline")
+        doc = self.get(case + "/documents")[1]["documents"][0]
+        source = {"document_id": doc["id"], "locator": "L1"}
+        original = self.get(case + "/facts")
+        for fields in [{"date": "2026-02-30"}, {"event": "arrival"}, {"quotes": ["orphan"]},
+                       {"inferred": "false"}, {"sources": [dict(source, quote=123)]},
+                       {"sources": [source, source]}, {"sources": [dict(source, quote="one")], "quotes": ["two"]}]:
+            with self.subTest(fields=fields):
+                code, _ = call(self.app, "POST", case + "/facts", {"text": "Event", "status": "UNKNOWN", **fields})
+                self.assertEqual(code, 400)
+                self.assertEqual(self.get(case + "/facts"), original)
+
     def test_identity_integrity_and_line_navigation(self):
         wrong, right = self.links()
         status, view = self.get(wrong)

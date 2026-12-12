@@ -447,7 +447,7 @@ async function viewTimeline(panel, c, alive, base) {
   const { dated } = await api("GET", `/cases/${c.id}/timeline`);
   if (!alive()) return;
   if (!dated.length) {
-    panel.append(el("p", { text: "No dated facts to show." }));
+    panel.append(el("p", { text: "Add a date to a new fact to see it here. Hypotheses stay in Facts." }));
     return;
   }
   const list = el("ol", { class: "facts" });
@@ -459,7 +459,7 @@ async function viewTimeline(panel, c, alive, base) {
         id: "citation-" + s.ref, text: label, onclick: () => { lastCitation = s.ref; } }));
     });
     list.append(el("li", { class: "fact", "data-label": row.status },
-      el("strong", { text: row.date }), row.conflict && el("span", { class: "label", text: " · Dates disagree for " + row.event }),
+      el("strong", { text: row.date }), row.event && el("span", { class: "label", text: (row.conflict ? " · Dates disagree for " : " · ") + row.event }),
       el("p", { class: "fact-text", text: row.text }),
       el("span", { class: "label", text: LABEL_NAME[row.status] || row.status }),
       sources.length ? el("ul", {}, sources) : el("p", { text: "No source recorded." })));
@@ -538,6 +538,7 @@ async function viewFacts(panel, c, alive) {
 function factItem(f) {
   const src = f.sources.map((s) => s.rel_path + (s.locator ? `, ${s.locator}` : "")).join("; ");
   return el("li", { class: "fact", "data-label": f.status },
+    f.date && el("strong", { text: [f.date.date_start, f.date.date_end].filter(Boolean).join(" – ") }),
     el("p", { class: "fact-text", text: f.text }),
     el("p", { class: "fact-meta" }, el("span", { class: "label", text: LABEL_NAME[f.status] || f.status }),
       f.unsupported ? el("span", { class: "nosource", text: "No source yet" }) : src),
@@ -547,13 +548,20 @@ function factItem(f) {
 function factForm(c, documents, alive) {
   const err = el("p", { class: "error", role: "alert" });
   const text = el("textarea", { id: "fact-text", required: true });
+  const date = el("input", { id: "fact-date", type: "text", placeholder: "2026-11-06" });
+  const until = el("input", { id: "fact-until", type: "text", placeholder: "For a range" });
+  const event = el("input", { id: "fact-event", type: "text", placeholder: "Notice delivered" });
+  const approximate = el("input", { type: "checkbox" });
+  const inferred = el("input", { type: "checkbox" });
   const sources = el("div");
   const addSource = () => {
     const row = el("div", { class: "source-row" },
       el("select", { "aria-label": "Document" }, el("option", { value: "", text: "Pick a document…" }),
         documents.map((d) => el("option", { value: d.id, text: d.rel_path }))),
-      el("input", { type: "text", "aria-label": "Page or place in the document", placeholder: "Page or ¶", maxlength: 200 }),
-      el("button", { class: "btn quiet", type: "button", text: "Remove", onclick: () => row.remove() }));
+      el("input", { type: "text", "aria-label": "Page or place in the document", placeholder: "p. 2 or L4-L6", maxlength: 200 }),
+      el("button", { class: "btn quiet", type: "button", text: "Remove", onclick: () => row.remove() }),
+      el("label", { class: "source-quote" }, "Exact words from this source (optional)",
+        el("textarea", { placeholder: "Copy the passage as written." })));
     sources.append(row);
   };
   if (documents.length) addSource();
@@ -566,12 +574,21 @@ function factForm(c, documents, alive) {
       const status = form.querySelector("input[name=label]:checked");
       if (!status) { err.textContent = "Pick how sure this fact is."; return; }
       const picked = [...sources.querySelectorAll(".source-row")].map((r) => ({
-        document_id: r.querySelector("select").value, locator: r.querySelector("input").value.trim() })).filter((s) => s.document_id);
+        document_id: r.querySelector("select").value, locator: r.querySelector("input").value.trim(),
+        quote: r.querySelector("textarea").value.trim() })).filter((s) => s.document_id || s.locator || s.quote);
+      if (picked.some(s => !s.document_id)) {
+        err.textContent = "Pick a document for each location or quote."; return;
+      }
       submit.disabled = true;
       try {
-        const { fact } = await api("POST", `/cases/${c.id}/facts`, { text: text.value, status: status.value, sources: picked });
+        const { fact } = await api("POST", `/cases/${c.id}/facts`, { text: text.value, status: status.value, sources: picked,
+          date: date.value.trim(), date_end: until.value.trim(), event: event.value.trim(),
+          approximate: approximate.checked, inferred: inferred.checked });
         toast(`Fact added to ${c.title}.${fact.unsupported ? " It has no source yet." : ""}`);
-        if (alive()) render();  // only if this form is still the one on screen; otherwise it would wipe whatever the user moved on to
+        if (alive()) {
+          if (fact.date && fact.status !== "HYPOTHESIS") location.hash = caseHref(c.id, "facts") + "/timeline";
+          else render();
+        }
       } catch (ex) {
         if (alive()) err.textContent = ex.message;
         else toast(`Couldn't add the fact to ${c.title}: ${ex.message}`);  // this form is gone, so its error line can't be seen
@@ -582,7 +599,15 @@ function factForm(c, documents, alive) {
     el("p", { class: "hint", text: "One fact at a time, in plain words. Include the date and who, if you know them." })),
   el("fieldset", {}, el("legend", { text: "How sure is it?" }), LABELS.map(([k, name, help]) =>
     el("label", { class: "choice" }, el("input", { type: "radio", name: "label", value: k }), el("span", {}, el("b", { text: name }), ` ${help}`)))),
+  el("fieldset", {}, el("legend", { text: "When did it happen? (optional)" }),
+    el("p", { class: "hint", text: "Use a year, month or day (2026, 2026-11 or 2026-11-06). Dated facts appear on the timeline. Hypotheses stay off the timeline." }),
+    el("div", { class: "fact-dates" }, el("label", {}, "Date", date), el("label", {}, "End date", until)),
+    el("label", { class: "choice" }, approximate, "The date is approximate"),
+    el("label", { class: "choice" }, inferred, "I worked out the date from other facts"),
+    el("label", {}, "Event name (optional)", event),
+    el("p", { class: "hint", text: "Reuse this name to compare dates for the same event." })),
   el("fieldset", {}, el("legend", { text: "Where does it come from?" }),
+    el("p", { class: "hint", text: "To open a source from the timeline, enter one PDF page (p. 2) or text lines (L4-L6)." }),
     documents.length ? sources : el("p", { class: "hint", text: "Add documents to this case first; then you can point to them here." }),
     documents.length ? el("button", { class: "btn quiet", type: "button", text: "Add another source", onclick: addSource }) : null),
   err, submit);

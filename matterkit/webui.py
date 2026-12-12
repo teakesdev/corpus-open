@@ -548,16 +548,30 @@ def h_fact_add(app, req, case):
     body = req.json()
     if not isinstance(body.get("text"), str) or not isinstance(body.get("status", ""), str):
         raise HttpError(400, "A fact needs its text and a label.")
-    if not isinstance(body.get("sources") or [], list):
+    for field in ("date", "date_end", "event"):
+        if body.get(field) is not None and not isinstance(body[field], str):
+            raise HttpError(400, f"{field} must be text")
+    for field in ("approximate", "inferred"):
+        if not isinstance(body.get(field, False), bool):
+            raise HttpError(400, f"{field} must be true or false")
+    if not isinstance(body.get("sources", []), list):
         raise HttpError(400, "sources must be a list")
-    sources = []
-    for s in body.get("sources") or []:
+    sources, quotes = [], []
+    for s in body.get("sources", []):
         if not isinstance(s, dict) or not isinstance(s.get("document_id"), str):
             raise HttpError(400, "each source needs a document_id")
-        loc = s.get("locator") or ""
+        loc = s.get("locator") if s.get("locator") is not None else ""
         if not isinstance(loc, str) or len(loc) > 200 or "\n" in loc or "\r" in loc:
             raise HttpError(400, "a source's page or location must be one short line")
-        sources.append({"document_id": s["document_id"], "locator": loc.strip() or None})
+        source = {"document_id": s["document_id"], "locator": loc.strip() or None}
+        if source in sources:
+            raise HttpError(400, "Use one quote per location. Combine the words or choose another location.")
+        sources.append(source)
+        quotes.append(s.get("quote"))
+    if "quotes" in body:
+        if not isinstance(body["quotes"], list) or any("quote" in s for s in body.get("sources", [])):
+            raise HttpError(400, "Use either a list of quotes or a quote on each source.")
+        quotes = body["quotes"]
     with _store(app, case, write=True) as (conn, pin):
         known = {r["id"] for r in conn.execute("SELECT id FROM documents")}
         if any(s["document_id"] not in known for s in sources):
@@ -565,7 +579,9 @@ def h_fact_add(app, req, case):
             raise HttpError(400, "That source isn't a document registered in this case.")
         try:
             return {"fact": facts.add(conn, pin.path, body.get("text"), body.get("status") or "",
-                                      sources, by=store.attribution(req.identity.author))}
+                                      sources, by=store.attribution(req.identity.author), quotes=quotes,
+                                      date=body.get("date"), date_end=body.get("date_end"), event=body.get("event"),
+                                      approximate=body.get("approximate", False), inferred=body.get("inferred", False))}
         except (facts.FactError, subcase.SubcaseError) as e:
             raise HttpError(400, str(e)) from None
 
