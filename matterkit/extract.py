@@ -13,7 +13,7 @@ determines both what a locator means and where it is stored. The schemes are
 never mixed and one is never coerced into another.
 
 ``pdf-page``   (RFC 0004)  PDF. Locator is a 1-based page number recovered
-                           from the file's own page/content-stream structure.
+                           from Poppler's physical page breaks.
                            Stored in ``document_pages``.
 ``docx-structural`` (RFC 0005) DOCX. Locator is a structural path through the
                            OOXML block tree. Stored in ``document_blocks``.
@@ -232,6 +232,7 @@ class DocumentText:
     text: str = ""             # full extracted part text; block offsets index this
     text_sha256: str | None = None
     parts: PartInventory | None = None
+    reader: str | None = None
 
 
 def physical_pages(data: bytes, executable: str | None) -> list[str] | None:
@@ -249,13 +250,16 @@ def physical_pages(data: bytes, executable: str | None) -> list[str] | None:
 
 
 def extract_pdf(path: str) -> DocumentText:
-    pages = physical_pages(Path(path).read_bytes(), shutil.which("pdftotext"))
+    from .draftdocs import _pdftotext_version
+    exe = shutil.which("pdftotext")
+    pages = physical_pages(Path(path).read_bytes(), exe)
     doc = DocumentText(path=path, kind="pdf", locator_scheme=LOCATOR_SCHEME_PDF_PAGE)
     if not pages:
         doc.status = "extraction-failed"
         doc.reason = "cannot identify PDF pages. Check the PDF and install Poppler (pdftotext)."
         doc.pages = [Page(1, "", doc.status, doc.reason)]
         return doc
+    doc.reader = _pdftotext_version(exe)
     for n, text in enumerate(pages, 1):
         if text.strip():
             doc.pages.append(Page(n, text, text_sha256=hashlib.sha256(text.encode()).hexdigest()))
@@ -283,15 +287,15 @@ def record_pages(conn, sha, doc):
         "INSERT INTO document_pages (document_sha256,page_number,text_sha256,text,status) VALUES (?,?,?,?,?)",
         [(sha, p.number, p.text_sha256, p.text, p.status) for p in doc.pages])
     if doc.locator_scheme == LOCATOR_SCHEME_PDF_PAGE and doc.status == "extracted":
-        conn.execute("INSERT INTO pdf_page_sets VALUES (?,?)",
-                     (sha, _page_digest(sha, (p.text for p in doc.pages))))
+        conn.execute("INSERT INTO pdf_page_sets (document_sha256, pages_sha256, reader) VALUES (?,?,?)",
+                     (sha, _page_digest(sha, (p.text for p in doc.pages)), doc.reader))
 
 
 def cached_pdf_pages(conn, sha):
     """Read the receipt and pages together. A legacy or partial cache is a miss."""
     try:
         rows = conn.execute(
-            "SELECT p.page_number,p.text,p.status,p.text_sha256,s.pages_sha256 FROM document_pages p "
+            "SELECT p.page_number,p.text,p.status,p.text_sha256,s.reader,s.pages_sha256 FROM document_pages p "
             "JOIN pdf_page_sets s USING(document_sha256) WHERE document_sha256=? ORDER BY page_number",
             (sha,)).fetchall()
     except sqlite3.OperationalError:  # older read-only cases have no pdf_page_sets
@@ -299,7 +303,7 @@ def cached_pdf_pages(conn, sha):
     if not rows:
         return None
     pages = []
-    for n, (number, text, status, digest, _) in enumerate(rows, 1):
+    for n, (number, text, status, digest, _, _) in enumerate(rows, 1):
         if number != n or not isinstance(text, str):
             return None
         if status == "extracted":
@@ -308,7 +312,7 @@ def cached_pdf_pages(conn, sha):
         elif status != "extraction-failed" or text or digest is not None:
             return None
         pages.append(text)
-    return pages if _page_digest(sha, pages) == rows[0][-1] else None
+    return (pages, rows[0]["reader"]) if _page_digest(sha, pages) == rows[0][-1] else None
 
 
 def extract_text(path: str) -> DocumentText:

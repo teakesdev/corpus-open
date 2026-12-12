@@ -233,7 +233,8 @@ CREATE TABLE IF NOT EXISTS document_pages (
 -- A complete physical-page extraction. Older rows lack this receipt.
 CREATE TABLE IF NOT EXISTS pdf_page_sets (
   document_sha256 TEXT PRIMARY KEY,
-  pages_sha256 TEXT NOT NULL
+  pages_sha256 TEXT NOT NULL,
+  reader TEXT
 );
 -- RFC 0005: DOCX content, addressed by STRUCTURAL locator.
 -- Deliberately a sibling of document_pages rather than a reuse of it: DOCX
@@ -448,6 +449,10 @@ def connect_readonly(matter_dir: str) -> sqlite3.Connection:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Backward-compatible migrations for stores created before v0.2 (RFC 0001)."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(pdf_page_sets)")]
+    if cols and "reader" not in cols:
+        conn.execute("ALTER TABLE pdf_page_sets ADD COLUMN reader TEXT")
+        conn.commit()
     cols = [r[1] for r in conn.execute("PRAGMA table_info(authorities)")]
     if cols and "check_evidence" not in cols:
         conn.execute("ALTER TABLE authorities ADD COLUMN check_evidence TEXT")

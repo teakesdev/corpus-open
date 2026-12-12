@@ -389,7 +389,10 @@ def export(case_dir: str, draft_path: str, alias: str, doctype: str, caption_pat
         checked = f.read()
     if hashlib.sha256(checked).hexdigest() != report.draft_sha256:
         raise ExportRefused("the draft changed after brief check. Check it again before exporting.")
-    raw = checked.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        raw = checked.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError:
+        raise ExportRefused("the draft is not valid UTF-8. Save it as UTF-8 and check it again.") from None
     body, title, italicized, notes = convert_body(raw, template)
     meta, cap_notes = check_caption(load_caption(caption_path), template, title)
     notes = cap_notes + notes
