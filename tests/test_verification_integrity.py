@@ -46,9 +46,57 @@ class VerificationIntegrity(unittest.TestCase):
                                         use_pdftotext=transient)
         self.assertEqual([r.verdict for r in results], [verdict])
         with closing(store.connect_readonly(self.folder)) as conn:
-            docs = briefcheck.Docs(conn, self.folder, {}, transient)
+            docket, _ = briefcheck.load_docket(self.folder)
+            docs = briefcheck.Docs(conn, self.folder, docket, transient)
             with closing(docs):
                 self.assertEqual(timeline.check_quote(docs, self.rel, f"p. {page}", quote)["verdict"], verdict)
+
+    def add_copy(self, text):
+        name = "Evidence/transcript.txt"
+        copy = Path(self.folder, name)
+        copy.write_text(text, encoding="utf-8")
+        with closing(store.connect(self.folder)) as conn:
+            ingest.ingest_paths(conn, self.folder, [str(copy)])
+        Path(self.folder, ".matter/docket.json").write_text(json.dumps({
+            "entries": {"12": self.rel}, "text_copies": {self.rel: name}}))
+
+    def test_unpaged_copy_can_match_document_but_cannot_confirm_a_page(self):
+        self.register(pdf([[], [(60, 500, "Delivery confirmed")]], compress=True), "pdf")
+        self.add_copy("Delivery confirmed")
+        for page in (1, 2):
+            self.check_page(page, timeline.CANT_CHECK)
+        result, = quotecheck.check_text(self.folder, 'The record states "Delivery confirmed" Doc. 12.',
+                                        use_pdftotext=False)
+        self.assertEqual(result.verdict, timeline.EXACT)
+        self.assertNotIn("p. 1", result.found_on)
+
+    def test_matching_copy_preserves_blank_leading_page(self):
+        self.register(pdf([[], []], compress=True), "pdf")
+        self.add_copy("\fDelivery confirmed")
+        self.check_page(1, timeline.WRONG_PAGE)
+        self.check_page(2, timeline.EXACT)
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "requires Poppler")
+    def test_physical_pages_override_unpaged_copy_before_and_after_indexing(self):
+        self.register(pdf([[], [(60, 500, "Delivery confirmed")]], compress=True), "pdf")
+        self.add_copy("Delivery confirmed")
+        for transient in (True, False):
+            if not transient:
+                self.index(self.rel)
+            self.check_page(1, timeline.WRONG_PAGE, transient)
+            self.check_page(2, timeline.EXACT, transient)
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "requires Poppler")
+    def test_incomplete_page_breaks_do_not_shorten_pdf(self):
+        self.register(pdf([[], [], [(60, 500, "Delivery confirmed")]], compress=True), "pdf")
+        self.add_copy("First page\fDelivery confirmed")
+        self.index(self.rel)
+        self.check_page(2, timeline.WRONG_PAGE)
+        self.check_page(3, timeline.EXACT)
+        draft = Path(self.folder, "draft.md")
+        draft.write_text('The record states "Delivery confirmed" Doc. 12 at 3.')
+        report = briefcheck.check(self.folder, str(draft), use_pdftotext=False)
+        self.assertNotIn("pin-out-of-range", [f.code for f in report.findings])
 
     @unittest.skipUnless(shutil.which("pdftotext"), "requires Poppler")
     def test_blank_pages_survive_indexing_and_incomplete_cache_is_untrusted(self):

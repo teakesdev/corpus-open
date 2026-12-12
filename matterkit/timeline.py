@@ -197,6 +197,10 @@ def check_quote(docs, rel: str, locator: str | None, quote: str | None) -> dict:
         if briefcheck._find(frags, "\n".join(pages)) is not None:
             return {"verdict": WRONG_PAGE, "where": "another paragraph", "note": f"not in {loc}"}
         return {"verdict": NOT_FOUND, "where": "", "note": f"not in {label}"}
+    if rel in docs.unpaginated:
+        if loc:
+            return {"verdict": CANT_CHECK, "where": "", "note": "text copy does not align with the PDF pages"}
+        count = None
     pins = briefcheck._pin_ranges(loc) if _PAGE_LOC.match(loc) and count else []
     hits = [i + 1 for i, p in enumerate(pages) if briefcheck._find(frags, p) is not None]
     where = f"p. {', '.join(map(str, hits))}" if hits and count else ""

@@ -751,6 +751,7 @@ class Docs:
             except (OSError, subprocess.SubprocessError):
                 self.pdftotext_version = "pdftotext (version unknown)"
         self._cache: dict = {}
+        self.unpaginated = set()  # PDF transcripts usable for document-level checks only
         self.read: dict = {}  # rel_path -> sha256 actually verified
         self.paths: dict = {}  # rel_path -> absolute path of the verified bytes
         self.parents = None  # subcase.ParentView, opened on first parent: reference
@@ -819,12 +820,7 @@ class Docs:
 
     def _load(self, rel, r):
         ext = os.path.splitext(rel)[1].lower()
-        count = None
-        if ext == ".pdf":
-            raw = self.verified_bytes(rel)
-            if raw is None:
-                return None, None, ""
-            count = _pdf_page_count(raw)
+        transcript = None
         copy = (self.docket.get("text_copies") or {}).get(rel)
         if copy:
             _, problem = self.verify(copy)
@@ -832,23 +828,45 @@ class Docs:
                 data = self.verified_bytes(copy)
                 if data is not None:
                     pages, n = _split_pages(data.decode("utf-8", "replace"))
-                    return pages, n or count, f"text copy {copy}"
+                    if ext != ".pdf":
+                        return pages, n, f"text copy {copy}"
+                    transcript = pages, f"text copy {copy}"
         if ext in (".md", ".txt", ".markdown", ".text"):
             data = self.verified_bytes(rel)
             if data is not None:
                 pages, n = _split_pages(data.decode("utf-8", "replace"))
                 return pages, n, rel
         if ext == ".pdf":
-            cached = extract.cached_pdf_pages(self.conn, r["sha256"])
-            if cached:
-                pages, version = cached
-                return pages, len(pages), "extracted page text in the store via " + (version or "pdftotext")
-            pages = extract.physical_pages(raw, self.pdftotext)
-            if pages and any(page.strip() for page in pages):
-                return pages, len(pages), f"{rel} read transiently with {self.pdftotext_version} (not stored)"
-            if pages:
-                count = len(pages)
-        return None, count, ""
+            raw = self.verified_bytes(rel)
+            if raw is None:
+                return None, None, ""
+            pages, count, label = pdf_page_text(self.conn, r["sha256"], raw, transcript, self.pdftotext,
+                                                f"{rel} read transiently with {self.pdftotext_version} (not stored)")
+            if pages is None and transcript:
+                # Keep whole-document and paragraph search without inventing page positions.
+                self.unpaginated.add(rel)
+                return ["\n".join(transcript[0])], count, transcript[1]
+            return pages, count, label
+        return None, None, ""
+
+
+def pdf_page_text(conn, sha, raw, transcript, executable, transient_label):
+    """Pick a page-aligned source for verified PDF bytes. A copy never establishes page count."""
+    cached = extract.cached_pdf_pages(conn, sha)
+    count = len(cached[0]) if cached else _pdf_page_count(raw)
+    if transcript and len(transcript[0]) == count:
+        return transcript[0], count, transcript[1]
+    if cached:
+        pages, version = cached
+        return pages, count, "Indexed PDF text · " + (version or "pdftotext")
+    pages = extract.physical_pages(raw, executable)
+    if pages:
+        count = len(pages)
+        if transcript and len(transcript[0]) == count:
+            return transcript[0], count, transcript[1]
+        if any(page.strip() for page in pages):
+            return pages, count, transient_label
+    return None, count, ""
 
 
 def _split_pages(text: str):
@@ -1778,6 +1796,16 @@ class _Checker:
                     q.status = "wrong-page"
                     self.rep.add("WARN", "quote-wrong-paragraph", line, qtext,
                                  f"found in {label} but not in the cited paragraph(s)")
+                else:
+                    q.status = "not-found"
+                    self.rep.add("BLOCK", "quote-not-found", line, qtext, f"not found in {label}")
+                continue
+            if src.target in self.docs.unpaginated:
+                if src.pin:
+                    q.status, q.note = "unchecked", "text copy does not align with the PDF pages"
+                    self.rep.add("UNCHECKED", "quote-unchecked", line, qtext, q.note)
+                elif _find(frags, pages[0]) is not None:
+                    q.status, q.where = "found", "document only"
                 else:
                     q.status = "not-found"
                     self.rep.add("BLOCK", "quote-not-found", line, qtext, f"not found in {label}")
