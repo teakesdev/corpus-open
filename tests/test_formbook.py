@@ -100,6 +100,12 @@ class ExportTest(Base):
             with self.assertRaisesRegex(formbook.ExportRefused, "changed"):
                 self.export()
 
+    def test_invalid_utf8_refused(self):
+        path = Path(self.dir, "memo.md")
+        path.write_bytes(DRAFT.encode() + b"\xff")
+        with self.assertRaisesRegex(formbook.ExportRefused, "UTF-8"):
+            formbook.export(self.dir, str(path), "mssd", "motion-brief", self.caption(), use_pdftotext=False)
+
     def test_header_hashes_original_crlf_bytes(self):
         raw = DRAFT.replace("\n", "\r\n").encode()
         path = Path(self.dir, "memo.md")

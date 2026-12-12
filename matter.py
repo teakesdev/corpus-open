@@ -884,10 +884,12 @@ def _extract_snapshot(path, expected):
     """Hash and extract one private copy. DOCX readers need a seekable file."""
     import hashlib
     import tempfile
-    from matterkit import extract
+    from matterkit import extract, ingest
 
     suffix = os.path.splitext(path)[1].lower()
     if suffix not in (".pdf", ".txt", ".md", ".docx"):
+        if expected is not None and ingest.sha256_file(path) != expected:
+            raise ValueError("source changed since registration. Check it with matter.py verify.")
         return None, extract.extract_text(path)
     with tempfile.TemporaryDirectory() as folder:
         snapshot = os.path.join(folder, "source" + suffix)
@@ -910,6 +912,8 @@ def cmd_pages(args):
              if not r["rel_path"].startswith("parent:")}
     if args.path:
         rel = os.path.relpath(args.path, args.case_dir) if os.path.isabs(args.path) else os.path.normpath(args.path)
+        if rel not in files:
+            print(f"{rel} is not registered. Extraction alone does not register evidence.", file=sys.stderr)
         files = {rel: files.get(rel)}
     total_ok = total_fail = refused = 0
     for rel, expected in files.items():
@@ -917,7 +921,7 @@ def cmd_pages(args):
         try:
             if (not path or not os.path.isfile(path)
                     or not ingest.is_within_matter(os.path.realpath(path), os.path.realpath(args.case_dir))):
-                raise ValueError("missing or outside the case folder")
+                raise ValueError("missing or outside the case folder. Check the case-relative path and registration.")
             sha, doc = _extract_snapshot(path, expected)
         except (ValueError, OSError) as exc:
             refused += 1
@@ -948,6 +952,11 @@ def cmd_pages(args):
                 print(f"   ⚠ {doc.reason}")
             continue
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if doc.status != "extracted" and extract.cached_pdf_pages(conn, sha):
+                total_fail += 1
+                print(f"⚠ {rel}: {doc.reason} Kept existing verified page index.")
+                continue
             extract.record_pages(conn, sha, doc)
         for pg in doc.pages:
             if pg.status == "extracted":

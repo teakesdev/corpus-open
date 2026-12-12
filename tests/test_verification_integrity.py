@@ -2,6 +2,7 @@
 from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -59,6 +60,48 @@ class VerificationIntegrity(unittest.TestCase):
         with closing(store.connect(self.folder)) as conn, conn:
             conn.execute("DELETE FROM document_pages WHERE page_number=3")
         self.check_page(2, timeline.CANT_CHECK)
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "requires Poppler")
+    def test_failed_refresh_keeps_verified_pages_and_tampering_invalidates_them(self):
+        self.register(pdf([[], [(60, 500, "Delivery confirmed")]], compress=True), "pdf")
+        self.index()
+        with mock.patch.dict(os.environ, {"PATH": ""}):
+            self.assertIn("Kept existing verified page index", self.index())
+        self.check_page(2, timeline.EXACT)
+        with closing(store.connect(self.folder)) as conn, conn:
+            text = "Substituted contents"
+            conn.execute("UPDATE document_pages SET text=?,text_sha256=? WHERE page_number=2",
+                         (text, hashlib.sha256(text.encode()).hexdigest()))
+        self.check_page(2, timeline.CANT_CHECK)
+
+    def test_changed_unsupported_file_is_also_reported(self):
+        self.register(b"old", "bin")
+        self.path.write_bytes(b"changed")
+        self.assertIn("changed", self.index(expected=1))
+
+    def test_pdf_replaced_after_verification_is_never_sent_to_reader(self):
+        self.register(pdf([[(60, 500, "Original record")]]), "pdf")
+        with closing(store.connect_readonly(self.folder)) as conn:
+            with closing(briefcheck.Docs(conn, self.folder, {}, False)) as docs:
+                row, problem = docs.verify(self.rel)
+                self.assertIsNone(problem)
+                self.path.write_bytes(pdf([[(60, 500, "Replacement")]]))
+                with mock.patch.object(extract, "physical_pages") as reader:
+                    self.assertIsNone(docs._load(self.rel, row)[0])
+                    reader.assert_not_called()
+
+    def test_lines_changed_after_read_are_uncheckable(self):
+        self.register(b"Original record")
+        with closing(store.connect_readonly(self.folder)) as conn:
+            with closing(briefcheck.Docs(conn, self.folder, {}, False)) as docs:
+                read = docs.text
+                def swapped(rel):
+                    pages = read(rel)
+                    self.path.write_bytes(b"Delivery confirmed")
+                    return pages
+                with mock.patch.object(docs, "text", side_effect=swapped):
+                    verdict = timeline.check_quote(docs, self.rel, "L1", "Delivery confirmed")
+                self.assertEqual(verdict["verdict"], timeline.CANT_CHECK)
 
     def test_no_poppler_does_not_number_compressed_streams(self):
         self.register(pdf([[], [(60, 500, "Delivery confirmed")]], compress=True), "pdf")

@@ -469,11 +469,11 @@ Run `pages` again to refresh older indexes. For PDF pages, install Poppler
 (`pdftotext`). Blank pages keep their position. Checks ignore older or incomplete
 PDF indexes and read the verified source when possible. Plain text checks read
 the source directly to preserve page breaks. Changed or missing registered files
-are refused and the command exits with status 1. Paths are relative to the case.
+are refused and the command exits with status 1. Paths are relative to the case. A failed PDF refresh preserves a verified index for the same bytes.
 
 | scheme | format | locator | stored in |
 |---|---|---|---|
-| `pdf-page` | PDF | 1-based page number read from the file's structure | `document_pages` |
+| `pdf-page` | PDF | 1-based physical page number from Poppler | `document_pages` |
 | `docx-structural` | DOCX | path through the OOXML block tree, e.g. `word/document.xml#b3/r1/c0/b0` | `document_blocks` |
 | `whole-file` | `.txt` / `.md` | the file is one unit | `document_pages` |
 

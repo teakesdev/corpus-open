@@ -839,9 +839,10 @@ class Docs:
                 pages, n = _split_pages(data.decode("utf-8", "replace"))
                 return pages, n, rel
         if ext == ".pdf":
-            pages = extract.cached_pdf_pages(self.conn, r["sha256"])
-            if pages:
-                return pages, len(pages), "extracted page text in the store"
+            cached = extract.cached_pdf_pages(self.conn, r["sha256"])
+            if cached:
+                pages, version = cached
+                return pages, len(pages), "extracted page text in the store via " + (version or "pdftotext")
             pages = extract.physical_pages(raw, self.pdftotext)
             if pages and any(page.strip() for page in pages):
                 return pages, len(pages), f"{rel} read transiently with {self.pdftotext_version} (not stored)"
