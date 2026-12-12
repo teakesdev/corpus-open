@@ -181,6 +181,11 @@ CREATE TABLE IF NOT EXISTS document_pages (
   status TEXT NOT NULL CHECK (status IN ('extracted','extraction-failed')),
   PRIMARY KEY (document_sha256, page_number)
 );
+-- A complete physical-page extraction. Older rows lack this receipt.
+CREATE TABLE IF NOT EXISTS pdf_page_sets (
+  document_sha256 TEXT PRIMARY KEY,
+  pages_sha256 TEXT NOT NULL
+);
 -- RFC 0005: DOCX content, addressed by STRUCTURAL locator.
 -- Deliberately a sibling of document_pages rather than a reuse of it: DOCX
 -- has no rendered page numbers (pagination is produced by the renderer, not

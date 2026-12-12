@@ -50,7 +50,7 @@ import unicodedata
 import zlib
 from dataclasses import dataclass, field
 
-from . import citations, draftdocs, ingest, rules, store
+from . import citations, draftdocs, extract, ingest, rules, store
 
 TOOL_ID = "matter-kit brief-check 0.1"
 LIMITS = ("“Tied to a source in the store” means the cited document or authority record exists in this "
@@ -808,43 +808,46 @@ class Docs:
         self._cache[rel] = out
         return out
 
+    def verified_bytes(self, rel):
+        """Revalidate the bytes we actually consume, even if the path changed after verify()."""
+        try:
+            with open(self.paths[rel], "rb") as f:
+                data = f.read()
+        except OSError:
+            return None
+        return data if hashlib.sha256(data).hexdigest() == self.read[rel] else None
+
     def _load(self, rel, r):
-        path = self.paths[rel]
         ext = os.path.splitext(rel)[1].lower()
         count = None
         if ext == ".pdf":
-            with open(path, "rb") as f:
-                count = _pdf_page_count(f.read())
+            raw = self.verified_bytes(rel)
+            if raw is None:
+                return None, None, ""
+            count = _pdf_page_count(raw)
         copy = (self.docket.get("text_copies") or {}).get(rel)
         if copy:
-            cr, problem = self.verify(copy)
+            _, problem = self.verify(copy)
             if problem is None:
-                pages, n = _split_pages(_read_text(self.paths[copy]))
-                return pages, n or count, f"text copy {copy}"
-        try:
-            rows = self.conn.execute(
-                "SELECT text FROM document_pages WHERE document_sha256=? AND text IS NOT NULL "
-                "ORDER BY page_number", (r["sha256"],)).fetchall()
-        except Exception:
-            rows = []
-        if rows:
-            return [x["text"] for x in rows], len(rows), "extracted page text in the store"
+                data = self.verified_bytes(copy)
+                if data is not None:
+                    pages, n = _split_pages(data.decode("utf-8", "replace"))
+                    return pages, n or count, f"text copy {copy}"
         if ext in (".md", ".txt", ".markdown", ".text"):
-            pages, n = _split_pages(_read_text(path))
-            return pages, n, rel
-        if ext == ".pdf" and self.pdftotext:
-            p = subprocess.run([self.pdftotext, "-enc", "UTF-8", path, "-"], capture_output=True, timeout=120)
-            if p.returncode == 0:
-                pages = p.stdout.decode("utf-8", "replace").split("\f")
-                if pages and not pages[-1].strip():
-                    pages.pop()
+            data = self.verified_bytes(rel)
+            if data is not None:
+                pages, n = _split_pages(data.decode("utf-8", "replace"))
+                return pages, n, rel
+        if ext == ".pdf":
+            pages = extract.cached_pdf_pages(self.conn, r["sha256"])
+            if pages:
+                return pages, len(pages), "extracted page text in the store"
+            pages = extract.physical_pages(raw, self.pdftotext)
+            if pages and any(page.strip() for page in pages):
                 return pages, len(pages), f"{rel} read transiently with {self.pdftotext_version} (not stored)"
+            if pages:
+                count = len(pages)
         return None, count, ""
-
-
-def _read_text(path) -> str:
-    with open(path, "rb") as f:
-        return f.read().decode("utf-8", "replace")
 
 
 def _split_pages(text: str):

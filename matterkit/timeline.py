@@ -243,7 +243,10 @@ def _check_lines(docs, rel, frags, loc, lo, hi, pages, label) -> dict:
         if briefcheck._find(frags, "\n".join(pages)) is None:
             return {"verdict": NOT_FOUND, "where": "", "note": f"not in {label}"}
         return {"verdict": EXACT, "where": "", "note": "line cites are for text files, so the whole document was searched"}
-    lines = briefcheck._read_text(docs.paths[rel]).splitlines()
+    data = docs.verified_bytes(rel)
+    if data is None:
+        return {"verdict": CANT_CHECK, "where": "", "note": "source changed or disappeared"}
+    lines = data.decode("utf-8", "replace").splitlines()
     if hi <= len(lines) and briefcheck._find(frags, "\n".join(lines[lo - 1:hi])) is not None:
         return {"verdict": EXACT, "where": _fmt_lines(lo, hi), "note": ""}
     span = _line_span(frags, lines)

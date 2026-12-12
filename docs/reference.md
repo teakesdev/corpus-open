@@ -465,8 +465,11 @@ python3 matter.py pages ~/cases/my-case                       # every ingested d
 python3 matter.py pages ~/cases/my-case Filings/motion.docx    # one file
 ```
 
-Stdlib only — no pypdf, no python-docx. Each format gets the locator its own
-bytes can support, and the two never mix:
+Run `pages` again to refresh older indexes. For PDF pages, install Poppler
+(`pdftotext`). Blank pages keep their position. Checks ignore older or incomplete
+PDF indexes and read the verified source when possible. Plain text checks read
+the source directly to preserve page breaks. Changed or missing registered files
+are refused and the command exits with status 1. Paths are relative to the case.
 
 | scheme | format | locator | stored in |
 |---|---|---|---|
