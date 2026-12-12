@@ -62,7 +62,7 @@ class VerificationIntegrity(unittest.TestCase):
         self.check_page(2, timeline.CANT_CHECK)
 
     @unittest.skipUnless(shutil.which("pdftotext"), "requires Poppler")
-    def test_failed_refresh_keeps_verified_pages_and_tampering_invalidates_them(self):
+    def test_failed_refresh_keeps_verified_pages_and_corruption_invalidates_them(self):
         self.register(pdf([[], [(60, 500, "Delivery confirmed")]], compress=True), "pdf")
         self.index()
         with mock.patch.dict(os.environ, {"PATH": ""}):
@@ -73,6 +73,33 @@ class VerificationIntegrity(unittest.TestCase):
             conn.execute("UPDATE document_pages SET text=?,text_sha256=? WHERE page_number=2",
                          (text, hashlib.sha256(text.encode()).hexdigest()))
         self.check_page(2, timeline.CANT_CHECK)
+
+    def test_absolute_path_through_link_checks_registered_hash(self):
+        self.register(b"Original record")
+        with tempfile.TemporaryDirectory() as base:
+            link = Path(base, "linked")
+            link.symlink_to(self.folder, target_is_directory=True)
+            self.assertNotIn("not registered", self.index(str(link / self.rel)))
+            self.path.write_text("Replacement words")
+            self.assertIn("changed", self.index(str(link / self.rel), expected=1))
+
+    def test_legacy_read_only_store_without_receipts(self):
+        self.register(pdf([[], [(60, 500, "Delivery confirmed")]], compress=True), "pdf")
+        self.fake_cache()
+        with closing(store.connect(self.folder)) as conn, conn:
+            conn.execute("DROP TABLE pdf_page_sets")
+        self.check_page(1, timeline.CANT_CHECK)
+
+    def test_reindexing_docx_removes_stale_blocks(self):
+        from draft_builders import docx, para
+        self.register(docx(para("One paragraph.")), "docx")
+        self.index()
+        with closing(store.connect(self.folder)) as conn, conn:
+            conn.execute("UPDATE document_blocks SET locator='word/document.xml#b99'")
+        self.index()
+        with closing(store.connect_readonly(self.folder)) as conn:
+            self.assertEqual([r[0] for r in conn.execute("SELECT locator FROM document_blocks")],
+                             ["word/document.xml#b0"])
 
     def test_changed_unsupported_file_is_also_reported(self):
         self.register(b"old", "bin")
@@ -137,6 +164,8 @@ class VerificationIntegrity(unittest.TestCase):
     def test_text_page_markers_survive_indexing(self):
         self.register(b"Page one\fDelivery confirmed")
         self.index(self.rel)
+        with closing(store.connect_readonly(self.folder)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM document_pages").fetchone()[0], 1)
         self.check_page(1, timeline.WRONG_PAGE)
         self.check_page(2, timeline.EXACT)
 

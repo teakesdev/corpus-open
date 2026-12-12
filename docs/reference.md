@@ -611,7 +611,10 @@ Run `pages` again to refresh older indexes. For PDF pages, install Poppler
 (`pdftotext`). Blank pages keep their position. Checks ignore older or incomplete
 PDF indexes and read the verified source when possible. Plain text checks read
 the source directly to preserve page breaks. Changed or missing registered files
-are refused and the command exits with status 1. Paths are relative to the case. A failed PDF refresh preserves a verified index for the same bytes.
+are refused and the command exits with status 1. Paths are relative to the case.
+A failed PDF refresh preserves a verified index for the same bytes. If an old
+registration used a path relative to your working directory, verify the original
+and register it under its case-relative path before retrying.
 
 | scheme | format | locator | stored in |
 |---|---|---|---|
