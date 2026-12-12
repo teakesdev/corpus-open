@@ -29,6 +29,17 @@ Usage:
   matter.py amend list <dir> [--status open|all|proposed|approved|incorporated|dropped] [--target T]
   matter.py amend set <dir> <am_id> --status proposed|approved|incorporated|dropped [--note N]
                             [--author agent:MODEL [--directed-by PERSON]]   # appends a history row
+  matter.py witness add <dir> (--name N | --description D) [--role R] [--knowledge K] [--subjects S]
+                              [--when W] [--stance friendly|adverse|neutral|unknown] [--supports "¶¶ 12-15"]
+                              [--status S] [--fact a_ID]... [--source rel@loc]... [--lead L]... [--contact C]
+                              [--author agent:MODEL [--directed-by PERSON]]
+  matter.py witness list <dir> [--status open|all|unidentified|identified|located|contacted|interviewed|
+                               declined|unavailable] [--stance S]   # never prints contact details
+  matter.py witness show <dir> <w_id> [--contact]
+  matter.py witness set <dir> <w_id> [--status S] [--name N] [...same fields as add] [--clear-contact]
+                              [--note N] [--author agent:MODEL [--directed-by PERSON]]   # appends a history row
+  matter.py witness export <dir> [--out FILE] [--include-unidentified] [--stance S]...
+                              # initial-disclosure Markdown: names, roles, subjects; no contact details
   matter.py conduct add <dir> --date YYYY-MM-DD --by WHO --text T --bears-on RULE_OR_ORDER
                             --source rel@page --quote "exact words" [--source ... --quote ...]...
                             [--sanctions-basis B] [--asked A] [--fact a_ID]...
@@ -316,6 +327,107 @@ def cmd_amend(args):
             r = amendments.set_status(conn, args.item_id, args.status, args.note, by)
             print(f"{r['id']}: {amendments.LABELS[r['from_status']]} -> {r['status_label']} by {r['recorded_by']}")
     except (amendments.AmendmentError, subcase.SubcaseError) as e:
+        sys.exit(f"refused: {e}")
+
+
+def _witness_lines(w, contact=None):
+    import textwrap
+    from matterkit import witnesses as wi
+    head = f"{w['id']} [{w['status_label']}] {w['display_name']}"
+    if w["name"] and w["description"]:
+        head += f" ({w['description']})" if "\n" not in w["description"] else ""
+    lines = [head]
+    for label, key in (("role", "role"), ("when", "when_text"), ("supports", "supports"),
+                       ("subjects", "subjects")):
+        if w[key]:
+            lines.append(f"  {label}: {w[key]}")
+    lines.append(f"  stance: {w['stance']}")
+    if w["knowledge"]:
+        lines.append(textwrap.indent("saw/heard: " + w["knowledge"], "  "))
+    for lead in w["leads"]:
+        lines.append(f"  lead: {lead['text']}")
+    for f in w["links"]["facts"]:
+        lines.append(f"  fact {f['id']} [{f['label']}]: {f['text']}")
+    for d in w["links"]["documents"]:
+        lines.append(f"  source: {d['rel_path']}" + (f"@{d['locator']}" if d["locator"] else ""))
+    if contact is not None:
+        lines.append(textwrap.indent("contact (local only): " + contact, "  "))
+    elif w["has_contact"]:
+        lines.append("  contact details on file (local only; `witness show --contact` prints them)")
+    lines.append(f"  added by {w['created_by'] or 'unrecorded'}, {w['created_at']}")
+    if len(w["history"]) > 1:
+        last = w["history"][-1]
+        moved = (f"{wi.LABELS.get(last['from_status'], last['from_status'])} -> "
+                 f"{wi.LABELS.get(last['to_status'], last['to_status'])}"
+                 if last["from_status"] != last["to_status"] else "updated")
+        note = f" — {last['note']}" if last["note"] else ""
+        lines.append(f"  last change: {moved} by {last['recorded_by']}, {last['created_at']}{note}")
+    return "\n".join(lines)
+
+
+def cmd_witness(args):
+    from matterkit import subcase, witnesses as wi
+    if args.sub in ("list", "show", "export"):  # reads: never create a store or its tables
+        try:
+            conn = store.connect_readonly(args.case_dir)
+        except FileNotFoundError as e:
+            sys.exit(str(e))
+        try:
+            if args.sub == "list":
+                items = wi.list_(conn, args.status, args.stance)
+                print("\n\n".join(_witness_lines(w) for w in items) if items else "No potential witnesses listed.")
+            elif args.sub == "show":
+                w = wi.get(conn, args.witness_id)
+                if w is None:
+                    sys.exit(f"refused: no witness with id '{args.witness_id}' in this case")
+                print(_witness_lines(w, (wi.get_contact(conn, w["id"]) or "(none on file)") if args.contact else None))
+                if len(w["history"]) > 1 or args.contact:
+                    print("  history:")
+                    for h in w["history"]:
+                        what = ", ".join(c["field"] for c in h["changes"])
+                        print(f"    {h['created_at']} {h['from_status'] or '—'} -> {h['to_status']}"
+                              f"{' (' + what + ')' if what else ''} by {h['recorded_by']}"
+                              f"{' — ' + h['note'] if h['note'] else ''}")
+            else:
+                title = os.path.basename(os.path.abspath(args.case_dir))
+                md, warnings = wi.disclosure_markdown(conn, args.include_unidentified, args.stance or None, title)
+                for w in warnings:
+                    print(f"warning: {w}", file=sys.stderr)
+                if args.out:
+                    with open(args.out, "w", encoding="utf-8") as f:
+                        f.write(md)
+                    print(f"wrote {args.out} (no contact details, no internal notes)", file=sys.stderr)
+                else:
+                    sys.stdout.write(md)
+        except wi.WitnessError as e:
+            sys.exit(f"refused: {e}")
+        finally:
+            conn.close()
+        return
+    conn = store.connect(args.case_dir)
+    try:
+        by = store.attribution(args.author, args.directed_by)
+    except ValueError as e:
+        sys.exit(f"invalid attribution: {e}")
+    try:
+        documents = [wi.resolve_source(conn, ref) for ref in args.source]
+        if args.sub == "add":
+            w = wi.add(conn, args.name, args.description, args.role, args.knowledge, args.subjects, args.when,
+                       args.stance, args.supports, args.status, args.fact, documents, args.lead, args.contact, by,
+                       matter_dir=args.case_dir)
+            print(f"{w['id']} [{w['status_label']}] {w['display_name']} by {w['created_by']}")
+        else:
+            fields = {k: v for k, v in (("name", args.name), ("description", args.description), ("role", args.role),
+                                        ("knowledge", args.knowledge), ("subjects", args.subjects),
+                                        ("when_text", args.when), ("stance", args.stance),
+                                        ("supports", args.supports)) if v is not None}
+            contact = "" if args.clear_contact else (args.contact if args.contact is not None else wi._UNSET)
+            w = wi.update(conn, args.witness_id, by, args.status, args.note, fields, args.fact, documents, args.lead,
+                          contact, matter_dir=args.case_dir)
+            last = w["history"][-1]
+            print(f"{w['id']}: {wi.LABELS[last['from_status']]} -> {w['status_label']} "
+                  f"({', '.join(c['field'] for c in last['changes']) or 'status only'}) by {last['recorded_by']}")
+    except (wi.WitnessError, subcase.SubcaseError) as e:
         sys.exit(f"refused: {e}")
 
 
@@ -1542,6 +1654,56 @@ def main():
                        help="person who directed an agent author (not an approval); env MATTER_DIRECTED_BY")
     for c in commands.choices.values():
         c.set_defaults(fn=cmd_amend)
+
+    from matterkit import witnesses as wi
+    p = sub.add_parser("witness", help="Potential witnesses, named or known only by description")
+    commands = p.add_subparsers(dest="sub", required=True)
+    for action, text in (("add", "Add a potential witness (a name, or a description until the name is known)"),
+                         ("set", "Change a witness: status, fields, more leads, facts, sources or contact; "
+                                 "every change is kept in its history")):
+        c = commands.add_parser(action, help=text)
+        c.add_argument("case_dir")
+        if action == "set":
+            c.add_argument("witness_id", help="the w_... id from `witness list`")
+        c.add_argument("--name", help="the person's name, once known")
+        c.add_argument("--description", help='who they are while unnamed, e.g. "driver of the blue van across the street; name unknown"')
+        c.add_argument("--role", help="role or affiliation, e.g. 'bystander', 'store clerk'")
+        c.add_argument("--knowledge", help="what they saw or heard (kept in the case; never exported)")
+        c.add_argument("--subjects", help="one disclosure-ready line on the subjects they know about (exported)")
+        c.add_argument("--when", help="event or date window, e.g. '2025-01-01 to 2025-01-03'")
+        c.add_argument("--stance", choices=wi.STANCES, help="friendly, adverse, neutral or unknown (default unknown)")
+        c.add_argument("--supports", help='pleading paragraphs or claims, e.g. "¶¶ 12-15; Count I"')
+        c.add_argument("--status", choices=wi.STATUSES,
+                       help="default on add: identified with a name, unidentified without")
+        c.add_argument("--fact", action="append", default=[], help="a_ID of a fact that points to this person")
+        c.add_argument("--source", action="append", default=[],
+                       help="rel_path@page of a registered document; split on the last '@'")
+        c.add_argument("--lead", action="append", default=[],
+                       help="how to identify or find them, e.g. 'parking permit list for that block'")
+        c.add_argument("--contact", help="address, phone, e-mail: stored apart, local only, never listed or exported")
+        if action == "set":
+            c.add_argument("--clear-contact", action="store_true", help="remove the contact details on file")
+            c.add_argument("--note", help="why (kept in the history)")
+        c.add_argument("--author", default=os.environ.get("MATTER_AUTHOR"),
+                       help="who did the work: 'human' (default) or 'agent:<model>'; env MATTER_AUTHOR")
+        c.add_argument("--directed-by", default=os.environ.get("MATTER_DIRECTED_BY"),
+                       help="person who directed an agent author (not an approval); env MATTER_DIRECTED_BY")
+    c = commands.add_parser("list", help="Show the list (default: everyone not declined or unavailable); "
+                                         "contact details are never shown here")
+    c.add_argument("case_dir")
+    c.add_argument("--status", default="open", choices=["open", "all", *wi.STATUSES])
+    c.add_argument("--stance", choices=wi.STANCES)
+    c = commands.add_parser("show", help="One witness with its history")
+    c.add_argument("case_dir")
+    c.add_argument("witness_id")
+    c.add_argument("--contact", action="store_true", help="also print the contact details (local only)")
+    c = commands.add_parser("export", help="Markdown for initial disclosures: names, roles and subjects only")
+    c.add_argument("case_dir")
+    c.add_argument("--out", help="write to this file instead of standard output")
+    c.add_argument("--include-unidentified", action="store_true", help="also list people known only by description")
+    c.add_argument("--stance", action="append", choices=wi.STANCES, help="only these stances (repeatable)")
+    for c in commands.choices.values():
+        c.set_defaults(fn=cmd_witness)
 
     p = sub.add_parser("conduct", help="Log what was observed about the other side's conduct, with sources",
                        formatter_class=argparse.RawDescriptionHelpFormatter,

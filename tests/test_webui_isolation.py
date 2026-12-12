@@ -122,6 +122,9 @@ class TestUiUnderHarness(unittest.TestCase):
         status, made = self.call("POST", c + "/amendments", {"text": "Synthetic change"})
         self.assertEqual(status, 200, made)
         item = made["amendment"]["id"]
+        status, made = self.call("POST", c + "/witnesses", {"description": "Synthetic onlooker; name unknown"})
+        self.assertEqual(status, 200, made)
+        wid = made["witness"]["id"]
         docs = self.call("GET", c + "/documents")[1]["documents"]
         memo = next(d["id"] for d in docs if d["rel_path"] == "Evidence/memo.md")
         status, made = self.call("POST", c + "/conduct", {
@@ -152,6 +155,11 @@ class TestUiUnderHarness(unittest.TestCase):
                  ("GET", c + "/amendments?status=all", None, None),
                  ("POST", c + "/amendments", {"text": "Another synthetic change", "paragraphs": "para 1"}, None),
                  ("POST", c + f"/amendments/{item}/status", {"status": "approved", "note": "ok"}, None),
+                 ("GET", c + "/witnesses?status=all", None, None),
+                 ("POST", c + "/witnesses", {"name": "Sample Person", "contact": "synthetic contact"}, None),
+                 ("GET", c + "/witnesses/disclosure", None, None),
+                 ("POST", c + f"/witnesses/{wid}", {"name": "Sam Sample", "status": "identified"}, None),
+                 ("GET", c + f"/witnesses/{wid}/contact", None, None),
                  ("GET", c + "/conduct?status=all", None, None), ("GET", c + "/conduct/export?format=csv", None, None),
                  ("POST", c + "/conduct", {"date": "2026-01-06", "by_whom": "counsel", "text": "Another synthetic entry",
                                            "bears_on": "Local Rule 99(a)",
@@ -161,7 +169,7 @@ class TestUiUnderHarness(unittest.TestCase):
                  ("POST", "/courtlistener-key", {"key": "0123456789abcdef0123456789abcdef01234567"}, None)]
         # every route in the table is exercised here
         exercised = {(m, re.sub(r"\?.*$", "", p).replace(citation, webui.PASSAGE).replace(page, webui.ORDER_PAGE)
-                      .replace(c, webui.CASE).replace(item, webui.ITEM).replace(entry, webui.CITEM))
+                      .replace(c, webui.CASE).replace(item, webui.ITEM).replace(entry, webui.CITEM).replace(wid, webui.WITNESS))
                      for m, p, _, _ in calls}
         self.assertEqual(exercised, {(m, p) for m, p, _, _ in webui.ROUTES})
         for method, path, body, raw in calls:

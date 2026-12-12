@@ -143,6 +143,55 @@ CREATE TABLE IF NOT EXISTS amendment_item_history (
   recorded_by TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+-- Potential witnesses (matterkit/witnesses.py). Additive: existing stores gain these tables on
+-- the next connect; nothing else is read or rewritten. A person may be known only by description
+-- until named. Contact details sit in their own table so no list or export query touches them.
+CREATE TABLE IF NOT EXISTS witnesses (
+  id TEXT PRIMARY KEY,
+  name TEXT,
+  description TEXT,
+  role TEXT,
+  knowledge TEXT,
+  subjects TEXT,
+  when_text TEXT,
+  stance TEXT NOT NULL DEFAULT 'unknown' CHECK (stance IN ('friendly','adverse','neutral','unknown')),
+  supports TEXT,
+  status TEXT NOT NULL DEFAULT 'unidentified'
+    CHECK (status IN ('unidentified','identified','located','contacted','interviewed','declined','unavailable')),
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT,
+  CHECK (name IS NOT NULL OR description IS NOT NULL)
+);
+CREATE TABLE IF NOT EXISTS witness_links (
+  witness_id TEXT NOT NULL REFERENCES witnesses(id),
+  kind TEXT NOT NULL CHECK (kind IN ('fact','document')),
+  ref TEXT NOT NULL,
+  locator TEXT
+);
+CREATE TABLE IF NOT EXISTS witness_leads (
+  id TEXT PRIMARY KEY,
+  witness_id TEXT NOT NULL REFERENCES witnesses(id),
+  text TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS witness_history (
+  id TEXT PRIMARY KEY,
+  witness_id TEXT NOT NULL REFERENCES witnesses(id),
+  from_status TEXT,
+  to_status TEXT NOT NULL,
+  changes TEXT NOT NULL DEFAULT '[]',
+  note TEXT,
+  recorded_by TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS witness_contacts (
+  witness_id TEXT PRIMARY KEY REFERENCES witnesses(id),
+  contact TEXT,
+  updated_by TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS deadline_triggers (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL,

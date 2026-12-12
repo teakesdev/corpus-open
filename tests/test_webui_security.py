@@ -191,7 +191,9 @@ class TestAuthorIsTheServers(ServerCase):
                   ("POST", f"/cases/{cid}/amendments", {"text": "x"}),
                   ("POST", f"/cases/{cid}/amendments/am_000000000000/status", {"status": "approved"}),
                   ("POST", f"/cases/{cid}/conduct", {"text": "x"}),
-                  ("POST", f"/cases/{cid}/conduct/ce_000000000000/status", {"status": "withdrawn"})]
+                  ("POST", f"/cases/{cid}/conduct/ce_000000000000/status", {"status": "withdrawn"}),
+                  ("POST", f"/cases/{cid}/witnesses", {"description": "x"}),
+                  ("POST", f"/cases/{cid}/witnesses/w_000000000000", {"status": "located"})]
         for method, path, body in writes:
             for key in sorted(webui.AUTHOR_KEYS):
                 with self.subTest(path=path, key=key):

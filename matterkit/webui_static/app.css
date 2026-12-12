@@ -273,3 +273,12 @@ tr.overdue td:first-child { color: var(--alarm); font-weight: 600; }
 
 .source-line { display: block; }
 .line-number { display: inline-block; min-width: 3ch; opacity: .75; user-select: none; }
+/* --- witnesses: the amendment cards' layout, with the stance beside the status --- */
+.witness[data-status="unidentified"] { border-left: 5px dashed var(--ink); }
+.witness[data-status="interviewed"] { border-left: 6px solid var(--ok); }
+.witness[data-status="declined"], .witness[data-status="unavailable"] { border-left: 4px dotted var(--ink-2); }
+.witness-stance { font-size: .85rem; color: var(--ink-2); }
+.witness-edit { margin: .4rem 0; }
+.witness-edit summary { cursor: pointer; color: var(--action); }
+.witness-contact { white-space: pre-wrap; border: 1px dashed var(--ink-2); padding: .4rem .6rem; max-width: var(--measure); }
+.witness-export { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--ink-2); padding: .6rem; max-width: var(--measure); }
