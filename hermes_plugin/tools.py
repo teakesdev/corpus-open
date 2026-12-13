@@ -211,6 +211,21 @@ SCHEMAS = {
 }
 
 
+def _outreach_schemas() -> dict:
+    """matter_outreach_*: lawyer outreach, the same operations as MCP's matter.outreach_* tools."""
+    from ..matterkit import outreach_tools as ot
+    out = {}
+    for key, desc in ot.DESCRIPTIONS.items():
+        props = dict(ot.PROPERTIES[key])
+        if key in ot.WRITES:
+            props["directed_by"] = {"type": "string", "description": "the person who asked for this"}
+        out[f"matter_outreach_{key}"] = _schema(f"matter_outreach_{key}", desc, props, ot.REQUIRED[key])
+    return out
+
+
+SCHEMAS.update(_outreach_schemas())
+
+
 def _ok(result) -> str:
     return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
 
@@ -253,6 +268,35 @@ class Tools:
                 return _err(e)
         run.__name__ = name
         return run
+
+    # -- lawyer outreach (matterkit.outreach_tools) ---------------------------------------------
+    def _outreach(self, key, args):
+        from ..matterkit import outreach_tools as ot
+        md = self._dir()
+        if key in ot.READS:
+            conn = store.connect_readonly(md)
+            try:
+                return ot.READS[key](conn, args)
+            finally:
+                conn.close()
+        by = ot.agent_by(None, args.get("directed_by"), "agent:hermes")
+        with self._conn() as (conn, _md):
+            return ot.WRITERS[key](conn, args, by)
+
+    def matter_outreach_due(self, args):
+        return self._outreach("due", args)
+
+    def matter_outreach_list(self, args):
+        return self._outreach("list", args)
+
+    def matter_outreach_add(self, args):
+        return self._outreach("add", args)
+
+    def matter_outreach_log(self, args):
+        return self._outreach("log", args)
+
+    def matter_outreach_efforts(self, args):
+        return self._outreach("efforts", args)
 
     # -- read ----------------------------------------------------------------------------------
     def matter_status(self, args):
