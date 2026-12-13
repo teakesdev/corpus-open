@@ -11,6 +11,19 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Added
 
+- **Lawyer outreach log.** `matter.py outreach add`, `log`, `board`, `due`, `thread` and
+  `withdraw` keep every attempt to find a lawyer (call, voicemail, email, web form, referral
+  service and more) and work out where each office stands and what to do next: a follow-up after
+  7 days, then "no response" after one unanswered follow-up, and consultation reminders. `script`
+  writes the next email, call script or voicemail from the case posture, never from the evidence.
+  `email` puts the next email in your drafts, as an `.eml` file or, with `mail on`, in your
+  himalaya Drafts folder; matter-kit never sends mail and refuses any himalaya send. `mail check`
+  finds the emails you sent your offices and their replies, and a reply changes nothing until you
+  confirm it with `review`. `efforts` writes the dated list of attempts for a motion to appoint
+  counsel, with an optional unsigned declaration shell (28 U.S.C. § 1746). Deadline Watch adds a
+  lawyer-outreach section, and agents get five tools (MCP `matter.outreach_*`, Hermes
+  `matter_outreach_*`; the plugin now has twenty). See "Finding a lawyer" in the reference.
+
 - **formbook export.** `matter.py formbook export` writes a Markdown draft that passed brief
   check as the input file of a [formbook](https://github.com/davidawad/formbook) court template
   (David Awad and contributors, GPL-3.0), and `matter.py formbook caption` writes the caption

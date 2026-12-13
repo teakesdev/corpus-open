@@ -171,6 +171,23 @@ TOOLS = [
 ]
 
 
+def _outreach_tools():
+    """matter.outreach_*: lawyer outreach (matterkit.outreach_tools, shared with the Hermes plugin)."""
+    from matterkit import outreach_tools as ot
+    out = []
+    for key, desc in ot.DESCRIPTIONS.items():
+        props = dict(ot.PROPERTIES[key])
+        if key in ot.WRITES:
+            props["created_by"] = {"type": "string", "description": "agent:<model>; default agent:mcp"}
+            props["directed_by"] = {"type": "string", "description": "Person who directed the agent to do this work (not an approval)."}
+        out.append({"name": f"matter.outreach_{key}", "description": desc,
+                    "inputSchema": {"type": "object", "required": ot.REQUIRED[key], "properties": props}})
+    return out
+
+
+TOOLS += _outreach_tools()
+
+
 def _dated(d):
     """'2026-03-14 (event: notice served)': a fact's date as the tools report it."""
     return timeline.display_date(d) + (" (event: %s)" % d["event"] if d.get("event") else "")
@@ -239,9 +256,27 @@ def _research(name: str, args: dict):
         (f"; look again {r['revisit']}" if r["revisit"] else "")
 
 
+def _outreach(name: str, args: dict):
+    """Lawyer outreach. Reads open the store read-only; adding an office and logging an attempt are
+    an agent's entries. Nothing is sent and nothing reaches the network."""
+    from matterkit import outreach_tools as ot
+    key = name[len("matter.outreach_"):]
+    if key in ot.READS:
+        conn = store.connect_readonly(MATTER_DIR)
+        result = ot.READS[key](conn, args)
+        return result if isinstance(result, str) else json.dumps(result, indent=1)
+    if key not in ot.WRITERS:
+        raise ValueError(f"unknown tool: {name}")
+    by = ot.agent_by(args.get("created_by"), args.get("directed_by"), "agent:mcp")  # raises -> isError
+    result = ot.WRITERS[key](store.connect(MATTER_DIR), args, by)  # raises -> isError, nothing written
+    return json.dumps(result, indent=1)
+
+
 def call(name: str, args: dict):
     if name.startswith("matter.research_"):
         return _research(name, args)
+    if name.startswith("matter.outreach_"):
+        return _outreach(name, args)
     if name == "matter.verify":
         abs_matter = os.path.abspath(MATTER_DIR)
         if not os.path.isdir(abs_matter):
