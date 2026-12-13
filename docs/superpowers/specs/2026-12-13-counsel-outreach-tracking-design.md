@@ -1,0 +1,91 @@
+# Counsel outreach tracking: design
+
+**Date:** 2026-12-13 · **Author:** Claude (Opus 5.5), directed by ty · **Tier:** Large because it adds a subsystem across three surfaces, new tables, and the kit's first mailbox integration
+**Builds on:** [RFC 0002](../../../rfcs/0002-counsel-outreach.md) (drafts, sha-gated approval, `nosend`) and [RFC 0003](../../../rfcs/0003-recipient-discovery.md) (sourced recipients, suppression). Synthetic examples only.
+
+## 1. Problem and intent
+
+Looking for a lawyer means weeks of emails, calls, voicemails, web forms and referral lines. `outreach` today vets recipients and records one simulated batch. Nothing records what actually happened, when to follow up, or what an office replied.
+
+ty's intent (confirmed 2026-12-13): track every attempt and make the next one easy. matter-kit drafts and the person sends. Himalaya is the first mail integration, and others can follow. Replies are read from the person's mailbox and proposed as updates. Due follow-ups show in the morning check, the web UI and Hermes/MCP. The log exports a dated list of attempts for a motion to appoint counsel, since courts deciding those motions often weigh the movant's efforts to find a lawyer.
+
+## 2. Decision
+
+Add an **attempt log** to outreach, with a **mail adapter** that can save drafts and search mail but has no way to send.
+
+- **Attempt log.** `outreach_attempts` is append-only. Each row has: recipient, channel (`email|phone|voicemail|web_form|portal|letter|in_person|referral_service`), date, outcome (`no_answer|left_message|awaiting_reply|declined|consult_offered|consult_scheduled|conflict_check|needs_info|referred_elsewhere|retained|opted_out`), an optional note, its source (`person|agent|mail_sent|mail_reply`), and who entered it. Rows are withdrawn, never deleted. A recipient's state (awaiting reply, follow-up due, no response, consult, declined, retained) is worked out from its attempts on each read. `declined` and `opted_out` call the existing `remember_suppression`.
+- **Logging needs no source; drafting does.** Anyone may be logged, including an office found through a referral. Putting an address on a draft still requires RFC 0003's rule: an email or phone number published at the source URL, never guessed. A new `phone` column follows that rule.
+- **Cadence** (per-case settings): a follow-up is due 7 days after a first contact with no reply, at most 1 follow-up, then the state becomes `no response`. A consultation gets a reminder the day before and the day of. Suppressed or retained recipients are never due.
+- **Drafting.** Follow-up and phone or voicemail scripts are fixed templates, like `DRAFT_TEMPLATE`, behind the existing `refuse_if_unsafe` check.
+- **Mail adapter** (`outreach_mail.py`): `save_draft`, `search`, `read`, and no send method.
+  - `himalaya` runs with `--json` and an allow-list of exactly `message add --mailbox <drafts> --flag draft`, `envelope search` and `message read`. Any argv with `send`/`--send` is refused before exec. Himalaya keeps the credentials, and matter-kit never reads its config.
+  - `eml` writes a `.eml` file for any mail app. The web UI also offers `mailto:`.
+- **Reading mail** (`outreach mail check`) searches only for what this case contacted: Sent for `to <address> and after <draft date>`, and the inbox for `from <address or office domain> and after <first contact>`. Free-mail domains match the exact address only.
+  - A Sent match becomes a `mail_sent` attempt automatically.
+  - A reply becomes a pending finding with an offline keyword guess at the outcome. A person confirms or dismisses it.
+  - Message-ID hashes dedupe.
+- **Consent.** `outreach mail on --account NAME` writes a human grant for provider `himalaya` in `.matter/consent.json`. There is no default, and agent grants are inert. Each call appends a hash-only line to `egress.jsonl`.
+- **Agents vs. person.** Agents may list what is due, log an attempt the person reports (labelled agent-entered), prepare draft text and render the export. Saving to the mailbox, confirming findings and withdrawing are the person's, in the CLI or UI, as with the conduct and amendment lists.
+- **Efforts export** (`outreach efforts --format md|csv [--declaration]`): date, office, method, outcome category, and how it is known (Sent folder, logged by you, reply in mailbox). It leaves out notes, reply text, an office's reasons, withdrawn rows, `nosend` simulations and unsent drafts. `--declaration` adds an unsigned 28 U.S.C. § 1746 shell.
+- **Morning check.** `outreach_watch.summary` is read-only and offline. `watch.render` appends counts: follow-ups due, consultations today or tomorrow, replies to review, and a warning when the next deadline is within 21 days with no consultation offered. It shows names only if the case turns them on, since the message may go to a chat app.
+
+**Contracts created:**
+
+- tables `outreach_attempts` and `outreach_mail_items`
+- column `outreach_recipients.phone`
+- consent provider `himalaya`
+- CLI `outreach add|log|due|thread|script|draft|mail on|off|check|review|efforts`
+- MCP `matter.outreach_due|_log|_list|_efforts`
+- web UI routes and a Hermes registration
+
+No existing table or column changes meaning.
+
+## 3. Options considered
+
+- **Attempt log plus a mail adapter in outreach (recommended).** It reuses vetted recipients, suppression, safe drafting and consent.
+- Fold attempts into the correspondence ledger (RFC 0006). Rejected: its notices pin one exhibit and allow no free-form body.
+- An external sheet or CRM. Rejected: case data would leave the machine, with no link to deadlines or the export.
+- `imaplib` with stored credentials. Rejected: matter-kit would hold mail passwords, and himalaya already handles auth and OAuth.
+
+## 4. Failure modes
+
+| What could go wrong | How a test catches it |
+|---|---|
+| matter-kit sends mail | A fake `himalaya` on `PATH` records argv, and `send`/`--send` is refused before exec. |
+| A simulated batch or unsent draft counts as an attempt | The export has zero rows after `nosend` and after a draft with no Sent match. |
+| The export leaks an office's view of the merits, or case facts | A sentinel in a note or reply never appears in md, csv or the declaration. |
+| The check reads unrelated mail | The search uses only contacted addresses or domains, and free-mail matches the exact address. |
+| A misread reply changes a state | The state is unchanged after `check` until a person confirms. |
+| Nagging a declined office, or too many follow-ups | `due` and `draft --follow-up` refuse suppressed recipients, and the cap holds. |
+| The morning check goes online or writes | It runs on a read-only connection with no `himalaya` on `PATH`. |
+| A double count or double draft | Message-ID hashes are unique, and a draft's idempotency key is recipient, kind, body sha and day. |
+| Himalaya is missing or fails auth | A plain error, and nothing is written. |
+| A guessed address on a draft | The RFC 0003 refusal is extended to `phone` and to follow-ups. |
+| Real names in this public repo | `example.org` fixtures only, and `leak_scan` runs in the gate. |
+
+## 5. Cut line
+
+Out of scope:
+
+- Sending, by any adapter.
+- Filling in forms or portals.
+- Scraping directories.
+- Gmail API, Outlook and other adapters, beyond the interface.
+- AI-written pitches.
+- RFC 0007/0008 handoff.
+- Applying reply guesses automatically.
+- Referral fees.
+- Drafting the appointment motion itself.
+
+## 6. Tasks
+
+1. **Attempt log core.** Schema, `log_attempt`, `withdraw`, derived state, `due()`. Files: `outreach_log.py`, `store.py` (additive). Test: `test_outreach_log.py`.
+2. **CLI** `add|log|due|thread|script`. Files: `matter.py`. Test: `test_outreach_cli.py`.
+3. **Mail adapter and drafting.** `eml` and `himalaya` drafts, follow-up template, consent provider, egress, `mail on|off`. Test: `test_outreach_mail.py` with a fake binary.
+4. **Reading mail.** `mail check` and `review`. Test: `test_outreach_mail_check.py`.
+5. **Efforts export.** Test: `test_outreach_efforts.py`.
+6. **Morning check section.** Files: `outreach_watch.py` plus a small hook in `watch.render`. Test: `test_outreach_watch.py`.
+7. **MCP and Hermes tools**, plus `SKILL.md`, `docs/reference.md` and `CHANGELOG.md`. Tests: the existing tool-list tests, extended.
+8. **Web UI Outreach tab.** Tests: `test_webui_outreach.py`, `webui_js/`. Land it after draft PR #43, which rewrites the same web UI files, or rebase onto it.
+
+Gate: `bash scripts/check.sh`.
