@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up Corpus Open: a step-by-step guide</title>
+<meta name="description" content="Install Corpus Open, a free case kit for people handling their own court case, in Hermes or Claude Desktop. Every step shown, for Mac and Windows.">
+<style>
+  :root {
+    --ink: #1c1d1f; --muted: #55585e; --line: #d9d6cf; --paper: #fbfaf7; --card: #ffffff;
+    --accent: #1f4e79; --accent-soft: #e7eef6; --warn: #8a4b08; --warn-soft: #fbf1e3;
+    --ok: #1f6b3a; --code: #f1efe9; --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--paper); color: var(--ink);
+    font: 18px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 0 20px 64px; }
+  header.top { border-bottom: 1px solid var(--line); background: var(--card); }
+  header.top .wrap { padding-top: 28px; padding-bottom: 24px; }
+  .eyebrow { font-size: 14px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+  h1 { font-size: 34px; line-height: 1.2; margin: 0 0 12px; }
+  h2 { font-size: 26px; line-height: 1.25; margin: 48px 0 12px; padding-top: 8px; scroll-margin-top: 72px; }
+  h3 { font-size: 20px; margin: 28px 0 8px; }
+  p, li { max-width: 68ch; }
+  a { color: var(--accent); text-underline-offset: 2px; }
+  a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .lead { font-size: 20px; color: var(--ink); margin: 0 0 16px; }
+  .notice { border-left: 5px solid var(--warn); background: var(--warn-soft); padding: 12px 16px; border-radius: 0 var(--radius) var(--radius) 0; margin: 16px 0; }
+  .tip { border-left: 5px solid var(--accent); background: var(--accent-soft); padding: 12px 16px; border-radius: 0 var(--radius) var(--radius) 0; margin: 16px 0; }
+  .notice p, .tip p { margin: 6px 0; }
+  nav.toc { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 18px; margin: 24px 0; }
+  nav.toc ol { margin: 6px 0 0; padding-left: 22px; }
+  nav.toc li { margin: 2px 0; }
+
+  /* Mac / Windows switch */
+  .os-switch { position: sticky; top: 0; z-index: 5; background: var(--paper); border-bottom: 1px solid var(--line); }
+  .os-switch .wrap { display: flex; align-items: center; gap: 10px; padding-top: 10px; padding-bottom: 10px; flex-wrap: wrap; }
+  .os-switch span { font-size: 16px; color: var(--muted); }
+  .os-switch button { font: inherit; font-size: 16px; padding: 8px 16px; min-height: 44px; border-radius: 999px;
+    border: 2px solid var(--accent); background: var(--card); color: var(--accent); cursor: pointer; }
+  .os-switch button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+  .os-label { display: inline-block; font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+    color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 8px; margin-bottom: 6px; }
+  body.os-mac .only-win, body.os-win .only-mac { display: none; }
+  body.os-mac .os-label, body.os-win .os-label { display: none; }
+
+  /* Choose path */
+  .choose { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 16px 0; }
+  .path { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
+  .path h3 { margin-top: 0; }
+  .path ul { padding-left: 20px; margin: 8px 0; }
+  .path .go { display: inline-block; margin-top: 8px; font-weight: 600; }
+  @media (max-width: 640px) { .choose { grid-template-columns: 1fr; } h1 { font-size: 28px; } h2 { font-size: 23px; } body { font-size: 17px; } }
+
+  /* Steps */
+  ol.steps { list-style: none; counter-reset: step; padding: 0; margin: 16px 0; }
+  ol.steps > li { counter-increment: step; position: relative; padding: 14px 16px 14px 60px; background: var(--card);
+    border: 1px solid var(--line); border-radius: var(--radius); margin: 0 0 12px; max-width: none; }
+  ol.steps > li::before { content: counter(step); position: absolute; left: 14px; top: 14px; width: 32px; height: 32px;
+    border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 16px; }
+  ol.steps > li > :first-child { margin-top: 0; }
+  ol.steps > li > :last-child { margin-bottom: 0; }
+  .step-title { font-weight: 700; display: block; margin-bottom: 4px; }
+
+  /* Code */
+  .code { position: relative; margin: 10px 0; }
+  pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 0;
+    overflow-x: auto; font: 15px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; }
+  .code pre { padding-right: 84px; }
+  code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  pre code { background: none; padding: 0; font-size: inherit; overflow-wrap: normal; }
+  .copy { position: absolute; top: 8px; right: 8px; font: 14px/1 inherit; font-family: inherit; padding: 8px 12px; min-height: 36px;
+    border: 1px solid var(--line); background: var(--card); border-radius: 6px; cursor: pointer; color: var(--ink); }
+  @media (max-width: 640px) {
+    .code pre { padding-right: 14px; }
+    .copy { position: static; display: block; margin: 6px 0 0 auto; }
+    .os-switch .wrap { gap: 8px; flex-wrap: nowrap; }
+    .os-switch span { font-size: 14px; white-space: nowrap; }
+    .os-switch button { padding: 6px 12px; font-size: 15px; white-space: nowrap; }
+  }
+  .out { background: #fff; border-style: dashed; white-space: pre-wrap; }
+
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 16px; background: var(--card); }
+  th, td { text-align: left; vertical-align: top; border: 1px solid var(--line); padding: 8px 10px; }
+  th { background: var(--code); }
+  .table-scroll { overflow-x: auto; }
+  .yes { color: var(--ok); font-weight: 600; }
+  .no { color: var(--warn); font-weight: 600; }
+
+  details { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 16px; margin: 0 0 10px; }
+  summary { cursor: pointer; font-weight: 600; min-height: 32px; }
+  details[open] summary { margin-bottom: 6px; }
+  img { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; }
+  figure { margin: 16px 0; }
+  figcaption { font-size: 15px; color: var(--muted); margin-top: 6px; }
+  footer { border-top: 1px solid var(--line); margin-top: 56px; padding-top: 20px; font-size: 16px; color: var(--muted); }
+  .untested { font-size: 15px; color: var(--warn); }
+</style>
+</head>
+<body class="os-mac">
+
+<header class="top">
+  <div class="wrap">
+    <p class="eyebrow">Corpus Open · setup guide</p>
+    <h1>Set up Corpus Open, one step at a time</h1>
+    <p class="lead">Corpus Open is a free kit for people handling their own court case. It works alongside an AI assistant and checks
+      what the AI writes. It flags a case citation that does not exist and a quotation that is not in your documents. It also keeps
+      your deadlines in front of you. Your case files stay on your computer.</p>
+    <div class="notice">
+      <p><strong>Corpus Open is not a lawyer, and nothing it says is legal advice.</strong> Corpus is not a law firm. The kit never
+        files, sends or contacts anyone for you, and it never changes your original documents. A check that passes means a source
+        holds something at that citation. It does not mean the source says what your draft says. Read it before you rely on it.</p>
+    </div>
+    <p>You do not need to have used an AI tool before. This page shows every step. Plan on about 20 to 30 minutes the first time.</p>
+  </div>
+</header>
+
+<div class="os-switch" role="group" aria-label="Choose your computer">
+  <div class="wrap">
+    <span>My computer:</span>
+    <button type="button" data-os="mac" aria-pressed="true">Mac</button>
+    <button type="button" data-os="win" aria-pressed="false">Windows PC</button>
+  </div>
+</div>
+
+<main class="wrap">
+
+<nav class="toc" aria-label="On this page">
+  <strong>On this page</strong>
+  <ol>
+    <li><a href="#choose">Which one should I pick?</a></li>
+    <li><a href="#terminal">Before you start: the terminal</a></li>
+    <li><a href="#hermes">Set up with Hermes</a></li>
+    <li><a href="#claude">Set up with Claude Desktop</a></li>
+    <li><a href="#keys">Optional: free keys for more checks</a></li>
+    <li><a href="#help">If something goes wrong</a></li>
+    <li><a href="#privacy">What leaves your computer</a></li>
+  </ol>
+</nav>
+
+<!-- 1 -->
+<h2 id="choose">1. Which one should I pick?</h2>
+<p>Corpus Open plugs into an AI app on your computer. This guide covers two: <strong>Hermes</strong> and
+  <strong>Claude Desktop</strong>. Pick one. You can add the other later.</p>
+
+<div class="choose">
+  <div class="path">
+    <h3>Hermes</h3>
+    <p>The full kit. The checks run on their own after every reply. The AI cannot skip them.</p>
+    <ul>
+      <li>Setup: two commands you copy and paste.</li>
+      <li>You choose the AI model inside Hermes. Some are free; some you pay for.</li>
+    </ul>
+    <a class="go" href="#hermes">Set up with Hermes →</a>
+  </div>
+  <div class="path">
+    <h3>Claude Desktop</h3>
+    <p>The same case tools, inside the Claude app. Claude runs a check only when you ask it to.</p>
+    <ul>
+      <li>Setup: install Python, download a folder, and paste a short settings block.</li>
+      <li>Needs a Claude account.</li>
+    </ul>
+    <a class="go" href="#claude">Set up with Claude Desktop →</a>
+  </div>
+</div>
+
+<div class="table-scroll">
+<table>
+  <thead><tr><th>What it does</th><th>Hermes</th><th>Claude Desktop</th></tr></thead>
+  <tbody>
+    <tr><td>Lists every citation under each reply, with what the sources hold</td><td class="yes">Yes, every time</td><td class="no">No. Ask it to check a draft.</td></tr>
+    <tr><td>Stops the AI writing a quotation that is not in your document</td><td class="yes">Yes, before the write</td><td class="no">No. Ask it to check a draft.</td></tr>
+    <tr><td>Checks a draft's quotations and record cites when you ask</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+    <tr><td>Checks case citations on CourtListener (free key)</td><td class="yes">Yes</td><td class="yes">Yes, when you ask</td></tr>
+    <tr><td>Checks statute and code citations on Corpus</td><td class="yes">Yes, every time</td><td class="no">Not in this version</td></tr>
+    <tr><td>Tells the AI your deadlines when a session starts</td><td class="yes">Yes</td><td class="no">No. Ask "what's due?"</td></tr>
+    <tr><td>Practice case with planted mistakes</td><td class="yes">One command</td><td class="yes">Included in the download</td></tr>
+  </tbody>
+</table>
+</div>
+
+<!-- 2 -->
+<h2 id="terminal">2. Before you start: the terminal</h2>
+<p>A few steps ask you to paste a line into the <strong>terminal</strong>. The terminal is a plain window where you type
+  instructions to your computer. You won't need to learn it. You paste a line, press Enter, and wait for it to finish.</p>
+
+<div class="only-mac">
+  <span class="os-label">Mac</span>
+  <ol class="steps">
+    <li><span class="step-title">Open Terminal.</span> Press <kbd>Command</kbd> + <kbd>Space</kbd>, type <strong>Terminal</strong>,
+      and press <kbd>Return</kbd>. A window with a line of text and a blinking cursor opens.</li>
+    <li><span class="step-title">Paste a line.</span> Click a <strong>Copy</strong> button on this page. Click inside the Terminal
+      window, press <kbd>Command</kbd> + <kbd>V</kbd>, then press <kbd>Return</kbd>.</li>
+  </ol>
+</div>
+<div class="only-win">
+  <span class="os-label">Windows</span>
+  <ol class="steps">
+    <li><span class="step-title">Open PowerShell.</span> Click <strong>Start</strong>, type <strong>PowerShell</strong>, and click
+      <strong>Windows PowerShell</strong>. A blue or black window with a blinking cursor opens.</li>
+    <li><span class="step-title">Paste a line.</span> Click a <strong>Copy</strong> button on this page. Right-click inside the
+      PowerShell window to paste, then press <kbd>Enter</kbd>.</li>
+  </ol>
+</div>
+<p>When a command is running, wait until the blinking cursor comes back before you paste the next one.</p>
+
+<!-- 3 -->
+<h2 id="hermes">3. Set up with Hermes</h2>
+<p>Hermes is a free AI assistant app from Nous Research. Corpus Open works inside it as a plugin.</p>
+
+<ol class="steps">
+  <li>
+    <span class="step-title">Install Hermes.</span>
+    <p>Paste this into your terminal. It downloads and installs Hermes. This step is Hermes's own installer, from
+      <a href="https://hermes-agent.nousresearch.com/">hermes-agent.nousresearch.com</a>.</p>
+    <div class="only-mac">
+      <span class="os-label">Mac</span>
+      <div class="code"><pre><code>curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash</code></pre></div>
+    </div>
+    <div class="only-win">
+      <span class="os-label">Windows</span>
+      <div class="code"><pre><code>iex (irm https://hermes-agent.nousresearch.com/install.ps1)</code></pre></div>
+      <p class="untested">Windows antivirus sometimes flags a file named <code>uv.exe</code> during this install. Hermes's
+        instructions say that is a false alarm. See their <a href="https://hermes-agent.nousresearch.com/docs/getting-started/installation">installation page</a>.</p>
+    </div>
+    <p>When it finishes, <strong>close the terminal window and open a new one</strong>.</p>
+  </li>
+  <li>
+    <span class="step-title">Start Hermes once and pick a model.</span>
+    <p>Type <code>hermes</code> and press Enter. The first time, Hermes asks which AI model to use and walks you through it.
+      Follow its questions. When you can type a message to it, setup is done. Type <code>/exit</code> to leave for now.</p>
+    <div class="code"><pre><code>hermes</code></pre></div>
+  </li>
+  <li>
+    <span class="step-title">Add Corpus Open.</span>
+    <p>Paste this into the terminal (not inside Hermes):</p>
+    <div class="code"><pre><code>hermes plugins install teakesdev/corpus-open --enable</code></pre></div>
+    <p>It takes about half a minute. You will see a warning that the plugin is not from the Hermes catalog yet. That is
+      expected. Then you should see <strong>✓ Installed</strong> and <strong>✓ Plugin corpus-open enabled</strong>.</p>
+  </li>
+  <li>
+    <span class="step-title">Make a practice case.</span>
+    <p>Start Hermes again with <code>hermes</code>. Inside Hermes, type:</p>
+    <div class="code"><pre><code>/matter demo</code></pre></div>
+    <p>This makes a practice case in a folder called <code>cases/corpus-open-demo</code> in your home folder. Nothing in it is real.
+      Its draft has three planted mistakes: a case that does not exist, a quotation that is not in the record, and a real
+      quotation cited to the wrong page.</p>
+  </li>
+  <li>
+    <span class="step-title">Watch it catch the mistakes.</span>
+    <p>Still inside Hermes, type:</p>
+    <div class="code"><pre><code>/matter check Drafts/response_draft_synthetic.md</code></pre></div>
+    <p>You should see the made-up case flagged and two of the three quotations marked to fix. It looks like this:</p>
+    <pre class="out">Citation check: 1 flagged · 2 not looked up
+- ⚠ NO SUCH VOLUME · Harlow v. Demo Freight Lines, Inc., 812 F.4th 1099:
+  F.4th has no volume 812 ... This cite is likely made up or mistyped.
+
+Quotations and page cites: 2 of 3 to fix
+- ⚠ not found: "the plant manager ordered the file changed to hide the firing."
+- ⚠ wrong page: "No one at that meeting gave a reason for the termination." is really at p. 2
+- ✓ exact: "Plaintiff received no written warnings before January 5, 2026." is at p. 2</pre>
+    <p>With a free CourtListener key (<a href="#keys">section 5</a>), the made-up case also shows <strong>NOT FOUND</strong>, and real cases show <strong>FOUND</strong>.</p>
+    <figure>
+      <img src="../media/01-matter-check.png" alt="The /matter check result in the Hermes terminal: the made-up case flagged, Ashcroft v. Iqbal found, the statute found in Corpus, and the two bad quotations caught" loading="lazy">
+      <figcaption>What <code>/matter check</code> looks like with a CourtListener key saved.</figcaption>
+    </figure>
+  </li>
+  <li>
+    <span class="step-title">Start your own case.</span>
+    <p>When you are ready, type this inside Hermes. You can change <code>my-case</code> to any name without spaces.</p>
+    <div class="code"><pre><code>/matter init ~/cases/my-case</code></pre></div>
+    <p>It makes the folder and tells you what to do next: copy your papers into it, then tell Hermes
+      <em>"register my files"</em>.</p>
+  </li>
+</ol>
+
+<div class="tip">
+  <p><strong>Using Hermes Desktop instead of the terminal?</strong> The plugin's settings are under
+    <strong>Settings → Plugins → corpus-open</strong>, and a <strong>Case</strong> pane shows your deadlines and documents.</p>
+</div>
+
+<!-- 4 -->
+<h2 id="claude">4. Set up with Claude Desktop</h2>
+<p>Claude Desktop is Anthropic's app for Claude. Corpus Open connects to it as a "local server", a small program that runs on
+  your computer and gives Claude new tools. Claude will use those tools when you ask it to.</p>
+
+<ol class="steps">
+  <li>
+    <span class="step-title">Install Claude Desktop and sign in.</span>
+    <p>Download it from <a href="https://claude.ai/download">claude.ai/download</a>, open it, and sign in.</p>
+  </li>
+  <li>
+    <span class="step-title">Install Python (version 3.10 or newer).</span>
+    <p>Corpus Open is written in Python, a free programming language. Download the installer for your computer from
+      <a href="https://www.python.org/downloads/">python.org/downloads</a> and run it.</p>
+    <div class="only-mac">
+      <span class="os-label">Mac</span>
+      <p>Click through the installer with the normal choices.</p>
+      <div class="notice"><p>Your Mac may already have a Python, but it is an older version (3.9). Corpus Open will not start on
+        it. Install the one from python.org even if you think you have Python.</p></div>
+      <p>To check it worked, paste this into Terminal. It should print <code>Python 3.</code> followed by a number of 10 or more,
+        such as <code>Python 3.13.1</code>.</p>
+      <div class="code"><pre><code>/usr/local/bin/python3 --version</code></pre></div>
+    </div>
+    <div class="only-win">
+      <span class="os-label">Windows</span>
+      <p>On the installer's first screen, tick <strong>Add python.exe to PATH</strong>, then click <strong>Install Now</strong>.</p>
+      <p>To check it worked, open a new PowerShell window and paste this. It should print <code>Python 3.</code> followed by a
+        number of 10 or more.</p>
+      <div class="code"><pre><code>py -3 --version</code></pre></div>
+    </div>
+  </li>
+  <li>
+    <span class="step-title">Download Corpus Open.</span>
+    <p>Click this link to download it as a zip file:
+      <a href="https://github.com/teakesdev/corpus-open/archive/refs/heads/main.zip">corpus-open-main.zip</a>.</p>
+    <p class="only-mac">Open your <strong>Downloads</strong> folder and double-click the zip. A folder called
+      <strong>corpus-open-main</strong> appears. Drag that folder into your <strong>Documents</strong> folder.</p>
+    <p class="only-win">Open your <strong>Downloads</strong> folder, right-click the zip, choose <strong>Extract All…</strong>,
+      and click <strong>Extract</strong>. Inside the new folder is another folder called <strong>corpus-open-main</strong>. Move
+      that one into your <strong>Documents</strong> folder.</p>
+  </li>
+  <li>
+    <span class="step-title">Find your user name.</span>
+    <p>The settings in the next step need your computer user name.</p>
+    <p class="only-mac">In Terminal, paste <code>whoami</code> and press Return. The word it prints is your user name.</p>
+    <p class="only-win">In PowerShell, paste <code>$env:USERNAME</code> and press Enter. The word it prints is your user name.</p>
+  </li>
+  <li>
+    <span class="step-title">Open Claude's settings file.</span>
+    <p class="only-mac">In Claude Desktop, click <strong>Claude</strong> in the menu bar at the top of the screen, then
+      <strong>Settings…</strong>. Click <strong>Developer</strong> on the left, then <strong>Edit Config</strong>. A Finder
+      window opens with a file named <code>claude_desktop_config.json</code> selected. Open it with TextEdit (right-click → Open With → TextEdit).</p>
+    <p class="only-win">In Claude Desktop, open <strong>Settings</strong>, click <strong>Developer</strong> on the left, then
+      <strong>Edit Config</strong>. A folder opens with a file named <code>claude_desktop_config.json</code>. Right-click it,
+      choose <strong>Open with</strong>, and pick <strong>Notepad</strong>.</p>
+  </li>
+  <li>
+    <span class="step-title">Paste the Corpus Open settings.</span>
+    <p>Select everything in that file and delete it, then paste the block below. Replace <strong>YOURNAME</strong> (it appears
+      twice) with the user name from step 4. Save the file.</p>
+    <div class="only-mac">
+      <span class="os-label">Mac</span>
+      <div class="code"><pre><code>{
+  "mcpServers": {
+    "corpus-open": {
+      "command": "/usr/local/bin/python3",
+      "args": ["/Users/YOURNAME/Documents/corpus-open-main/matter-mcp.py"],
+      "env": {
+        "MATTER_DIR": "/Users/YOURNAME/Documents/corpus-open-main/demo-matter"
+      }
+    }
+  }
+}</code></pre></div>
+      <p>If TextEdit changes the straight quotes <code>"</code> into curly ones, turn that off under
+        <strong>TextEdit → Settings → Smart quotes</strong>, then paste again.</p>
+    </div>
+    <div class="only-win">
+      <span class="os-label">Windows</span>
+      <div class="code"><pre><code>{
+  "mcpServers": {
+    "corpus-open": {
+      "command": "py",
+      "args": ["-3", "C:\\Users\\YOURNAME\\Documents\\corpus-open-main\\matter-mcp.py"],
+      "env": {
+        "MATTER_DIR": "C:\\Users\\YOURNAME\\Documents\\corpus-open-main\\demo-matter"
+      }
+    }
+  }
+}</code></pre></div>
+      <p>Keep the double backslashes <code>\\</code> exactly as shown.</p>
+      <p class="untested">We have not yet tested the Windows steps on a Windows computer. If one fails, please tell us in a
+        <a href="https://github.com/teakesdev/corpus-open/issues">GitHub issue</a>.</p>
+    </div>
+    <div class="tip"><p>Already have other servers in that file? Don't delete them. Add the <code>"corpus-open": { … }</code> part
+      inside your existing <code>"mcpServers"</code>, with a comma between entries.</p></div>
+    <p><code>MATTER_DIR</code> is the case folder Claude works in. For now it points at the practice case that came with the
+      download.</p>
+  </li>
+  <li>
+    <span class="step-title">Quit Claude Desktop completely and open it again.</span>
+    <p class="only-mac">Closing the window is not enough. Click <strong>Claude</strong> in the menu bar and choose
+      <strong>Quit Claude</strong>, or press <kbd>Command</kbd> + <kbd>Q</kbd>. Then open it again.</p>
+    <p class="only-win">Closing the window is not enough. Right-click the Claude icon near the clock at the bottom right and
+      choose <strong>Quit</strong>. Then open it again.</p>
+    <p>To check that it loaded, click the <strong>+</strong> button at the bottom left of the message box and look under
+      <strong>Connectors</strong>. <strong>corpus-open</strong> should be there.</p>
+  </li>
+  <li>
+    <span class="step-title">Try the practice case.</span>
+    <p>Start a new chat in Claude and paste this message:</p>
+    <div class="code"><pre><code>Use corpus-open. Register the files in the Filings and Evidence folders, then run a brief check on Drafts/response_draft_synthetic.md and tell me what it found.</code></pre></div>
+    <p>Claude will ask permission before it uses each tool the first time. Allow it. The brief check should come back
+      <strong>BLOCKED</strong>, listing the planted mistakes: the made-up case, the quotation that is not in the record, and the
+      one on the wrong page.</p>
+  </li>
+  <li>
+    <span class="step-title">Switch to your own case.</span>
+    <p>Make a new folder for your case, for example <strong>my-case</strong> inside <strong>Documents</strong>, and copy your
+      papers into it. Then open the settings file again (step 5), change only the <code>MATTER_DIR</code> line to point at it,
+      save, and quit and reopen Claude (step 7):</p>
+    <div class="only-mac"><div class="code"><pre><code>"MATTER_DIR": "/Users/YOURNAME/Documents/my-case"</code></pre></div></div>
+    <div class="only-win"><div class="code"><pre><code>"MATTER_DIR": "C:\\Users\\YOURNAME\\Documents\\my-case"</code></pre></div></div>
+    <p>Then ask Claude to <em>"register my files"</em>.</p>
+  </li>
+</ol>
+
+<div class="notice">
+  <p><strong>Remember:</strong> in Claude Desktop, nothing is checked unless you ask. Before you use anything Claude wrote, ask it
+    to run a brief check on the draft.</p>
+</div>
+
+<!-- 5 -->
+<h2 id="keys">5. Optional: free keys for more checks</h2>
+<p>Everything above works with no account. Two free keys add more checks. A key is a long code that identifies you to a service.
+  Keep it private, and never paste it into a chat with an AI.</p>
+
+<h3>CourtListener key: checks that case citations are real</h3>
+<ol class="steps">
+  <li><span class="step-title">Get the key.</span> Make a free account at
+    <a href="https://www.courtlistener.com">courtlistener.com</a>, then open
+    <a href="https://www.courtlistener.com/profile/api/">courtlistener.com/profile/api</a> and copy your key.</li>
+  <li><span class="step-title">Save it.</span>
+    <p><strong>Hermes:</strong> paste this into the terminal, with your key in place of <code>YOUR_KEY</code>. In Hermes Desktop,
+      use Settings → Plugins → corpus-open → <code>courtlistener_token</code> instead.</p>
+    <div class="code"><pre><code>hermes config set COURTLISTENER_TOKEN YOUR_KEY</code></pre></div>
+    <p><strong>Claude Desktop:</strong> add a line to the <code>"env"</code> part of the settings file, under
+      <code>MATTER_DIR</code>. Put a comma at the end of the <code>MATTER_DIR</code> line. Then save, and quit and reopen Claude.</p>
+    <div class="code"><pre><code>"COURTLISTENER_TOKEN": "YOUR_KEY"</code></pre></div>
+  </li>
+</ol>
+
+<h3>Corpus key: more statute lookups (Hermes)</h3>
+<p>Statute and code citations are checked on <a href="https://corpuslaw.us">Corpus</a> with no key, up to 250 lookups a month.
+  A free key from <a href="https://corpuslaw.us/settings">corpuslaw.us/settings</a> raises that. Save it the same way:</p>
+<div class="code"><pre><code>hermes config set CORPUS_API_KEY YOUR_KEY</code></pre></div>
+
+<!-- 6 -->
+<h2 id="help">6. If something goes wrong</h2>
+
+<details>
+  <summary>"command not found: hermes"</summary>
+  <p>Close the terminal window and open a new one, then try again. The installer only takes effect in new windows. If it still
+    fails, run the Hermes installer (section 3, step 1) again and read its last lines.</p>
+</details>
+<details>
+  <summary>Claude Desktop shows an error about corpus-open, or it is missing from Connectors</summary>
+  <p>Check these, in order:</p>
+  <ul>
+    <li>You quit Claude completely, not just closed the window.</li>
+    <li>The settings file has straight quotes <code>"</code>, not curly ones, and every <code>{</code> has a matching <code>}</code>.</li>
+    <li>You replaced <strong>YOURNAME</strong> in both places, and the folder really is <strong>Documents/corpus-open-main</strong>
+      (not <strong>corpus-open-main/corpus-open-main</strong>).</li>
+    <li class="only-mac"><code>/usr/local/bin/python3 --version</code> prints 3.10 or higher. If it says "No such file", install Python from python.org (section 4, step 2).</li>
+    <li class="only-win"><code>py -3 --version</code> prints 3.10 or higher.</li>
+  </ul>
+  <p class="only-mac">Claude writes what went wrong to <code>~/Library/Logs/Claude/mcp-server-corpus-open.log</code>.</p>
+  <p class="only-win">Claude writes what went wrong to <code>%APPDATA%\Claude\logs\mcp-server-corpus-open.log</code>.</p>
+</details>
+<details>
+  <summary>The log says <code>TypeError: unsupported operand type(s) for |</code></summary>
+  <p>Claude is starting Corpus Open with a Python older than 3.10. On a Mac this is usually the built-in Python. Install Python
+    from python.org and use <code>/usr/local/bin/python3</code> as the <code>"command"</code>, as shown in step 6.</p>
+</details>
+<details>
+  <summary>"/matter demo" says the folder already has files</summary>
+  <p>You already made the practice case once. Give it a new folder: <code>/matter demo ~/cases/practice-2</code>.</p>
+</details>
+<details>
+  <summary>Case citations say NOT LOOKED UP</summary>
+  <p>That is normal without a CourtListener key. The line under it says why. Add the free key in section 5.</p>
+</details>
+<details>
+  <summary>Claude says it can't find a file</summary>
+  <p>Claude can only see files inside the <code>MATTER_DIR</code> folder from the settings file. Copy the file into that folder,
+    ask Claude to register it, and name it by its path inside the folder, such as <code>Drafts/my-draft.md</code>.</p>
+</details>
+
+<!-- 7 -->
+<h2 id="privacy">7. What leaves your computer</h2>
+<p>Your case folder stays on your computer. Corpus Open itself sends only bare citations, and only to check them:</p>
+<div class="table-scroll">
+<table>
+  <thead><tr><th>Goes to</th><th>What is sent</th><th>When</th></tr></thead>
+  <tbody>
+    <tr><td>CourtListener</td><td>Case citations such as <code>556 U.S. 662</code></td><td>Only after you add your free key</td></tr>
+    <tr><td>Corpus (corpuslaw.us)</td><td>Statute and code citations such as <code>42 U.S.C. § 2000e-3(a)</code></td><td>By default in Hermes; no key needed</td></tr>
+  </tbody>
+</table>
+</div>
+<p>No document text, facts or file names are sent by the kit. Each request is logged in your case folder, and each check can be
+  turned off for a case.</p>
+<div class="notice">
+  <p><strong>The AI model is separate.</strong> When you chat with a model that runs on the internet (Claude, or a hosted model in
+    Hermes), what you type and what it reads from your files goes to that model's company. To keep everything on your computer,
+    use a model that runs on your computer in Hermes.</p>
+</div>
+
+<h3>Learn more</h3>
+<ul>
+  <li><a href="https://github.com/teakesdev/corpus-open#readme">The Corpus Open README</a>: what the kit does and what the check labels mean.</li>
+  <li><a href="https://github.com/teakesdev/corpus-open/blob/main/docs/reference.md">The full reference</a>: every command, setting and network call.</li>
+  <li><a href="https://github.com/teakesdev/corpus-open/issues">Report a problem or ask a question</a>.</li>
+</ul>
+
+<footer>
+  <p>Corpus Open is free and open source (Apache-2.0), made by <a href="https://corpuslaw.us">Corpus</a>. Corpus is not a law firm,
+    and Corpus Open is not a lawyer. Nothing on this page or in the kit is legal advice. If you can, talk to a lawyer about your
+    case. Many courts and legal aid offices help people who represent themselves.</p>
+  <p>This guide matches Corpus Open 0.9.0.</p>
+</footer>
+</main>
+
+<script>
+(function () {
+  var body = document.body, buttons = document.querySelectorAll('.os-switch button');
+  function setOS(os) {
+    body.classList.remove('os-mac', 'os-win'); body.classList.add('os-' + os);
+    buttons.forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.os === os)); });
+    try { localStorage.setItem('corpus-open-os', os); } catch (e) {}
+  }
+  var saved = null; try { saved = localStorage.getItem('corpus-open-os'); } catch (e) {}
+  setOS(saved || (/Win/i.test(navigator.platform || navigator.userAgent) ? 'win' : 'mac'));
+  buttons.forEach(function (b) { b.addEventListener('click', function () { setOS(b.dataset.os); }); });
+
+  document.querySelectorAll('.code').forEach(function (box) {
+    var btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'copy'; btn.textContent = 'Copy';
+    btn.addEventListener('click', function () {
+      var text = box.querySelector('code').innerText;
+      var done = function () { btn.textContent = 'Copied ✓'; setTimeout(function () { btn.textContent = 'Copy'; }, 1800); };
+      if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(done, fallback); } else { fallback(); }
+      function fallback() {
+        var ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (e) {} document.body.removeChild(ta);
+      }
+    });
+    box.appendChild(btn);
+  });
+})();
+</script>
+</body>
+</html>
