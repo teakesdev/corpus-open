@@ -19,6 +19,9 @@ files, sends or contacts anyone, and it never changes a source document.
 
 ## Try it in two minutes
 
+New to AI tools? The [step-by-step setup guide](https://corpuslaw.us/open/setup) shows every step,
+for Hermes or Claude Desktop, on a Mac or a Windows PC.
+
 You need [Hermes Agent](https://hermes-agent.nousresearch.com) 0.21.6 or newer. In a terminal:
 
 ```sh
