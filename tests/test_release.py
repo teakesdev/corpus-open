@@ -24,6 +24,12 @@ class TestVersionAgrees(unittest.TestCase):
     def test_dashboard_manifest(self):
         self.assertEqual(json.loads(_read("dashboard", "manifest.json"))["version"], plugin_version())
 
+    def test_claude_plugin_manifests(self):
+        self.assertEqual(json.loads(_read(".claude-plugin", "plugin.json"))["version"], plugin_version())
+        mp = json.loads(_read(".claude-plugin", "marketplace.json"))
+        self.assertEqual(mp["metadata"]["version"], plugin_version())
+        self.assertEqual(mp["plugins"][0]["version"], plugin_version())
+
     def test_mcp_server_info(self):
         m = re.search(r'^VERSION = "([^"]+)"', _read("matter-mcp.py"), re.M)
         self.assertEqual(m.group(1), plugin_version())

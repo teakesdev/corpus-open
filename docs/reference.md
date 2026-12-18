@@ -300,6 +300,49 @@ MCP cannot approve a notice, record mailing, or send it. `matter.amend_add`
 can only propose a change to the amendment list; approving or dropping one is a
 person's step (CLI or browser).
 
+## Claude plugin (Claude Code and Claude Desktop)
+
+This repository is also a self-hosted Claude plugin (`.claude-plugin/plugin.json`,
+`.claude-plugin/marketplace.json`, `.mcp.json`, and `hooks/hooks.json`), named `corpus-open` so
+it does not collide with `corpus`, `corpuslaw-formation`, or `corpuslaw-legal-research`.
+
+- **Install in Claude Code:** `/plugin marketplace add teakesdev/corpus-open`, then
+  `/plugin install corpus-open@corpus-open`. Configure options with
+  `/plugin configure corpus-open` (or `claude plugin configure corpus-open`).
+- **Install in Claude Desktop:** **Plugins → Add → Add marketplace → Add from a repository** with
+  `teakesdev/corpus-open`, then install `corpus-open` and set **Case folder** in plugin settings.
+- **Bundled components:** the local stdio MCP server (`${CLAUDE_PLUGIN_ROOT}/matter-mcp.py`, 29
+  `matter.*` tools), the four skills under `skills/` (`matter-kit`, `case-intake`,
+  `contract-auditor`, `invoice-auditor`), and Claude Code hooks (`scripts/claude_hook.py`).
+- **User options (`userConfig`):** `case_folder` (passed as `MATTER_DIR` to `matter-mcp.py` and
+  `CLAUDE_PLUGIN_OPTION_CASE_FOLDER` to hooks) and `courtlistener_token` (`sensitive: true`,
+  stored in system credential storage and passed as `COURTLISTENER_TOKEN`).
+- **Safe `MATTER_DIR` resolution:** when `MATTER_DIR` is empty or unset (including an unexpanded
+  `${user_config.case_folder}`), `matter-mcp.py` checks `CLAUDE_PROJECT_DIR` (or `cwd`) and uses
+  it **only when `.matter/` already exists there**; otherwise case-store tools return an error
+  without creating `.matter/`. When `MATTER_DIR` is set explicitly, it must already exist as a
+  directory and cannot initialize a fresh store directly in the user's home directory or filesystem
+  root. `matter.research_where` works without a case folder.
+- **Python 3.10+ guard (`matterkit/pycheck.py`):** both `matter-mcp.py` and `scripts/claude_hook.py`
+  check the interpreter before importing 3.10+ modules. If launched under Python < 3.10 (such as
+  macOS `/usr/bin/python3` 3.9.6), they automatically re-exec into an installed Python 3.10+ if
+  available, or exit 1 with a plain-English install message pointing to `python.org/downloads` (set
+  `MATTER_NO_REEXEC=1` to force the error path without searching).
+- **Hooks in Claude Code (`hooks/hooks.json`):**
+  - `PreToolUse` (`Write|Edit|MultiEdit|NotebookEdit|Bash`) reuses `hermes_plugin/source_guard.py`
+    (returns `permissionDecision: "deny"` for writes to registered sources or `.matter/`, and
+    `"ask"` for shell commands that look like writes to them) and `hermes_plugin/quote_guard.py`
+    (returns `"deny"` when a draft write contains a quotation not found in or cited to the wrong
+    page of the cited document). Calls outside any case folder pass through untouched.
+  - `SessionStart` opens an active case's `.matter/matter.db` read-only and prints overdue and
+    upcoming (14-day) deadlines plus waiting trigger counts into session context; silent when no
+    initialized case is active.
+- **What stays Hermes-only:** per-reply citation guard appended after every reply, statute and code
+  citation checks against Corpus (`corpuslaw.us`), offline impossible-volume checks (`NO SUCH
+  VOLUME`) on replies, `/matter` slash commands, Deadline Watch morning cron, and the Hermes
+  Desktop Case pane. Claude Desktop does not run Claude Code hooks (and has no built-in local
+  file-write tools unless another filesystem MCP is added).
+
 ## Hermes plugin (citation guard, source guard, deadline brief, Deadline Watch, /matter)
 
 This repo is also a native [Hermes Agent](https://hermes-agent.nousresearch.com) plugin

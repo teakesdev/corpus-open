@@ -1,0 +1,38 @@
+{
+  "name": "corpus-open",
+  "version": "0.9.0",
+  "description": "Free case kit for people handling their own court case without a lawyer (pro se), plus offline contract and invoice auditors. Bundles the local matter-mcp server (29 tools), four skills, and Claude Code hooks for source protection, quotation checks, and session-start deadline briefs. Case files stay on your computer. Not a lawyer and not legal advice.",
+  "author": {
+    "name": "Corpus",
+    "url": "https://corpuslaw.us"
+  },
+  "homepage": "https://github.com/teakesdev/corpus-open",
+  "repository": "https://github.com/teakesdev/corpus-open",
+  "license": "Apache-2.0",
+  "keywords": [
+    "legal",
+    "law",
+    "pro-se",
+    "litigation",
+    "citations",
+    "deadlines",
+    "courtlistener",
+    "contracts",
+    "invoices",
+    "mcp"
+  ],
+  "userConfig": {
+    "case_folder": {
+      "type": "string",
+      "title": "Case folder",
+      "description": "Path to your Corpus Open case folder (optional in Claude Code when you start Claude inside an initialized case folder; required in Claude Desktop).",
+      "sensitive": false
+    },
+    "courtlistener_token": {
+      "type": "string",
+      "title": "CourtListener API key",
+      "description": "Optional free key from https://www.courtlistener.com/profile/api/ for case citation checks and case law search.",
+      "sensitive": true
+    }
+  }
+}

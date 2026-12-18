@@ -16,11 +16,69 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from matterkit import pycheck  # noqa: E402
+
+pycheck.ensure_python_310()
+
+# If a host did not substitute an optional ${user_config.*} placeholder, treat it as unset.
+_cl_env = os.environ.get("COURTLISTENER_TOKEN", "").strip()
+if _cl_env.startswith("${") and _cl_env.endswith("}"):
+    os.environ.pop("COURTLISTENER_TOKEN", None)
+
 from matterkit import ingest as ing, store, packet as pk, timeline  # noqa: E402
 
 VERSION = "0.9.0"  # the plugin version; tests/test_release.py keeps it equal to plugin.yaml
 
-MATTER_DIR = os.environ.get("MATTER_DIR", os.getcwd())
+
+def _clean_env_path(value):
+    s = (value or "").strip()
+    if not s or (s.startswith("${") and s.endswith("}")):
+        return None
+    return s
+
+
+def _resolve_matter_dir() -> str:
+    """Resolve the active case folder without creating .matter/ somewhere surprising.
+
+    - Explicit MATTER_DIR: expands ~ and requires an existing directory; refuses to create
+      a fresh store directly inside the user's home directory or filesystem root.
+    - Unset/empty MATTER_DIR: uses CLAUDE_PROJECT_DIR (if set) or cwd only when it already
+      contains a .matter/ store; otherwise refuses cleanly without writing anything.
+    """
+    raw = _clean_env_path(os.environ.get("MATTER_DIR"))
+    if raw is not None:
+        path = os.path.abspath(os.path.expanduser(raw))
+        if not os.path.isdir(path):
+            raise ValueError(
+                f"Case folder does not exist: {path}. Create it first or update case_folder "
+                "via `/plugin configure corpus-open` (or MATTER_DIR); nothing was created."
+            )
+        home = os.path.realpath(os.path.expanduser("~"))
+        real = os.path.realpath(path)
+        is_root = os.path.dirname(real) == real
+        if (is_root or real == home) and not os.path.isdir(os.path.join(path, ".matter")):
+            raise ValueError(
+                f"Refusing to create a case store directly inside {path}. Pick a dedicated "
+                "case folder such as ~/cases/my-case (set case_folder via "
+                "`/plugin configure corpus-open` or MATTER_DIR)."
+            )
+        return path
+
+    proj = _clean_env_path(os.environ.get("CLAUDE_PROJECT_DIR"))
+    cand = os.path.abspath(os.path.expanduser(proj)) if proj else os.path.abspath(os.getcwd())
+    if os.path.isdir(os.path.join(cand, ".matter")):
+        return cand
+    raise ValueError(
+        f"No case folder is configured, and {cand} is not a Corpus Open case folder "
+        "(no .matter/ found). Nothing was written there.\n"
+        "- In Claude Code: open Claude inside an initialized case folder, or set case_folder "
+        "with `/plugin configure corpus-open` (or set MATTER_DIR).\n"
+        "- In Claude Desktop: set Case folder in the Corpus Open plugin settings (or set MATTER_DIR).\n"
+        "- To create a new case folder first, run: python3 matter.py init ~/cases/my-case"
+    )
+
+
+MATTER_DIR = _clean_env_path(os.environ.get("MATTER_DIR")) or ""
 
 TOOLS = [
     {"name": "matter.status", "description": "Counts of documents by kind, assertions by label, open deadlines, unverified authorities.",
@@ -175,11 +233,11 @@ def _dated(d):
     """'2026-03-14 (event: notice served)': a fact's date as the tools report it."""
     return timeline.display_date(d) + (" (event: %s)" % d["event"] if d.get("event") else "")
 
-def _resolve_in_matter(path: str) -> str:
-    """Resolve path inside MATTER_DIR. Relative paths are joined to the matter root, not cwd."""
+def _resolve_in_matter(path: str, matter_dir: str) -> str:
+    """Resolve path inside matter_dir. Relative paths are joined to the matter root, not cwd."""
     if not path:
         raise ValueError("path required")
-    abs_matter = ing.abs_path(MATTER_DIR)
+    abs_matter = ing.abs_path(matter_dir)
     candidate = ing.resolve_in_matter(path, abs_matter)
     if candidate is None:
         raise ValueError("path escapes MATTER_DIR")
@@ -192,40 +250,41 @@ def _resolve_in_matter(path: str) -> str:
     return candidate
 
 
-def _readable_in_matter(path: str) -> str:
+def _readable_in_matter(path: str, matter_dir: str) -> str:
     """_resolve_in_matter for a file the server reads: a link is followed only when its target is
-    inside MATTER_DIR too, so a link in the case cannot read a file from elsewhere on the disk."""
-    candidate = _resolve_in_matter(path)
-    if not ing.reads_inside(candidate, MATTER_DIR):
+    inside matter_dir too, so a link in the case cannot read a file from elsewhere on the disk."""
+    candidate = _resolve_in_matter(path, matter_dir)
+    if not ing.reads_inside(candidate, matter_dir):
         raise ValueError(f"{path} is a link to a file outside MATTER_DIR, so it is not read")
     return candidate
 
 
-def _off_reply(err, on) -> str:
+def _off_reply(err, on, matter_dir: str) -> str:
     """Lookups refused (off, a limit reached, no key): say so in words the agent can pass on. `on` is
     whether the check asked for is on for the case; when it is off, the status says why and how."""
     from matterkit import caselaw
-    why = f" {err}" if on(MATTER_DIR) else ""
-    return f"Nothing was sent.{why}\n\n{caselaw.describe(MATTER_DIR)}"
+    why = f" {err}" if on(matter_dir) else ""
+    return f"Nothing was sent.{why}\n\n{caselaw.describe(matter_dir)}"
 
 
 def _research(name: str, args: dict):
     """The case law research log (matterkit.research_log). Local only: it reads and appends to the
     case's .matter/caselaw/research.jsonl and reads the packaged survey; nothing is sent anywhere."""
     from matterkit import research_log as rl
-    if name == "matter.research_list":
-        return json.dumps(rl.list_searches(MATTER_DIR, args.get("outcome"), args.get("jurisdiction")), indent=1)
-    if name == "matter.research_leads":
-        return json.dumps(rl.leads(MATTER_DIR, args.get("status") or "open"), indent=1)
-    if name == "matter.research_due":
-        return json.dumps(rl.due(MATTER_DIR, args.get("as_of")), indent=1)
     if name == "matter.research_where":
         limit = max(1, min(int(args.get("limit") or 20), 100))
         return json.dumps(rl.where(args.get("jurisdiction"), args.get("level"), args.get("year"), args.get("court"),
                                    limit=limit), indent=1)
+    md = _resolve_matter_dir()
+    if name == "matter.research_list":
+        return json.dumps(rl.list_searches(md, args.get("outcome"), args.get("jurisdiction")), indent=1)
+    if name == "matter.research_leads":
+        return json.dumps(rl.leads(md, args.get("status") or "open"), indent=1)
+    if name == "matter.research_due":
+        return json.dumps(rl.due(md, args.get("as_of")), indent=1)
     by = store.attribution(args.get("created_by"), args.get("directed_by"), default="agent")  # raises -> isError
     if name == "matter.research_log":
-        r = rl.log_search(MATTER_DIR, by, args.get("source"), args.get("query"), args.get("outcome"),
+        r = rl.log_search(md, by, args.get("source"), args.get("query"), args.get("outcome"),
                           args.get("jurisdiction"), args.get("court"), args.get("years"), args.get("url"),
                           args.get("note") or "")  # raises ValueError -> isError, nothing written
         text = f"{r['id']} [{r['outcome']}] {r['source']}: {r['query']} (recorded by {by})"
@@ -233,7 +292,7 @@ def _research(name: str, args: dict):
             text += "\n\n" + rl.render_hints(rl.hints(r["jurisdiction"], r["source"], years=r["years"], court=r["court"]),
                                               r["outcome"])
         return text
-    r = rl.save_lead(MATTER_DIR, by, args.get("title"), args.get("why"), args.get("revisit"), args.get("citation"),
+    r = rl.save_lead(md, by, args.get("title"), args.get("why"), args.get("revisit"), args.get("citation"),
                      args.get("url"), args.get("jurisdiction"))  # raises ValueError -> isError, nothing written
     return f"{r['id']} [{r['status']}] {r['title']} (saved by {by}; a lead, not good law)" + \
         (f"; look again {r['revisit']}" if r["revisit"] else "")
@@ -242,53 +301,54 @@ def _research(name: str, args: dict):
 def call(name: str, args: dict):
     if name.startswith("matter.research_"):
         return _research(name, args)
+    md = _resolve_matter_dir()
     if name == "matter.verify":
-        abs_matter = os.path.abspath(MATTER_DIR)
+        abs_matter = os.path.abspath(md)
         if not os.path.isdir(abs_matter):
             return f"root={abs_matter}\nerror: MATTER_DIR is not a directory"
-        conn = store.connect(MATTER_DIR)
-        ok, bad, missing, failures = ing.verify_integrity(conn, MATTER_DIR)
+        conn = store.connect(md)
+        ok, bad, missing, failures = ing.verify_integrity(conn, md)
         lines = [f"root={abs_matter}",
                  f"integrity: {ok} ok · {bad} changed · {missing} missing"]
         for kind, path in failures:
             lines.append(f"  {kind}: {path}")
         return "\n".join(lines)
     if name == "matter.ingest_path":
-        candidate = _resolve_in_matter(args.get("path", ""))
-        conn = store.connect(MATTER_DIR)
+        candidate = _resolve_in_matter(args.get("path", ""), md)
+        conn = store.connect(md)
         said = io.StringIO()
         with contextlib.redirect_stdout(said):  # ingest prints "! ..." notes; stdout is the JSON-RPC channel
-            added, skipped, excluded = ing.ingest_paths(conn, MATTER_DIR, [candidate])
+            added, skipped, excluded = ing.ingest_paths(conn, md, [candidate])
         sys.stderr.write(said.getvalue())
         # notes say why each excluded file was left out; recorded_as is the name facts cite.
         return json.dumps({"added": added, "skipped": skipped, "excluded": excluded,
-                           "notes": ing.case_relative_notes(said.getvalue(), MATTER_DIR),
-                           "recorded_as": ing.recorded_name(conn, MATTER_DIR, candidate)})
+                           "notes": ing.case_relative_notes(said.getvalue(), md),
+                           "recorded_as": ing.recorded_name(conn, md, candidate)})
     if name == "matter.brief_check":
         from matterkit import briefcheck
         cites = briefcheck.CiteCheck(caller_id="agent", offline=bool(args.get("offline")))
         with contextlib.redirect_stdout(sys.stderr):  # stdout is the JSON-RPC channel
-            report = briefcheck.check(MATTER_DIR, _readable_in_matter(args["path"]),
+            report = briefcheck.check(md, _readable_in_matter(args["path"], md),
                                       use_pdftotext=args.get("pdftotext", True), mode=args.get("mode", "brief"),
                                       cites=cites)
         return f"exit={report.exit_code} · {report.summary()}\n\n{report.render()}"
     if name == "matter.privacy_check":
         from matterkit import privacy
-        target = _resolve_in_matter(args.get("path", ""))
-        if not ing.reads_inside(target, MATTER_DIR):
+        target = _resolve_in_matter(args.get("path", ""), md)
+        if not ing.reads_inside(target, md):
             raise ValueError(f"{args.get('path')} is a link to a file outside MATTER_DIR, so it is not read")
-        report = privacy.check([target], case_dir=ing.abs_path(MATTER_DIR), use_pdftotext=args.get("pdftotext", True),
-                               confine=MATTER_DIR)
+        report = privacy.check([target], case_dir=ing.abs_path(md), use_pdftotext=args.get("pdftotext", True),
+                               confine=md)
         return f"exit={report.exit_code} · {report.summary()}\n\n{report.render()}"
     if name == "matter.rules_show":
         from matterkit import rules
-        code, text = rules.show(MATTER_DIR, args.get("cite", ""), args.get("pack"))
+        code, text = rules.show(md, args.get("cite", ""), args.get("pack"))
         if code == 1:
             raise ValueError(text)
         return text
     if name == "matter.caselaw_status":
         from matterkit import caselaw
-        return caselaw.describe(MATTER_DIR)
+        return caselaw.describe(md)
     if name == "matter.search":
         from matterkit import caselaw
         from matterkit.consent import ConsentError
@@ -297,9 +357,9 @@ def call(name: str, args: dict):
             raise ValueError("query required")
         limit = max(1, min(int(args.get("limit") or 5), 20))
         try:
-            rows = caselaw.search(MATTER_DIR, "agent", query, limit=limit, fresh=bool(args.get("fresh")))
+            rows = caselaw.search(md, "agent", query, limit=limit, fresh=bool(args.get("fresh")))
         except ConsentError as e:
-            return _off_reply(e, caselaw.search_on)
+            return _off_reply(e, caselaw.search_on, md)
         saved = rows and rows[0].provenance.get("saved")
         out = [f"{len(rows)} CourtListener result(s) for {query!r} (leads only: not source-checked, not good law)"
                + (f"; saved in this case {str(rows[0].provenance.get('retrieved_at'))[:10]}, nothing sent"
@@ -313,27 +373,27 @@ def call(name: str, args: dict):
         from matterkit import caselaw, citelookup
         from matterkit.consent import ConsentError
         by = store.attribution(args.get("created_by"), args.get("directed_by"), default="agent")  # raises -> isError
-        path = _readable_in_matter(args.get("path", ""))
+        path = _readable_in_matter(args.get("path", ""), md)
         if not os.path.isfile(path):
             raise ValueError(f"no such draft: {args.get('path')}")
         max_requests = max(1, min(int(args.get("max_requests") or 1), 3))
         try:
             with contextlib.redirect_stdout(sys.stderr):
-                report = caselaw.lookup_draft(MATTER_DIR, path, "agent", max_requests=max_requests,
+                report = caselaw.lookup_draft(md, path, "agent", max_requests=max_requests,
                                              fresh=bool(args.get("fresh")))
         except ConsentError as e:
-            return _off_reply(e, caselaw.cite_check_on)
+            return _off_reply(e, caselaw.cite_check_on, md)
         if args.get("record"):
-            report.recorded = citelookup.record(store.connect(MATTER_DIR), report.results, by)
+            report.recorded = citelookup.record(store.connect(md), report.results, by)
         return f"exit={report.exit_code} · {report.summary()}\n\n{report.render()}"
-    conn = store.connect(MATTER_DIR)
+    conn = store.connect(md)
     if name == "matter.status":
-        return pk.status_report(conn, MATTER_DIR)
+        return pk.status_report(conn, md)
     if name == "matter.fact_add":
         from matterkit import facts
         by = store.attribution(args.get("created_by"), args.get("directed_by"), default="agent")  # raises -> isError
         # raises -> isError, nothing written: invalid label, empty text, an uncitable parent: ref
-        r = facts.add(conn, MATTER_DIR, args["text"], args.get("status", "UNKNOWN"), args.get("sources", []), by,
+        r = facts.add(conn, md, args["text"], args.get("status", "UNKNOWN"), args.get("sources", []), by,
                       date=args.get("date"), date_end=args.get("date_end"), approximate=bool(args.get("approximate")),
                       inferred=bool(args.get("inferred")), quotes=args.get("quotes"),
                       event=args.get("event"))
@@ -349,7 +409,7 @@ def call(name: str, args: dict):
                               event=args.get("event"))
         return f"{args['fact_id']}: date cleared" if d is None else f"{args['fact_id']}: dated {_dated(d)} by {by}"
     if name == "matter.timeline":
-        data = timeline.build(conn, MATTER_DIR, since=args.get("from"), until=args.get("to"), label=args.get("label"),
+        data = timeline.build(conn, md, since=args.get("from"), until=args.get("to"), label=args.get("label"),
                               doc=args.get("doc"), hypotheses=bool(args.get("hypotheses")))
         return timeline.render(data, conflicts_only=bool(args.get("conflicts")))
     if name == "matter.fact_list":
@@ -368,7 +428,7 @@ def call(name: str, args: dict):
         documents = [amendments.resolve_source(conn, ref) for ref in sources]  # raises -> isError, nothing written
         r = amendments.add(conn, args.get("text"), args.get("paragraphs"), args.get("reason"),
                            args.get("target", amendments.DEFAULT_TARGET), args.get("facts") or [], documents, by,
-                           matter_dir=MATTER_DIR)  # raises SubcaseError (-> isError) if a parent: reference changed
+                           matter_dir=md)  # raises SubcaseError (-> isError) if a parent: reference changed
         return f"{r['id']} [{r['status_label']}] by {r['created_by']}"
     if name == "matter.amend_list":
         from matterkit import amendments
@@ -383,7 +443,7 @@ def call(name: str, args: dict):
     if name == "matter.deadline_update":
         from matterkit import deadlines as dl
         by = store.attribution(args.get("created_by"), args.get("directed_by"), default="agent")  # raises -> isError
-        dl.update(conn, MATTER_DIR, args.get("deadline_id"), args.get("reason"), by, state=args.get("state"),
+        dl.update(conn, md, args.get("deadline_id"), args.get("reason"), by, state=args.get("state"),
                   verification=args.get("verification"), confidence=args.get("confidence"),
                   due=args.get("due"), sources=args.get("sources") or [], owner=args.get("owner"))
         return f"deadline {args['deadline_id']} updated by {by}; events row recorded"
@@ -397,16 +457,16 @@ def call(name: str, args: dict):
         sources = args.get("sources") or []
         if not isinstance(sources, list):
             raise ValueError("sources must be a list of 'rel_path@locator' strings")
-        did, due, steps = triggers.fire(conn, MATTER_DIR, args.get("trigger_id"), args.get("on"), args.get("service"),
+        did, due, steps = triggers.fire(conn, md, args.get("trigger_id"), args.get("on"), args.get("service"),
                                         sources, args.get("reason"), by, dry_run=bool(args.get("dry_run")))
         head = (f"dry run: the last day would be {due.isoformat()}; nothing was written" if did is None else
                 f"deadline {did} registered: {due.isoformat()} (working-estimate/unverified: computed, not checked)")
         return head + "\n" + "\n".join(f"- {s}" for s in steps)
     if name == "matter.packet_render":
-        return pk.packet(conn, MATTER_DIR, layer=args.get("layer", "3min"))
+        return pk.packet(conn, md, layer=args.get("layer", "3min"))
     if name == "matter.hold_render":
         from matterkit import correspondence
-        return correspondence.render_packet(conn, MATTER_DIR, args["notice_id"])
+        return correspondence.render_packet(conn, md, args["notice_id"])
     if name == "matter.correspondence_list":
         from matterkit import correspondence
         return correspondence.ledger(conn)

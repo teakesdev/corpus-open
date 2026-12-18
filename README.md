@@ -153,8 +153,52 @@ rely on it.
 
 ## Use it without Hermes
 
-Corpus Open also works on its own, with no Hermes: from a terminal, in a browser on your own
-computer, or through any MCP client (Claude Desktop, Codex and others).
+Corpus Open also works with no Hermes: as a **Claude plugin** (Claude Code and Claude Desktop),
+from a terminal, in a browser on your own computer, or through any MCP client (Codex and others).
+
+### Claude Code and Claude Desktop (plugin)
+
+Install directly from this repository without editing a JSON settings file by hand (needs Python
+3.10 or newer):
+
+```text
+/plugin marketplace add teakesdev/corpus-open
+/plugin install corpus-open@corpus-open
+```
+
+In **Claude Desktop**, open **Plugins → Add → Add marketplace → Add from a repository**, enter
+`teakesdev/corpus-open`, and install `corpus-open` (requires a Claude plan/org that permits custom
+marketplaces; manual `claude_desktop_config.json` setup still works on every plan).
+
+Configure your case folder and optional CourtListener key via `/plugin configure corpus-open` (or
+the plugin's settings panel in Claude Desktop; the key is marked sensitive so Claude stores it in
+system credential storage instead of plain JSON):
+
+- **How the case folder (`MATTER_DIR`) is chosen:** if you set `case_folder` (or `MATTER_DIR`),
+  the server uses that existing folder (and refuses to create a fresh store directly inside your
+  home directory or filesystem root). If you leave it unset, Claude Code uses your current project
+  folder **only when `.matter/` already exists there**; otherwise tools that need a case store
+  refuse cleanly without creating `.matter/` somewhere surprising. Claude Desktop has no project
+  folder, so set `case_folder` in plugin settings.
+- **Python 3.10+ check:** if Claude launches macOS's built-in Python 3.9 (`/usr/bin/python3`),
+  `matter-mcp.py` automatically hands off to an installed Python 3.10+ interpreter if one is
+  present, or exits with a plain-English message pointing to `https://www.python.org/downloads/`.
+- **What the plugin adds in Claude Code:** all 29 `matter.*` MCP tools, all four skills
+  (`matter-kit`, `case-intake`, `contract-auditor`, `invoice-auditor`), plus Claude Code hooks:
+  `PreToolUse` runs the **source guard** (blocks `Write`/`Edit`/`MultiEdit`/`NotebookEdit` on
+  registered sources and `.matter/`, asks approval on `Bash` writes) and the **quote guard**
+  (blocks draft writes with unverified or wrong-page quotations), and `SessionStart` injects the
+  **deadline brief** (read-only) when an initialized case is active.
+- **What stays Hermes-only:** the automatic **per-reply citation guard** appended beneath every
+  reply (Claude has no output-transform hook that forces a plugin-authored block under replies),
+  **statute and code citation checks on Corpus** (`corpuslaw.us`), offline impossible-volume
+  flags (`NO SUCH VOLUME`) on replies, the `/matter` slash commands, Deadline Watch morning cron,
+  and the Hermes Desktop Case pane. In **Claude Desktop**, only the MCP tools and skills run (not
+  Claude Code hooks; Claude Desktop has no built-in local file-write tools unless you add another
+  filesystem connector). Ask Claude to run `matter.brief_check` or `matter.cite_lookup` before
+  relying on a draft.
+
+### Terminal and local browser
 
 ```sh
 python3 matter.py init ~/cases/my-case
@@ -163,9 +207,8 @@ python3 matter.py verify ~/cases/my-case     # re-check every file; fails if one
 python3 matter.py ui ~/cases/my-case         # the same case in a browser, on this computer only
 ```
 
-One difference matters. The checks that run on every turn and can refuse a write are Hermes
-hooks. Another client gets the same tools and commands, but there the AI decides when to call
-them, and no check runs on its own.
+Other MCP clients (such as Codex) get the same 29 tools from `matter-mcp.py`, where the AI decides
+when to call them and no hooks run on their own.
 
 In the local browser, open **Review an order** to register a scheduling order, read each page,
 and save its stated dates. Each date saved this way links from **Deadlines** back to the original page.
@@ -229,8 +272,9 @@ Everything else is in **[docs/reference.md](docs/reference.md)**:
 
 - [Quick start](docs/reference.md#quick-start) and
   [using the kit without a terminal](docs/reference.md#using-the-kit-without-a-terminal)
-- [MCP server](docs/reference.md#mcp-hermes--claude-desktop--codex--anything) for Claude
-  Desktop, Codex and other clients
+- [MCP server](docs/reference.md#mcp-hermes--claude-desktop--codex--anything) and
+  [Claude plugin](docs/reference.md#claude-plugin-claude-code-and-claude-desktop) for Claude Code,
+  Claude Desktop, Codex and other clients
 - [Hermes plugin](docs/reference.md#hermes-plugin-citation-guard-source-guard-deadline-brief-deadline-watch-matter): every
   setting, command and network call
 - [Checking a brief before it is filed](docs/reference.md#checking-a-brief-before-it-is-filed) and
