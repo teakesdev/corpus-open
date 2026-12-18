@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "corpus-open": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/matter-mcp.py"],
+      "env": {
+        "MATTER_DIR": "${user_config.case_folder}",
+        "COURTLISTENER_TOKEN": "${user_config.courtlistener_token}"
+      }
+    }
+  }
+}

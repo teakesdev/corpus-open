@@ -1,0 +1,38 @@
+{
+  "name": "corpus-open",
+  "owner": {
+    "name": "Corpus",
+    "url": "https://corpuslaw.us"
+  },
+  "metadata": {
+    "description": "Corpus Open: free pro se case organization, citation and quotation checks, and offline contract/invoice audits. Not legal advice.",
+    "version": "0.9.0"
+  },
+  "plugins": [
+    {
+      "name": "corpus-open",
+      "source": "./",
+      "description": "Free case kit for people handling their own court case without a lawyer (pro se), plus offline contract and invoice auditors. Local MCP server, four skills, and Claude Code source/quote/deadline hooks. Not legal advice.",
+      "version": "0.9.0",
+      "author": {
+        "name": "Corpus",
+        "url": "https://corpuslaw.us"
+      },
+      "homepage": "https://github.com/teakesdev/corpus-open",
+      "repository": "https://github.com/teakesdev/corpus-open",
+      "license": "Apache-2.0",
+      "keywords": [
+        "legal",
+        "law",
+        "pro-se",
+        "litigation",
+        "citations",
+        "deadlines",
+        "courtlistener",
+        "contracts",
+        "invoices",
+        "mcp"
+      ]
+    }
+  ]
+}

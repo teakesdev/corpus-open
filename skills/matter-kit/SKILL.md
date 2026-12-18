@@ -42,6 +42,27 @@ commands. The terminal commands in the rest of this file are for other setups.
   does. If you need a kit command that has no tool, use the interpreter that
   `/matter grant` prints.
 
+## Inside Claude Code or Claude Desktop (the corpus-open plugin)
+
+If you have MCP tools named `matter.status`, `matter.ingest_path`, `matter.brief_check`,
+`matter.cite_lookup` and the like (dot names from `matter-mcp.py`), you are running with the
+Claude plugin or MCP server:
+
+- **No case folder configured**: the server refuses to create `.matter/` in an unconfigured
+  directory. Tell the person to either open Claude Code inside an initialized case folder, set
+  `case_folder` via `/plugin configure corpus-open` (or Claude Desktop plugin settings), or run
+  `python3 matter.py init ~/cases/my-case` first.
+- **"Register my files"**: call `matter.ingest_path` on a subfolder (`Filings`, `Evidence`,
+  `Correspondence`) or a specific file inside the case folder — `matter.ingest_path` refuses the
+  case folder root itself. Leave working drafts unregistered so they stay editable.
+- **Checking drafts and citations**: Claude does not have Hermes's automatic per-reply citation
+  guard or Corpus statute checks. Before the person relies on a draft, run `matter.brief_check`
+  (and `matter.cite_lookup` when a CourtListener key is configured). Never ask for an API key in
+  chat; direct them to `/plugin configure corpus-open` (stored in system credential storage).
+- **Source and quote protection**: in Claude Code, the plugin's `PreToolUse` hook blocks edits to
+  registered sources and `.matter/` and blocks misquoted draft writes; in Claude Desktop, those
+  hooks do not run.
+
 ## Setup
 
 ```bash
