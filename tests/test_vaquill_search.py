@@ -126,6 +126,11 @@ class VaquillCase(IsolatedConfig):
 
     def setUp(self):
         super().setUp()
+        # `matter.py search --caller` defaults to $USER, and the grant below is the person "ty"'s, so
+        # the person at the terminal is "ty" too, whoever runs the tests (GitHub's runner is "runner").
+        user = mock.patch.dict(os.environ, {"USER": "ty"})
+        user.start()
+        self.addCleanup(user.stop)
         os.environ.pop("VAQUILL_API_KEY", None)
         if self.grant:
             self.turn_on()
