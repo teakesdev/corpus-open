@@ -175,9 +175,11 @@ def _identity_ok(g: dict, caller_id: str) -> tuple[bool, str]:
 
 
 def authorize(matter_dir: str, provider: str, endpoint: str, payload_type: str,
-              caller_id: str) -> dict:
+              caller_id: str, hint: str | None = None) -> dict:
     """Return the matching grant or raise ConsentError. Called at construction
-    AND per call (call-time recheck is the one that catches escalation)."""
+    AND per call (call-time recheck is the one that catches escalation). `hint` replaces
+    TURN_ON_HINT in the refusal for a provider whose way of turning on is not the CourtListener switch
+    (a paid provider, which no case turns on by default)."""
     if payload_type not in SENSITIVITY:
         raise ConsentError(f"unknown payload type {payload_type!r}")
     refusals: list[str] = []
@@ -226,7 +228,7 @@ def authorize(matter_dir: str, provider: str, endpoint: str, payload_type: str,
     detail = "; ".join(dict.fromkeys(refusals)) if refusals else "no matching grant"
     raise ConsentError(
         f"no valid grant for {provider}/{endpoint}/{payload_type} "
-        f"(caller {caller_id!r}) — {detail}. {TURN_ON_HINT}")
+        f"(caller {caller_id!r}) — {detail}. {hint or TURN_ON_HINT}")
 
 
 def require_escalation(matter_dir: str, provider: str, endpoint: str,

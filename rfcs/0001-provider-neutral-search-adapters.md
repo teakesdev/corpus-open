@@ -167,3 +167,50 @@ Approved by ty 2026-11-10: the design `docs/superpowers/specs/2026-11-09-cite-ch
 - Unchanged: the payload ladder, hash-only egress logging, redirects refused, the grant re-checked before every request, search off until a person turns it on, `source-checked` unreachable from a lookup.
 
 Built 2026-11-10, not independently reviewed. Tests: `tests/test_cite_check_default.py`, `tests/test_hermes_cite_default.py`, `tests/test_briefcheck_courtlistener.py`.
+
+## 10. Amendment 2026-12-09: Vaquill, a paid recipient
+
+Plan "Vaquill" approved by ty 2026-12-09, with its open decisions as recommended. The kit gains a second search source,
+Vaquill (`api.vaquill.ai`), and with it the first recipient that charges money per request. This adds a
+recipient and a grant; it changes nothing about the existing ones.
+
+- **Adapter.** `vaquill` in `search.ADAPTERS` (relative import path, `matterkit.adapters.vaquill.VaquillAdapter`;
+  urllib stays out of `search.py`). One POST per search to `https://api.vaquill.ai/api/v1/us/cases/search`, `Authorization:
+  Bearer vq_key_...`, a JSON body (`query`, `limit`, `passages: 1`, optionally `courtIds`, `state`, `dateFrom`,
+  `dateTo`), one page, no paging. No redirects (a 3xx is a ConsentError), a timeout, **no automatic retry and no
+  Idempotency-Key** (a retry could charge twice; the key would make Vaquill store the answer for 24 hours). The
+  adapter header records the terms that bind us (storing results only for our own work, no redistribution as a
+  dataset or API, no competing product, the credit line "Legal data by Vaquill AI", keys never in a public repo)
+  and the price (4 credits, $0.04, an empty page too).
+- **Grant: off by default, and not a case default.** `vaquill` is not in `consent.CASE_DEFAULTS`, so no case gets it
+  and `ensure_defaults` never writes one. A person runs `matter.py consent activate <case> --scope vaquill` (typed
+  `ACTIVATE` on the terminal, as for any narrower grant) for provider `vaquill`, endpoint `api.vaquill.ai`, payload type
+  `query_text`, `daily_budget` 25, and `authorized_callers` empty: the issuer alone, unless `--caller` names others.
+  `consent decline --scope vaquill` writes a declined record that stays. The daily budget is the §2.4 budget, counted
+  from the egress log. `consent.authorize` takes an optional `hint`, so the refusal for this provider names its own
+  switch instead of CourtListener's.
+- **Key.** `VAQUILL_API_KEY` wins over a key saved by `matter.py vaquill key` (0600, in the settings folder beside the
+  CourtListener key, never in a case folder, read with `getpass`). Only the `vq_key_` prefix and header-safe characters
+  are checked. No message, log line, egress record or saved answer holds it, even if a server echoes it.
+  `--auth anonymous` is refused. No key refuses before any egress line.
+- **Local refusals before egress.** The query forms Vaquill rejects (over 50 words or 1,000 characters, over 3 quoted
+  phrases, an unclosed or empty quote, uppercase OR and NOT, a leading `-`, `*`, `NEAR/n`, `w/n`, `/p`, `/s`), text shaped
+  like a Social Security number, email address or phone number, a limit outside 1 to 100, a court id that is not a
+  Vaquill id (`^US_[A-Z0-9_]{2,40}$`; nothing is mapped from CourtListener's ids), a state that is not two letters and
+  dates that are not real `YYYY-MM-DD` days in order are refused in `matterkit.vaquill`, before a saved answer is
+  looked for, the grant is read or a request is built. A refusal writes no egress line and no saved answer.
+- **Egress log.** One hash-only line per request, written before the request goes (so a failed request still counts
+  against the budget), payload type `query_text`, the hash of the search words.
+- **Failures.** Every HTTP status and a timeout end in a RuntimeError saying what happened and, where Vaquill says so,
+  whether it charged (422 and 502 not charged; 500 and 503 refunded; 504 and a timeout unknown; 402 insufficient credits;
+  429 with Retry-After). A problem+json `detail` is quoted, cut and cleaned.
+- **Saved answers (§8).** `vaquill` joins `SAVED_PROVIDERS`. The provider is part of the saved key, and the state and
+  dates are added to it, so a Vaquill answer is never given for a CourtListener search or the reverse and a different
+  filter is a different question. The record keeps the credits charged. `research list` names the provider.
+- **No agent path.** Not exposed over MCP or by the Hermes plugin (pinned by test). A CourtListener search that gets no
+  answer may print the exact `--provider vaquill` command when a Vaquill grant covers the caller, a key is set, the
+  budget is not used up and Vaquill would accept the words; it never calls Vaquill.
+- Unchanged: the payload ladder (nothing above `query_text`), the cooperative trust model of §2.4, redirects refused,
+  `source-checked` unreachable from a lookup (`--record-resolved` is refused with `--provider vaquill`).
+
+Built 2026-12-09, not independently reviewed, not tested against the live API. Tests: `tests/test_vaquill_search.py`.

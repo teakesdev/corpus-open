@@ -662,6 +662,12 @@ class TestFirstRun(PluginCase):
         try:
             docs = conn.execute("SELECT COUNT(*) c FROM documents").fetchone()["c"]
             labels = [r["label"] for r in conn.execute("SELECT label FROM deadlines")]
+            rows = conn.execute("SELECT rel_path, q.locator, q.quote FROM fact_dates f "
+                                "JOIN fact_quotes q USING(assertion_id) JOIN documents d ON d.id=q.document_id").fetchall()
+            self.assertEqual(len(rows), 2)
+            for rel, loc, quote in rows:
+                with open(os.path.join(target, rel), encoding="utf-8") as source:
+                    self.assertIn(quote, source.read().splitlines()[int(loc[1:]) - 1])
         finally:
             conn.close()
         self.assertGreaterEqual(docs, 3)

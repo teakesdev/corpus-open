@@ -11,6 +11,13 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Added
 
+- **Facts and timeline.** Save an event, date range and quotes in the browser.
+  Open a cited passage to see the original page or numbered lines. The practice
+  case includes two examples.
+- **Witness list.** Track people, leads and supporting documents through the CLI,
+  MCP and browser. Contact details stay out of lists and disclosure drafts.
+- **Browser brief check.** Word and PDF drafts now show findings by paragraph
+  or page and line.
 - **formbook export.** `matter.py formbook export` writes a Markdown draft that passed brief
   check as the input file of a [formbook](https://github.com/davidawad/formbook) court template
   (David Awad and contributors, GPL-3.0), and `matter.py formbook caption` writes the caption
@@ -19,6 +26,80 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   render it with `just render-filing` in your own formbook checkout. A `pro_se` caption option
   signs without a bar number or firm, and the export says to sign by hand: in S.D. Miss. a party
   without a lawyer files on paper, not through ECF.
+- **Docket-entry search.** `matter.py search <case> "qualified immunity" --dockets --court mssd,msnd`
+  searches CourtListener's RECAP index of what courts filed (orders, motions, notices) instead of
+  opinions. One result per matching docket entry (`--limit` counts entries): case, court, docket
+  number, entry number, filing date, description, the matching text when CourtListener holds the
+  filing, and a link to the document or the docket. Each is labelled a docket entry, not an opinion,
+  and is never source-checked; `--record-resolved` is refused with `--dockets`. It needs the
+  CourtListener key (RECAP refuses keyless searches) and otherwise follows opinion search: the same
+  consent, the same hash-only egress log, the same wait and retry. Finding nothing says RECAP holds
+  only part of what courts filed.
+- **`--court`** narrows opinion search and docket search to CourtListener court ids. An id with
+  characters other than letters, digits, `_` and `-` is refused before anything is sent; the help says
+  CourtListener silently ignores a misspelled id mixed in with good ones.
+- Saved lookups remember the kind of search and its courts, so a saved docket answer is never given
+  for an opinion search or the reverse; answers saved earlier still answer plain opinion searches.
+  `research list` shows which kind each kit search was and which courts. Over MCP, `matter.search`
+  takes `dockets` and `courts`.
+- **Vaquill case law search (paid, off until a person turns it on).** `matter.py search <case>
+  "qualified immunity" --provider vaquill` searches [Vaquill](https://www.vaquill.ai) as a second
+  source beside CourtListener, with `--court` (Vaquill's own ids, such as `US_FED_CA5`; nothing is guessed
+  from CourtListener's), `--state`, `--date-from` and `--date-to`, one page of 1 to 100 results. A search costs
+  4 credits ($0.04), an empty page too; non-commercial users can ask Vaquill for free credit (its
+  discretion). It has its own grant that no case has by default: `matter.py consent activate <case>
+  --scope vaquill` (typed `ACTIVATE`, the person who types it only unless `--caller` names others, 25
+  requests a day), and `consent decline --scope vaquill` turns it off for good. The key is saved with
+  `matter.py vaquill key` (outside every case folder, never shown) or set as `VAQUILL_API_KEY`;
+  `matter.py vaquill status` says whether one is set and, for a case, whether Vaquill is on.
+  What Vaquill rejects (over 50 words or 3 quoted phrases, uppercase OR and NOT, a leading `-`, `*`,
+  `NEAR/n`, `w/n`, `/p`, `/s`, an unclosed or empty quote) and words shaped like a Social Security
+  number, email address or phone number are refused before anything is sent or charged. A request is
+  never retried (a retry could charge twice) and never follows a redirect; each failure ends in
+  `no answer:` and a sentence that says whether Vaquill charged (401, 402, 403, 422, 429 with its
+  Retry-After, 500, 502, 503, 504, a timeout, an answer that is not JSON). Results show the credits charged
+  (also when nothing matched), the red and yellow citator flags, the publication status and "Legal data by
+  Vaquill AI"; they are lookups, never source-checked. Answers are saved in the case with the provider
+  named, so a repeat costs nothing and never mixes with CourtListener's, and `research list` says which
+  provider each search used. A CourtListener search that gets no answer prints the exact Vaquill command
+  when Vaquill is on and a key is set, and never runs it. Vaquill is not offered over MCP or to the Hermes
+  plugin. RFC 0001 has an amendment for the new recipient.
+- A conduct log: a per-case record of what was observed about the other side's conduct, with
+  `matter.py conduct add | list | set | export`, a **Conduct log** tab in the browser, and the MCP
+  tools `matter.conduct_add`, `matter.conduct_list` and `matter.conduct_export`. An entry cannot
+  be saved without a source: a registered document, a page or place in it and the exact quote,
+  which is looked up in the document with the timeline's check. A quote that is not in a readable
+  document refuses the entry and writes nothing; a document with no readable text is saved and
+  labelled "can't check". Nothing about a check is stored, so every list, screen and table looks
+  each quote up again. Every list and table carries the line "What was observed, with sources.
+  Not a finding, and not a legal conclusion." An entry can note an earlier warning by the court or
+  the other party (counted separately as "after a warning"), the entry it repeats, whether it was
+  raised at the time, a delay and an expense as the person states them, what it could support,
+  and the person's own inference, which an agent cannot write and a table leaves out unless asked.
+  A person moves an entry between observed, raised with counsel, raised with court, ruled on and
+  withdrawn, with who, when and why recorded; nothing is deleted. `export` writes markdown or CSV,
+  oldest first or grouped by rule with a summary for each, never replaces a file, and escapes
+  pipes, line breaks and spreadsheet formula characters. Six new tables, all additive: an older
+  case gets them on its next write and reads as empty until then. Nothing is sent over the network.
+
+### Fixed
+
+- **Verification.** PDF indexes preserve blank pages and ignore incomplete or older
+  indexes. Run `matter.py pages` with Poppler to rebuild them. Changed sources are
+  refused before indexing. Formbook checks the draft fingerprint again before export.
+- **The Case pane in Hermes Desktop can be closed.** It had no close control, and the only one
+  Hermes offers (Close in the tab's right-click menu) turns off a plugin whose only pane it is,
+  taking the tools and the cite and quote guards with it. The pane now has its own × in every
+  state, before a case folder is set too. Closing it hides only the pane. The ⚖ button in the
+  title bar, the ⌘K command "Corpus Open: Show or hide the Case pane", a rebindable shortcut
+  (⌘⌥⇧K, Ctrl+Alt+Shift+K on Windows and Linux) or a click on the status-bar chip brings it back,
+  and the choice is kept across restarts. The chip now stays current while the pane is closed.
+- **Case law search no longer dies after 30 seconds.** CourtListener's search answered in 50 to
+  95 seconds under load on 2026-12-08, and every `matter.py search` that day ended in a Python
+  traceback. A request now waits 120 seconds (`MATTER_COURTLISTENER_TIMEOUT` sets another
+  number), a timeout or a 502/503/504 is tried once more, and a search that still gets no answer
+  ends with `no answer:` and a sentence saying that this tells you nothing about whether cases
+  exist. A redirect, a refused key and a throttle are never tried again.
 
 ## [0.9.0] (2026-12-07)
 

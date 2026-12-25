@@ -101,7 +101,8 @@ It also adds fifteen tools for the case folder (facts labeled with their sources
 timeline, deadlines, a
 brief check, a filing privacy check for Social Security, birth-date and account numbers and
 minors' names, a packet for a lawyer who might take the case, court rules, file fingerprints),
-the `/matter` command, and a Case pane in Hermes Desktop. The details are under
+the `/matter` command, and a Case pane in Hermes Desktop (close it with its ×; the ⚖ button in
+the title bar opens it again). The details are under
 [Hermes plugin](docs/reference.md#hermes-plugin-citation-guard-source-guard-deadline-brief-deadline-watch-matter)
 in the reference.
 

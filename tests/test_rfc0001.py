@@ -456,7 +456,7 @@ class TestNetworkIsolation(unittest.TestCase):
                   "ftplib", "smtplib", "telnetlib", "xmlrpc", "asyncio"}
         for mod_file in ("matterkit/citations.py", "matterkit/consent.py",
                          "matterkit/search.py", "matterkit/caselaw.py", "matterkit/credentials.py",
-                         "matterkit/saved_lookups.py"):
+                         "matterkit/saved_lookups.py", "matterkit/vaquill.py"):
             tree = ast.parse(_read_text(os.path.join(KIT, mod_file)))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):

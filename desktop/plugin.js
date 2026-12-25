@@ -9,6 +9,12 @@
  * which reads the case folder set in Settings > Plugins > corpus-open. Read-only: the panel never
  * writes to the case. It refreshes when an agent's matter_* tool finishes, and once a minute.
  *
+ * The pane closes with its own × button. Hermes's Close on the tab disables a plugin whose only
+ * pane it is (its tools and cite checks with it), so the pane is opened and closed here instead:
+ * closing unregisters the pane and Hermes hands its room to the chat; the title-bar ⚖ button, the
+ * ⌘K command "Corpus Open: Show or hide the Case pane", its shortcut, or a click on the status-bar
+ * chip bring it back where it was. The choice is kept across restarts.
+ *
  * Loaded uncompiled by the desktop app: no JSX, and only the three modules its import fence allows.
  */
 import * as sdk from '@hermes/plugin-sdk'
@@ -18,6 +24,10 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 const ID = 'corpus-open'
 const POLL_MS = 60_000
 const SHOW_FAILURES = 5
+const OPEN_KEY = 'paneOpen'
+const TOGGLE_LABEL = 'Corpus Open: Show or hide the Case pane'
+const KEY_LABEL = 'Show or hide the Case pane'
+const TOGGLE_KEYS = ['mod+alt+shift+k']
 
 // ---------- shared state (pane and chip read the same snapshot) ----------
 
@@ -92,6 +102,77 @@ let refreshTimer = null
 function refreshSoon() {
   clearTimeout(refreshTimer)
   refreshTimer = setTimeout(refresh, 400)
+}
+
+// ---------- opening and closing the pane (the plugin's own switch, not Hermes's) ----------
+
+let plugin = null // the PluginContext register() was given
+let disposePane = null
+let disposeTool = null
+
+function paneIsOpen() {
+  return disposePane !== null
+}
+
+function savedOpen() {
+  try {
+    return plugin && plugin.storage ? plugin.storage.get(OPEN_KEY, true) !== false : true
+  } catch (e) {
+    return true
+  }
+}
+
+function saveOpen(open) {
+  try {
+    if (plugin && plugin.storage) plugin.storage.set(OPEN_KEY, open)
+  } catch (e) {
+    // An older Hermes without plugin storage: the pane opens again at the next start.
+  }
+}
+
+function openPane() {
+  if (!plugin || disposePane) return
+  disposePane = plugin.register({
+    id: 'case',
+    area: sdk.PANES_AREA || 'panes',
+    title: 'Case',
+    data: { placement: 'right', width: '340px' },
+    render: () => jsx(CasePane, {})
+  })
+  saveOpen(true)
+  showTool()
+}
+
+function closePane() {
+  if (!disposePane) return
+  const dispose = disposePane
+  disposePane = null
+  dispose()
+  saveOpen(false)
+  showTool()
+}
+
+function togglePane() {
+  if (paneIsOpen()) closePane()
+  else openPane()
+}
+
+// The title-bar button, lit while the pane is open. Its data is fixed when registered, so it is
+// registered again whenever the pane opens or closes.
+function showTool() {
+  if (!plugin || !sdk.TITLEBAR_AREAS) return
+  if (disposeTool) disposeTool()
+  disposeTool = plugin.register({
+    id: 'case-toggle',
+    area: (sdk.TITLEBAR_AREAS.tools && sdk.TITLEBAR_AREAS.tools.right) || 'titleBar.tools.right',
+    data: {
+      id: 'corpus-open-case',
+      label: paneIsOpen() ? 'Hide the Case pane (Corpus Open)' : 'Show the Case pane (Corpus Open)',
+      icon: jsx('span', { style: { fontSize: 13, lineHeight: 1 }, children: '⚖' }),
+      active: paneIsOpen(),
+      onSelect: () => togglePane()
+    }
+  })
 }
 
 // ---------- wording (the local web UI's words where it has them) ----------
@@ -250,6 +331,25 @@ function DeadlineRow({ d }) {
   })
 }
 
+function CloseButton() {
+  return jsx('button', {
+    type: 'button',
+    style: { ...s.btn, padding: '1px 8px', fontSize: 15, lineHeight: 1.2 },
+    title: 'Close the Case pane. Corpus Open keeps checking cites; the ⚖ button in the title bar brings the pane back.',
+    'aria-label': 'Close the Case pane',
+    onClick: () => closePane(),
+    children: '×'
+  })
+}
+
+// The pane's top row in every state, so the pane can always be closed (also before a case is set).
+function Header({ title, children }) {
+  return jsxs('div', {
+    style: s.head,
+    children: [jsx('div', { style: s.title, title, children: title }), ...(children || []), jsx(CloseButton, {})]
+  })
+}
+
 function Message({ title, body, action }) {
   return jsxs('div', {
     style: { ...s.card, marginTop: 12 },
@@ -264,25 +364,28 @@ function Message({ title, body, action }) {
 function CasePane() {
   const snap = useSnapshot()
 
+  // Polling runs at the plugin level (register), so the status-bar chip stays current while the
+  // pane is closed. Opening the pane reads the case at once.
   useEffect(() => {
     refresh().then(() => {
       if (state.panel && state.verify.state === 'unchecked') verify()
     })
-    const t = setInterval(refresh, POLL_MS)
-    return () => clearInterval(t)
   }, [])
 
   const p = snap.panel
   if (!p) {
-    return jsx('div', {
+    return jsxs('div', {
       style: s.pane,
-      children: snap.error
-        ? jsx(Message, {
-            title: snap.setup ? 'Choose a case folder' : 'The case panel could not load',
-            body: snap.error,
-            action: jsx('button', { type: 'button', style: { ...s.btn, marginTop: 8 }, onClick: () => refresh(), children: 'Try again' })
-          })
-        : jsx('div', { style: { color: C.text3 }, children: 'Loading the case…' })
+      children: [
+        jsx(Header, { title: 'Corpus Open' }),
+        snap.error
+          ? jsx(Message, {
+              title: snap.setup ? 'Choose a case folder' : 'The case panel could not load',
+              body: snap.error,
+              action: jsx('button', { type: 'button', style: { ...s.btn, marginTop: 8 }, onClick: () => refresh(), children: 'Try again' })
+            })
+          : jsx('div', { style: { color: C.text3, marginTop: 12 }, children: 'Loading the case…' })
+      ]
     })
   }
 
@@ -291,17 +394,20 @@ function CasePane() {
   return jsxs('div', {
     style: s.pane,
     children: [
-      jsxs('div', {
-        style: s.head,
+      jsx(Header, {
+        title: o.title,
         children: [
-          jsx('div', { style: s.title, title: o.title, children: o.title }),
-          jsx('button', {
-            type: 'button',
-            style: s.btn,
-            title: 'Refresh',
-            onClick: () => refresh(),
-            children: snap.loading ? '…' : '↻'
-          })
+          jsx(
+            'button',
+            {
+              type: 'button',
+              style: s.btn,
+              title: 'Refresh',
+              onClick: () => refresh(),
+              children: snap.loading ? '…' : '↻'
+            },
+            'refresh'
+          )
         ]
       }),
       jsx('div', {
@@ -379,9 +485,14 @@ function PassedChip() {
   const text = [n ? `${n} passed` : null, tampered ? BADGE[snap.verify.state].title.toLowerCase() : null]
     .filter(Boolean)
     .join(' · ')
-  return jsx('span', {
+  return jsx('button', {
+    type: 'button',
     title: 'Corpus Open: open the Case pane for details',
-    style: { padding: '0 6px', fontSize: 11, color: C.alarm, fontWeight: 600 },
+    onClick: () => openPane(),
+    style: {
+      padding: '0 6px', fontSize: 11, color: C.alarm, fontWeight: 600,
+      background: 'transparent', border: 0, cursor: 'pointer', font: 'inherit'
+    },
     children: `⚖ ${text}`
   })
 }
@@ -392,18 +503,39 @@ export default {
   id: ID,
   name: 'Corpus Open',
   register(ctx) {
+    plugin = ctx
     rest = ctx.rest
-    ctx.register({
-      id: 'case',
-      area: sdk.PANES_AREA || 'panes',
-      title: 'Case',
-      data: { placement: 'right', width: '340px' },
-      render: () => jsx(CasePane, {})
-    })
+    if (savedOpen()) openPane()
+    else showTool()
     const right = sdk.STATUSBAR_AREAS && sdk.STATUSBAR_AREAS.right
     if (right) {
       ctx.register({ id: 'passed', area: right, order: 140, render: () => jsx(PassedChip, {}) })
     }
+    // Bring the pane back from anywhere: ⌘K and a rebindable shortcut (Settings > Keyboard Shortcuts).
+    if (sdk.PALETTE_AREA) {
+      ctx.register({
+        id: 'toggle-pane',
+        area: sdk.PALETTE_AREA,
+        data: { id: `${ID}.togglePane`, label: TOGGLE_LABEL, keywords: ['case', 'matter', 'corpus', 'deadlines', 'pane'], run: () => togglePane() }
+      })
+    }
+    if (sdk.KEYBINDS_AREA) {
+      ctx.register({
+        id: 'toggle-pane-key',
+        area: sdk.KEYBINDS_AREA,
+        data: { id: `${ID}.togglePaneKey`, label: KEY_LABEL, category: 'Corpus Open', defaults: TOGGLE_KEYS, run: () => togglePane() }
+      })
+    }
+    // Hermes's loader removes every contribution on disable or reload; forget them here too, so a
+    // re-register starts clean instead of disposing what is already gone.
+    if (ctx.onDispose) {
+      ctx.onDispose(() => {
+        disposePane = null
+        disposeTool = null
+      })
+    }
+    if (ctx.setInterval) ctx.setInterval(refresh, POLL_MS)
+    else setInterval(refresh, POLL_MS)
     // A matter_* tool just ran (a fact added, a trigger fired, a file ingested): show it now.
     ctx.onEvent('tool.complete', ev => {
       let text = ''
