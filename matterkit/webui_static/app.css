@@ -287,3 +287,15 @@ tr.overdue td:first-child { color: var(--alarm); font-weight: 600; }
 .witness-edit summary { cursor: pointer; color: var(--action); }
 .witness-contact { white-space: pre-wrap; border: 1px dashed var(--ink-2); padding: .4rem .6rem; max-width: var(--measure); }
 .witness-export { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--ink-2); padding: .6rem; max-width: var(--measure); }
+/* --- finding a lawyer: the amendment cards' layout; the left edge says where each office stands --- */
+.outreach[data-state="not_contacted"] { border-left: 5px dashed var(--ink); }
+.outreach[data-state="your_move"], .outreach[data-state="consult_scheduled"] { border-left: 6px solid var(--action); }
+.outreach[data-state="retained"] { border-left: 6px solid var(--ok); }
+.outreach[data-state="no_response"], .outreach[data-state="declined"], .outreach[data-state="opted_out"],
+.outreach[data-state="referred_elsewhere"] { border-left: 4px dotted var(--ink-2); }
+.outreach-due { font-weight: 600; color: var(--alarm); }
+.outreach-text { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--ink-2); padding: .6rem; max-width: var(--measure); }
+.outreach-note { margin: .15rem 0 .3rem; color: var(--ink); }
+.outreach-excerpt { margin: .3rem 0 .6rem; padding-left: .8rem; border-left: 3px solid var(--rule); max-width: var(--measure); white-space: pre-wrap; }
+.outreach-attempt { margin-bottom: .5rem; }
+.outreach-withdraw summary { cursor: pointer; color: var(--action); font-size: .88rem; }

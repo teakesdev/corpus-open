@@ -29,10 +29,11 @@ import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass
 from socketserver import TCPServer, ThreadingMixIn
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 from . import amendments, caselaw, cases, conduct, credentials, deadlines, facts, ingest, order_review, passage, store, subcase, witnesses
+from . import outreach_compose as oc, outreach_efforts as oe, outreach_log as ol, outreach_mail as om
 from . import packet as pk
 
 API = "/api/v0"
@@ -327,6 +328,8 @@ def h_status(app, req, case):
         data = pk.status_data(conn, pin.path)
         data["amendments_open"] = amendments.counts(conn)["open"]  # 0 on a store that predates the tables
         data["witnesses_open"] = witnesses.counts(conn)["open"]  # likewise
+        data["outreach_due"] = len(ol.due(conn))  # likewise
+        data["outreach_replies"] = len(om.findings(conn))  # replies the mail check found, not yet reviewed
     for k in ("matter_dir", "parent_line", "children_lines"):  # paths, and other cases' summaries
         data.pop(k, None)
     return {"case": _as_seen(app, req, case), "status": data}
@@ -790,6 +793,158 @@ def h_witness_disclosure(app, req, case):
     return {"markdown": md, "warnings": warnings}
 
 
+# -- finding a lawyer (outreach log): the person's side. The page drafts nothing it sends: a
+# message comes back as text and a mailto: link for the person's own mail program. Reading mail
+# and saving drafts stay in the terminal (`matter.py outreach mail`), behind their own consent.
+
+OUTREACH_SETTABLE = ("follow_up_days", "max_follow_ups", "watch_names")
+OUTREACH_FIELD = {"court": "the court", "role": "your role", "issue_general": "what the case is about",
+                  "sender_name": "your name"}
+OUTREACH_CHOICES = {"channels": [[k, ol.CHANNEL_LABELS[k]] for k in ol.CHANNELS],
+                    "outcomes": [[k, ol.OUTCOME_LABELS[k]] for k in ol.OUTCOMES],
+                    "posture": list(ol.POSTURE_KEYS), "required": list(oc.REQUIRED)}
+ABOUT = "About you and the case"  # the page's section for the posture; errors point to it by name
+
+
+def _outreach_error(e):
+    return HttpError(404 if e.kind == "not-found" else 409 if e.kind == "duplicate" else 400, str(e))
+
+
+def _mailto(to, subject, body):
+    """A mailto: link (RFC 6068): the address, then the subject and body percent-encoded, line
+    breaks as CRLF. Opening it hands the message to the person's mail program; nothing is sent here."""
+    enc = lambda s: quote(s.replace("\r\n", "\n").replace("\n", "\r\n"), safe="")  # noqa: E731
+    return f"mailto:{quote(to, safe='@')}?subject={enc(subject)}&body={enc(body)}"
+
+
+def h_outreach(app, req, case):
+    """Every office with its attempts and where it stands, what is due, replies waiting for review,
+    the settings this page changes, and the choices its forms offer. Never creates the tables."""
+    with _store(app, case) as (conn, pin):
+        conf = ol.settings(conn)
+        return {"board": ol.board(conn), "due": ol.due(conn), "replies": om.findings(conn),
+                "settings": {k: conf[k] for k in ("posture",) + OUTREACH_SETTABLE}, "choices": OUTREACH_CHOICES}
+
+
+def h_outreach_add(app, req, case):
+    body = req.json()
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            made = ol.add_contact(conn, name=body.get("name"), org=body.get("org"), email=body.get("email"),
+                                  phone=body.get("phone"), intake_url=body.get("intake_url"),
+                                  source_url=body.get("source_url"), found_via=body.get("found_via"),
+                                  practice_area=body.get("practice_area"), jurisdiction=body.get("jurisdiction"),
+                                  by=store.attribution(req.identity.author))
+        except ol.OutreachLogError as e:
+            raise _outreach_error(e) from None
+        return {"office": ol.thread(conn, made["id"])}
+
+
+def h_outreach_log(app, req, case):
+    body = req.json()
+    office = req.params["office"]
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            made = ol.log_attempt(conn, office, channel=body.get("channel"), outcome=body.get("outcome"),
+                                  occurred_on=body.get("occurred_on"), direction=body.get("direction") or "out",
+                                  due_on=body.get("due_on"), note=body.get("note"),
+                                  by=store.attribution(req.identity.author))
+        except ol.OutreachLogError as e:
+            raise _outreach_error(e) from None
+        warning = made.pop("warning")
+        return {"attempt": made, "warning": warning, "office": ol.thread(conn, office)}
+
+
+def h_outreach_withdraw(app, req, case):
+    body = req.json()
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            made = ol.withdraw(conn, req.params["attempt"], reason=body.get("reason"),
+                               by=store.attribution(req.identity.author))
+        except ol.OutreachLogError as e:
+            raise _outreach_error(e) from None
+        return {"attempt": made, "office": ol.thread(conn, made["recipient_id"])}
+
+
+def h_outreach_script(app, req, case):
+    """The next email (with a mailto: link), a call script or a voicemail, for one office."""
+    kind = req.query.get("kind", "email")
+    if kind not in ("email", "call", "voicemail"):
+        raise HttpError(400, "kind must be email, call or voicemail")
+    office = req.params["office"]
+    with _store(app, case) as (conn, pin):
+        if ol.thread(conn, office) is None:
+            raise HttpError(404, "No such office in this case.")
+        p = ol.settings(conn)["posture"]
+        missing = [OUTREACH_FIELD[k] for k in oc.REQUIRED if not p.get(k)]
+        if missing:
+            raise HttpError(400, f"Fill in {ABOUT} first. Missing: {', '.join(missing)}.")
+        if kind == "voicemail" and not p.get("callback_phone"):
+            raise HttpError(400, f"A voicemail needs your call-back number. Add it under {ABOUT}.")
+        try:
+            if kind == "email":
+                made = oc.next_email(conn, office)
+                return made | {"mailto": _mailto(made["to"], made["subject"], made["body"])}
+            return (oc.call_script if kind == "call" else oc.voicemail_script)(conn, office, log_hint=False)
+        except ol.OutreachLogError as e:
+            raise _outreach_error(e) from None
+
+
+def h_outreach_settings(app, req, case):
+    """The case posture (merged: an empty field clears it) and the follow-up cadence. Everything is
+    checked before anything is saved. Mail settings stay with `matter.py outreach set`."""
+    body = req.json()
+    unknown = sorted(set(body) - {"posture", *OUTREACH_SETTABLE})
+    if unknown:
+        raise HttpError(400, f"unknown setting {', '.join(unknown)}: this page changes the case posture, "
+                             "follow_up_days, max_follow_ups and watch_names; mail settings are set in the terminal")
+    if "posture" in body and not isinstance(body["posture"], dict):
+        raise HttpError(400, "posture must be a set of fields")
+    by = store.attribution(req.identity.author)
+    with _store(app, case, write=True) as (conn, pin):
+        changes = {k: body[k] for k in OUTREACH_SETTABLE if k in body}
+        if "posture" in body:
+            changes["posture"] = ol.settings(conn)["posture"] | body["posture"]
+        try:
+            for key, value in changes.items():
+                ol._check_setting(key, value)
+            conf = ol.settings(conn)
+            for key, value in changes.items():
+                conf = ol.set_setting(conn, key, value, by=by)
+        except ol.OutreachLogError as e:
+            raise _outreach_error(e) from None
+        return {"settings": {k: conf[k] for k in ("posture",) + OUTREACH_SETTABLE}}
+
+
+def h_outreach_review(app, req, case):
+    """Confirm what a reply found by the mail check says (it becomes an inbound email attempt) or
+    dismiss it. A person's decision, made once."""
+    body = req.json()
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            item = om.review(conn, req.params["reply"], body.get("decision"), outcome=body.get("outcome") or None,
+                             due_on=body.get("due_on") or None, by=store.attribution(req.identity.author))
+        except ol.OutreachLogError as e:
+            raise _outreach_error(e) from None
+        return {"reply": item, "office": ol.thread(conn, item["recipient_id"])}
+
+
+def h_outreach_efforts(app, req, case):
+    """The list of efforts to find a lawyer, as Markdown (optionally with an unsigned declaration
+    draft) or a spreadsheet. Notes never appear in it."""
+    fmt, decl = req.query.get("format", "md"), req.query.get("declaration", "0")
+    if decl not in ("0", "1"):
+        raise HttpError(400, "declaration must be 0 or 1")
+    if fmt == "csv" and decl == "1":
+        raise HttpError(400, "The declaration draft comes with the Markdown list, not the spreadsheet.")
+    with _store(app, case) as (conn, pin):
+        try:
+            text = oe.export(conn, fmt, decl == "1")
+        except ol.OutreachLogError as e:
+            raise _outreach_error(e) from None
+    return {"format": fmt, "filename": f"efforts-to-obtain-counsel.{fmt}", "text": text}
+
+
 def _drafts(root):
     out = []
     for fp in ingest.walk_files(root):
@@ -878,6 +1033,9 @@ PASSAGE = CASE + r"/timeline/(?P<fact>a_[0-9a-f]{12})/(?P<ref>[0-9a-f]{64})"
 ITEM = r"(?P<item>am_[0-9a-f]{12})"  # an amendment-list item id
 CITEM = r"(?P<entry>ce_[0-9a-f]{12})"  # a conduct-log entry id
 WITNESS = r"(?P<witness>w_[0-9a-f]{12})"  # a witness-list entry id
+OFFICE = r"(?P<office>or_[0-9a-f]{12})"  # an office on the outreach board
+ATTEMPT = r"(?P<attempt>oa_[0-9a-f]{12})"  # an outreach attempt
+REPLY = r"(?P<reply>om_[0-9a-f]{12})"  # a reply the mail check found
 # (method, path under /api/v0, action, handler). Every API route is here, and App.handle runs
 # the policy before any handler, so no route can skip authorization.
 ROUTES = [
@@ -908,6 +1066,14 @@ ROUTES = [
     ("GET", CASE + r"/witnesses/disclosure", "read", h_witness_disclosure),
     ("POST", CASE + r"/witnesses/" + WITNESS, "write", h_witness_update),
     ("GET", CASE + r"/witnesses/" + WITNESS + r"/contact", "read", h_witness_contact),
+    ("GET", CASE + r"/outreach", "read", h_outreach),
+    ("POST", CASE + r"/outreach/offices", "write", h_outreach_add),
+    ("POST", CASE + r"/outreach/offices/" + OFFICE + r"/attempts", "write", h_outreach_log),
+    ("GET", CASE + r"/outreach/offices/" + OFFICE + r"/script", "read", h_outreach_script),
+    ("POST", CASE + r"/outreach/attempts/" + ATTEMPT + r"/withdraw", "write", h_outreach_withdraw),
+    ("POST", CASE + r"/outreach/settings", "write", h_outreach_settings),
+    ("POST", CASE + r"/outreach/replies/" + REPLY, "write", h_outreach_review),
+    ("GET", CASE + r"/outreach/efforts", "read", h_outreach_efforts),
     ("GET", CASE + r"/drafts", "read", h_drafts),
     ("POST", CASE + r"/brief-check", "read", h_brief_check),
     ("GET", CASE + r"/packet", "read", h_packet),

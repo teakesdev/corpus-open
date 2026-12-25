@@ -29,7 +29,10 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   confirm it with `review`. `efforts` writes the dated list of attempts for a motion to appoint
   counsel, with an optional unsigned declaration shell (28 U.S.C. § 1746). Deadline Watch adds a
   lawyer-outreach section, and agents get five tools (MCP `matter.outreach_*`, Hermes
-  `matter_outreach_*`; the plugin now has twenty). See "Finding a lawyer" in the reference.
+  `matter_outreach_*`; the plugin now has twenty). The browser has a "Finding a lawyer" tab for
+  all of it except mail: what is due, logging attempts and replies, each message with an **Open in
+  my mail program** (`mailto:`) button, and the efforts list. See "Finding a lawyer" in the
+  reference.
 - **formbook export.** `matter.py formbook export` writes a Markdown draft that passed brief
   check as the input file of a [formbook](https://github.com/davidawad/formbook) court template
   (David Awad and contributors, GPL-3.0), and `matter.py formbook caption` writes the caption

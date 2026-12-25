@@ -77,6 +77,11 @@ a case, and subcases show under their parent. In the browser you can:
   known only by description: what they saw or heard, leads for finding them,
   where the effort stands, and contact details that are shown only on request
   and never listed or exported; draft the initial-disclosure list from it;
+- keep track of the lawyers' offices you contact (the "Finding a lawyer" tab): add an
+  office, log each call, email or reply, see which offices need a follow-up or a call-back,
+  read the next email, call script or voicemail, open that email in your own mail program,
+  confirm or dismiss replies the mail check found, and download the list of efforts (see
+  [Finding a lawyer](#finding-a-lawyer-outreach-log));
 - run brief check on Markdown, text, Word (`.docx`) or PDF drafts. Word reports
   identify paragraphs. PDF reports identify pages and lines and require Poppler.
 - turn case law lookups on or off for a case, and save your free CourtListener
@@ -399,10 +404,10 @@ python3 matter.py outreach posture ~/cases/my-case --court "U.S. District Court 
   --role "a self-represented plaintiff" --issue "a home-repair contract dispute" --sender-name "Sam Example"
 python3 matter.py outreach add ~/cases/my-case --name "Avery Example" --org "Example Law" \
   --email avery@example.org --source-url https://example.org/attorneys/avery
-python3 matter.py outreach log ~/cases/my-case o_ID --channel phone --outcome left_message
+python3 matter.py outreach log ~/cases/my-case OFFICE_ID --channel phone --outcome left_message
 python3 matter.py outreach due ~/cases/my-case
 python3 matter.py outreach board ~/cases/my-case
-python3 matter.py outreach script ~/cases/my-case o_ID --kind call
+python3 matter.py outreach script ~/cases/my-case OFFICE_ID --kind call
 python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.md
 ```
 
@@ -447,6 +452,14 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
   `--declaration` adds an unsigned declaration shell under 28 U.S.C. § 1746 for you to check,
   edit and sign. It leaves out notes, message text, what offices said about your case, addresses,
   phone numbers, withdrawn entries, drafts you never sent and RFC 0002 `nosend` simulations.
+- **In the browser** (`matter.py ui`, the "Finding a lawyer" tab): what is due, every office with
+  what happened, and forms to add an office, log an attempt, withdraw one with a reason, confirm or
+  dismiss a reply, and set what every message says about the case ("About you and the case") and
+  how long to wait for an answer. **Write the first email** or **Write a follow-up** shows the next
+  email with an **Open in my mail program** button (a `mailto:` link) and copy buttons; the call
+  script and voicemail come with a copy button. The page sends nothing. It also downloads the list
+  of efforts, with or without the declaration draft. Saving drafts to your mailbox, `mail on` and
+  `mail check` stay in the terminal.
 - **Agents** (the `matter.outreach_*` MCP tools and the `matter_outreach_*` Hermes tools) can read
   the board, add an office they can name a source for, log an attempt you report and produce the
   efforts list. Their entries are labelled as an agent's. Withdrawing, settings, drafts, turning

@@ -12,12 +12,12 @@ const LABELS = [
 const LABEL_NAME = Object.fromEntries(LABELS.map(([k, name]) => [k, name]));
 const TABS = [
   ["overview", "Overview"], ["documents", "Documents"], ["facts", "Facts"], ["amend", "Next amendment"], ["conduct", "Conduct log"], ["witnesses", "Witnesses"],
-  ["deadlines", "Deadlines"], ["orders", "Review an order"], ["brief", "Brief check"], ["caselaw", "Case law lookups"], ["packet", "Packet"],
+  ["outreach", "Finding a lawyer"], ["deadlines", "Deadlines"], ["orders", "Review an order"], ["brief", "Brief check"], ["caselaw", "Case law lookups"], ["packet", "Packet"],
 ];
 const LAYER_NAMES = { "30s": "30-second view", "3min": "3-minute view", "15min": "15-minute view" };
 
 let token = null;
-const state = { session: null, cases: [], caseId: null, tab: "overview", layer: "3min", factFilter: "all", amendFilter: "open", conductFilter: "active", conductGroup: false, witnessFilter: "open" };
+const state = { session: null, cases: [], caseId: null, tab: "overview", layer: "3min", factFilter: "all", amendFilter: "open", conductFilter: "active", conductGroup: false, witnessFilter: "open", outreachFilter: "open" };
 const $ = (id) => document.getElementById(id);
 
 class ApiError extends Error {
@@ -280,7 +280,7 @@ async function render() {
   const panel = el("div");
   main.append(banner, panel);
   pastDueBanner(banner, c.id);
-  const views = { overview: viewOverview, documents: viewDocuments, facts: viewFacts, amend: viewAmend, conduct: viewConduct, witnesses: viewWitnesses,
+  const views = { overview: viewOverview, documents: viewDocuments, facts: viewFacts, amend: viewAmend, conduct: viewConduct, witnesses: viewWitnesses, outreach: viewOutreach,
                   deadlines: viewDeadlines, orders: viewOrder, brief: viewBrief, caselaw: viewCaselaw, packet: viewPacket };
   try {
     await views[state.tab](panel, c, alive);
@@ -345,6 +345,11 @@ async function viewOverview(panel, c) {
   if (people) {
     items.push(el("li", {}, el("span", { text: `${plural(people, "potential witness", "potential witnesses")} still in play` }),
       el("a", { href: caseHref(c.id, "witnesses"), text: "Witnesses" })));
+  }
+  const lawyers = [status.outreach_due ? plural(status.outreach_due, "lawyer’s office needs a next step", "lawyers’ offices need a next step") : null,
+    status.outreach_replies ? plural(status.outreach_replies, "reply from an office to review", "replies from offices to review") : null].filter(Boolean);
+  if (lawyers.length) {
+    items.push(el("li", {}, el("span", { text: lawyers.join("; ") }), el("a", { href: caseHref(c.id, "outreach"), text: "Finding a lawyer" })));
   }
   const verifyOut = el("span");
   items.push(el("li", {}, el("span", {}, `${plural(status.documents_total, "document", "documents")} registered. `, verifyOut),
@@ -1308,6 +1313,359 @@ function witnessForm(c, facts, documents, alive) {
   return form;
 }
 
+
+// --- finding a lawyer: every office contacted, when, how and what they said. Nothing is sent from here ---
+const OUTREACH_FILTERS = [["open", "Still open"], ["closed", "Closed"], ["all", "All offices"]];
+const OUTREACH_DIRECTION = [["out", "I contacted them"], ["in", "They contacted me"]];
+const OUTREACH_SOURCE = { agent: "entered by an assistant", mail_sent: "found in your sent mail", mail_reply: "found in your inbox" };
+const OUTREACH_WAITING = ["no_answer", "left_message", "awaiting_reply"];  // outcomes that mean you are still waiting on them
+const OUTREACH_POSTURE = {
+  court: ["Court", "For example: the U.S. District Court for the District of Example"],
+  role: ["Your role", "For example: a self-represented plaintiff"],
+  case_type: ["Kind of case", "For example: a civil case"],
+  issue_general: ["What the case is about, in general words", "One line, with no facts and no names. For example: a home-repair contract dispute"],
+  deadline: ["Next deadline", "For example: March 3, 2027"],
+  deadline_label: ["What is due then", "For example: a response to a motion to dismiss"],
+  fee: ["Fee arrangements you can consider", "For example: contingency or a reduced fee"],
+  representation: ["What help you want", "Left empty, messages ask for a consultation or limited-scope representation"],
+  jurisdiction: ["State or area", ""],
+  sender_name: ["Your name, as you sign messages", ""],
+  callback_phone: ["Your call-back number", "Needed for a voicemail"],
+};
+const isoToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+
+function saveText(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text.endsWith("\n") ? text : text + "\n"], { type }));
+  el("a", { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function copyButton(text, label) {
+  return el("button", { class: "btn quiet", type: "button", text: label, onclick: async () => {
+    try { await navigator.clipboard.writeText(text); toast("Copied."); } catch { toast("Copying isn't allowed here. Select the text and copy it instead."); }
+  } });
+}
+
+async function viewOutreach(panel, c, alive) {
+  let current = await api("GET", `/cases/${c.id}/outreach`);
+  const { choices } = current;
+  const dueBox = el("div"), repliesBox = el("section");
+  const heading = el("h2", { tabindex: "-1" });
+  const toggles = OUTREACH_FILTERS.map(([k, name]) => el("button", { type: "button", text: name, onclick: () => { state.outreachFilter = k; show(false); } }));
+  const list = el("ul", { class: "amend-list outreach-list" });
+  let latest = 0;
+  const show = (keepFocus) => {
+    toggles.forEach((b, i) => b.setAttribute("aria-pressed", String(OUTREACH_FILTERS[i][0] === state.outreachFilter)));
+    const { board, due, replies } = current;
+    clear(dueBox).append(due.length
+      ? el("ul", { class: "attention" }, due.map((d) => el("li", {}, el("span", {}, el("b", { text: d.name }), d.org ? ` (${d.org})` : "", `: ${d.action}`,
+        d.overdue_days ? `, ${plural(d.overdue_days, "day", "days")} overdue` : d.due_on ? `, ${fmtDate(d.due_on)}` : ""))))
+      : el("p", { class: "muted", text: board.length ? "Nothing needs doing today." : "No offices yet. Add one below." }));
+    clear(repliesBox);
+    if (replies.length) {
+      repliesBox.append(el("h2", { text: `Replies to review (${replies.length})` }),
+        el("p", { class: "hint", text: "The mail check found these replies in your inbox. Nothing is logged until you confirm what each one says." }),
+        el("ul", { class: "amend-list" }, replies.map((r) => outreachReply(c, r, choices, reload, alive))));
+    }
+    const shown = board.filter((t) => state.outreachFilter === "all" || (state.outreachFilter === "closed") === t.closed);
+    heading.textContent = `${OUTREACH_FILTERS.find(([k]) => k === state.outreachFilter)[1]} (${shown.length})`;
+    clear(list).append(...(shown.length ? shown.map((t) => outreachOffice(c, t, choices, reload, alive))
+      : [el("li", { class: "muted", text: state.outreachFilter === "closed" ? "No office has closed yet." : board.length ? "Nothing here. Choose All offices to see the rest." : "No offices yet. Add one below." })]));
+    if (keepFocus) heading.focus();  // the control that was pressed may be gone; keep the keyboard in this part of the page
+  };
+  const reload = async (keepFocus) => {
+    const mine = ++latest;
+    try {
+      const fresh = await api("GET", `/cases/${c.id}/outreach`);
+      if (mine !== latest || !alive()) return;
+      current = fresh;
+    } catch (ex) {
+      if (mine === latest && alive()) clear(list).append(el("li", { class: "error", role: "alert", text: ex.message }));
+      return;
+    }
+    show(keepFocus);
+  };
+  panel.append(el("section", {}, el("h2", { text: "Finding a lawyer" }),
+    el("p", { class: "lede", text: "Keep track of every lawyer’s office you contact: when, how, and what they said. Matter Kit works out when a follow-up or call-back is due and writes the messages. It never sends anything: you send each one yourself, from your own mail program or phone, then log it here." }),
+    el("h3", { text: "Needs a next step" }), dueBox),
+  repliesBox,
+  el("section", {}, heading, el("div", { class: "segmented", role: "group", "aria-label": "Show" }, toggles), list),
+  el("section", {}, el("h2", { text: "Add an office" }), outreachAddForm(c, alive)),
+  el("section", {}, el("h2", { text: "About you and the case" }),
+    el("p", { class: "lede", text: "Every message is written from these lines. They say where the case stands and what help you want, never the facts or your evidence." }),
+    outreachAboutForm(c, current.settings, choices, alive)),
+  el("section", {}, el("h2", { text: "List of efforts for the court" }), outreachEfforts(c, alive)));
+  show(false);
+}
+
+function outreachAttemptLine(a) {
+  const dir = a.direction === "in" ? "they contacted you" : "you contacted them";
+  const src = OUTREACH_SOURCE[a.source] ? `, ${OUTREACH_SOURCE[a.source]}` : "";
+  return `${fmtDate(a.occurred_on)}: ${a.channel_label}, ${dir}. ${a.outcome_label}${a.due_on ? ` (date given: ${fmtDate(a.due_on)})` : ""}. Logged by ${who(a.created_by)}${src}.`;
+}
+
+function outreachAttempt(c, a, reload, alive) {
+  const reason = el("input", { type: "text", id: `withdraw-${a.id}`, maxlength: 200, autocomplete: "off" });
+  const err = el("p", { class: "error", role: "alert" });
+  const btn = el("button", { class: "btn quiet", type: "submit", text: "Withdraw this entry" });
+  const form = el("form", { class: "outreach-withdraw-form",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (btn.disabled) return;
+      err.textContent = "";
+      if (!reason.value.trim()) { err.textContent = "Say why, for example: logged twice."; reason.focus(); return; }
+      btn.disabled = true;
+      try {
+        await api("POST", `/cases/${c.id}/outreach/attempts/${a.id}/withdraw`, { reason: reason.value.trim() });
+        toast(`Withdrawn in ${c.title}. It no longer counts; the record keeps who withdrew it and why.`);
+        if (alive()) await reload(true);
+      } catch (ex) {
+        if (alive()) err.textContent = ex.message;
+        else toast(`Couldn't withdraw it in ${c.title}: ${ex.message}`);
+      }
+      btn.disabled = false;
+    } },
+  el("div", { class: "field" }, el("label", { for: reason.id, text: "Why?" }), reason), btn, err);
+  return el("li", { class: "outreach-attempt" }, el("span", { text: outreachAttemptLine(a) }),
+    a.note ? el("p", { class: "outreach-note", text: `Note: ${a.note}` }) : null,
+    el("details", { class: "outreach-withdraw" }, el("summary", { text: "Logged by mistake?" }), form));
+}
+
+function outreachOffice(c, t, choices, reload, alive) {
+  const nameId = `office-name-${t.id}`;
+  const out = el("div", { "aria-live": "polite" });
+  let latest = 0;  // the newest script request wins, whatever order the answers come in
+  const showScript = async (btn, kind) => {
+    const mine = ++latest;
+    btn.disabled = true;
+    try {
+      const m = await api("GET", `/cases/${c.id}/outreach/offices/${t.id}/script?kind=${kind}`);
+      if (mine === latest && alive()) clear(out).append(kind === "email" ? outreachEmail(m) : outreachScript(m));
+    } catch (ex) {
+      if (mine === latest && alive()) clear(out).append(el("p", { class: "error", role: "alert", text: ex.message }));
+    }
+    btn.disabled = false;
+  };
+  const action = (label, kind) => {
+    const b = el("button", { class: "btn quiet", type: "button", text: label, "aria-describedby": nameId, onclick: () => { if (!b.disabled) showScript(b, kind); } });
+    return b;
+  };
+  const buttons = [];
+  if (t.email && (t.state === "not_contacted" || (t.state === "waiting" && t.follow_ups_left))) {
+    buttons.push(action(t.state === "not_contacted" ? "Write the first email" : "Write a follow-up", "email"));
+  }
+  if (!t.closed) buttons.push(action("Call script", "call"), action("Voicemail script", "voicemail"));
+  const line = (label, value) => value ? el("p", { class: "amend-reason" }, el("b", { text: `${label}: ` }), value) : null;
+  const when = t.action
+    ? `${t.action}${t.overdue_days ? `, ${plural(t.overdue_days, "day", "days")} overdue` : t.next_on ? `, ${fmtDate(t.next_on)}` : ""}`
+    : t.next_on ? `Next: ${fmtDate(t.next_on)}` : null;
+  return el("li", { class: "amend outreach", "data-state": t.state },
+    el("p", { class: "amend-head" },
+      el("span", { class: "amend-status", text: t.state_label }),
+      when ? el("span", { class: t.due ? "outreach-due" : "muted", text: when }) : null),
+    el("p", { class: "amend-text", id: nameId, text: t.name }),
+    line("Office", t.org), line("Email", t.email), line("Phone", t.phone), line("Intake page", t.intake_url),
+    line("Where it came from", t.source_url || t.found_via),
+    t.added_by ? el("p", { class: "fact-meta", text: `Added by ${who(t.added_by)}${(t.flags || []).includes("self-asserted-source") ? ", with no source page" : ""}` }) : null,
+    buttons.length ? el("div", { class: "amend-actions" }, buttons) : null,
+    out,
+    el("details", { class: "amend-history" }, el("summary", { text: `What happened (${t.attempts.length})` }),
+      t.attempts.length ? el("ol", {}, t.attempts.map((a) => outreachAttempt(c, a, reload, alive))) : el("p", { class: "muted", text: "Nothing logged yet." })),
+    el("details", { class: "witness-edit" }, el("summary", { text: "Log a call, message or reply" }), outreachLogForm(c, t, choices, nameId, reload, alive)));
+}
+
+function outreachEmail(m) {
+  const open = typeof m.mailto === "string" && m.mailto.startsWith("mailto:") ? el("a", { class: "btn", href: m.mailto, text: "Open in my mail program" }) : null;
+  return el("div", { class: "outreach-message" },
+    el("p", { class: "hint", text: m.kind === "first" ? "A first inquiry. It says where the case stands and what help you want, never the facts or your evidence." : "A follow-up to an office that hasn't answered." }),
+    el("pre", { class: "outreach-text", tabindex: "0", text: `To: ${m.to}\nSubject: ${m.subject}\n\n${m.body}` }),
+    el("div", { class: "row" }, open, copyButton(m.body, "Copy the message"), copyButton(m.subject, "Copy the subject")),
+    el("p", { class: "hint", text: "Matter Kit doesn't send it. Send it yourself, then log it as an email you sent." }));
+}
+
+function outreachScript(m) {
+  return el("div", { class: "outreach-message" },
+    el("pre", { class: "outreach-text", tabindex: "0", text: m.text }),
+    el("div", { class: "row" }, copyButton(m.text, "Copy")),
+    el("p", { class: "hint", text: m.kind === "voicemail" ? "After you leave it, log it as a voicemail." : "After the call, log what they said." }));
+}
+
+function outreachLogForm(c, t, choices, nameId, reload, alive) {
+  const p = `log-${t.id}`;
+  const today = isoToday();
+  const f = {
+    occurred_on: el("input", { type: "date", id: `${p}-date`, value: today, max: today }),
+    channel: el("select", { id: `${p}-channel` }, choices.channels.map(([k, name]) => el("option", { value: k, text: name, selected: k === (t.email ? "email" : "phone") || null }))),
+    direction: el("select", { id: `${p}-direction` }, OUTREACH_DIRECTION.map(([k, name]) => el("option", { value: k, text: name }))),
+    outcome: el("select", { id: `${p}-outcome` }, choices.outcomes.map(([k, name]) => el("option", { value: k, text: name, selected: k === (t.email ? "awaiting_reply" : "no_answer") || null }))),
+    due_on: el("input", { type: "date", id: `${p}-due` }),
+    note: el("textarea", { id: `${p}-note`, class: "short" }),
+  };
+  const err = el("p", { class: "error", role: "alert" });
+  const submit = el("button", { class: "btn", type: "submit", text: "Log it", "aria-describedby": nameId });
+  const field = (input, label, hint) => el("div", { class: "field" }, el("label", { for: input.id, text: label }), input, hint ? el("p", { class: "hint", text: hint }) : null);
+  return el("form", { class: "outreach-log",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (submit.disabled) return;
+      err.textContent = "";
+      submit.disabled = true;
+      try {
+        const made = await api("POST", `/cases/${c.id}/outreach/offices/${t.id}/attempts`, {
+          occurred_on: f.occurred_on.value, channel: f.channel.value, direction: f.direction.value,
+          outcome: f.outcome.value, due_on: f.due_on.value, note: f.note.value.trim() });
+        toast(`Logged in ${c.title}.${made.warning ? ` ${made.warning}` : ""}`);
+        if (alive()) await reload(true);
+      } catch (ex) {
+        if (alive()) err.textContent = ex.message;
+        else toast(`Couldn't log it in ${c.title}: ${ex.message}`);
+      }
+      submit.disabled = false;
+    } },
+  field(f.occurred_on, "When"), field(f.channel, "How"), field(f.direction, "Who reached out"), field(f.outcome, "What happened"),
+  field(f.due_on, "Date they gave (optional)", "A consultation date (needed for a scheduled consultation), a promised call-back, or your own next step. Left empty, the follow-up schedule decides."),
+  field(f.note, "Note (optional)", "Stays in this case. Never put in the list of efforts."),
+  submit, err);
+}
+
+function outreachReply(c, r, choices, reload, alive) {
+  const real = choices.outcomes.filter(([k]) => !OUTREACH_WAITING.includes(k));
+  const guess = real.some(([k]) => k === r.suggested_outcome) ? r.suggested_outcome : "";
+  const outcome = el("select", { id: `reply-outcome-${r.id}` }, el("option", { value: "", text: "Pick what it says…" }),
+    real.map(([k, name]) => el("option", { value: k, text: name, selected: k === guess || null })));
+  const dueOn = el("input", { type: "date", id: `reply-due-${r.id}` });
+  const err = el("p", { class: "error", role: "alert" });
+  const buttons = [];
+  const send = async (decision) => {
+    if (buttons.some((b) => b.disabled)) return;
+    err.textContent = "";
+    if (decision === "confirm" && !outcome.value) { err.textContent = "Pick what the reply says, or dismiss it."; outcome.focus(); return; }
+    buttons.forEach((b) => { b.disabled = true; });
+    try {
+      await api("POST", `/cases/${c.id}/outreach/replies/${r.id}`, decision === "confirm" ? { decision, outcome: outcome.value, due_on: dueOn.value } : { decision });
+      toast(decision === "confirm" ? `Logged the reply from ${r.name || "the office"} in ${c.title}.` : "Dismissed. Nothing was logged.");
+      if (alive()) await reload(true);
+    } catch (ex) {
+      if (alive()) err.textContent = ex.message;
+      else toast(`Couldn't save that in ${c.title}: ${ex.message}`);
+    }
+    buttons.forEach((b) => { b.disabled = false; });
+  };
+  buttons.push(el("button", { class: "btn", type: "button", text: "Confirm and log it", onclick: () => send("confirm") }),
+    el("button", { class: "btn quiet", type: "button", text: "Dismiss", onclick: () => send("dismiss") }));
+  return el("li", { class: "amend outreach-reply" },
+    el("p", { class: "amend-head" }, el("span", { class: "amend-status", text: "Reply" }), r.message_on ? el("span", { text: fmtDate(r.message_on) }) : null),
+    el("p", { class: "amend-text", text: r.name || r.address || "An office" }),
+    r.subject ? el("p", { class: "amend-reason" }, el("b", { text: "Subject: " }), r.subject) : null,
+    r.excerpt ? el("blockquote", { class: "outreach-excerpt", text: r.excerpt }) : null,
+    el("div", { class: "field" }, el("label", { for: outcome.id, text: "What it says" }), outcome),
+    el("div", { class: "field" }, el("label", { for: dueOn.id, text: "Date it gives (optional)" }), dueOn,
+      el("p", { class: "hint", text: "Needed when it schedules a consultation." })),
+    el("div", { class: "amend-actions" }, buttons), err);
+}
+
+function outreachAddForm(c, alive) {
+  const input = (id, type = "text") => el("input", { type, id: `outreach-add-${id}`, maxlength: 200, autocomplete: "off" });
+  const f = { name: input("name"), org: input("org"), email: input("email", "email"), phone: input("phone", "tel"),
+    intake_url: input("intake", "url"), source_url: input("source", "url"), found_via: input("found"),
+    practice_area: input("practice"), jurisdiction: input("jurisdiction") };
+  const err = el("p", { class: "error", role: "alert" });
+  const submit = el("button", { class: "btn", type: "submit", text: "Add the office" });
+  const field = (k, label, hint) => el("div", { class: "field" }, el("label", { for: f[k].id, text: label }), f[k], hint ? el("p", { class: "hint", text: hint }) : null);
+  return el("form", { class: "form-panel",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (submit.disabled) return;
+      err.textContent = "";
+      const body = Object.fromEntries(Object.entries(f).map(([k, i]) => [k, i.value.trim()]));
+      if (!body.name) { err.textContent = "Give the lawyer's or the office's name."; f.name.focus(); return; }
+      if (!body.source_url && !body.found_via) { err.textContent = "Say where this office came from: a page about them, or how you found them."; f.source_url.focus(); return; }
+      submit.disabled = true;
+      try {
+        await api("POST", `/cases/${c.id}/outreach/offices`, body);
+        toast(`${body.name} added to ${c.title}.`);
+        if (alive()) render();
+      } catch (ex) {
+        if (alive()) err.textContent = ex.message;
+        else toast(`Couldn't add ${body.name} to ${c.title}: ${ex.message}`);
+      }
+      submit.disabled = false;
+    } },
+  field("name", "Lawyer or office name"), field("org", "Firm or organization (optional)"),
+  field("email", "Email (optional)", "Only an address you were given or saw on their own page. Never a guess."),
+  field("phone", "Phone (optional)"), field("intake_url", "Intake or contact page (optional)"),
+  field("source_url", "A page about them (http…)", "Where you found them: their own page, a bar directory, a referral list."),
+  field("found_via", "Or: how you found them", "If there is no page. For example: named by the bar referral line"),
+  field("practice_area", "Kind of law (optional)"), field("jurisdiction", "State or area (optional)"),
+  err, submit);
+}
+
+function outreachAboutForm(c, settings, choices, alive) {
+  const inputs = choices.posture.map((k) => [k, el("input", { type: "text", id: `about-${k}`, maxlength: 200, autocomplete: "off", value: settings.posture[k] || "" })]);
+  const days = el("input", { type: "number", id: "about-follow-up-days", min: 1, max: 60, value: settings.follow_up_days });
+  const most = el("input", { type: "number", id: "about-max-follow-ups", min: 0, max: 3, value: settings.max_follow_ups });
+  const names = el("input", { type: "checkbox", id: "about-watch-names", checked: settings.watch_names || null });
+  const err = el("p", { class: "error", role: "alert" });
+  const submit = el("button", { class: "btn", type: "submit", text: "Save" });
+  return el("form", { class: "form-panel",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (submit.disabled) return;
+      err.textContent = "";
+      submit.disabled = true;
+      try {
+        await api("POST", `/cases/${c.id}/outreach/settings`, {
+          posture: Object.fromEntries(inputs.map(([k, i]) => [k, i.value.trim()])),
+          follow_up_days: Number(days.value), max_follow_ups: Number(most.value), watch_names: names.checked });
+        toast(`Saved for ${c.title}.`);
+      } catch (ex) {
+        if (alive()) err.textContent = ex.message;
+        else toast(`Couldn't save the outreach details for ${c.title}: ${ex.message}`);
+      }
+      submit.disabled = false;
+    } },
+  inputs.map(([k, i]) => {
+    const [label, hint] = OUTREACH_POSTURE[k] || [k, ""];
+    return el("div", { class: "field" }, el("label", { for: i.id, text: choices.required.includes(k) ? label : `${label} (optional)` }), i,
+      hint ? el("p", { class: "hint", text: hint }) : null);
+  }),
+  el("fieldset", {}, el("legend", { text: "Follow-ups" }),
+    el("div", { class: "field" }, el("label", { for: days.id, text: "Days to wait for an answer" }), days),
+    el("div", { class: "field" }, el("label", { for: most.id, text: "Follow-ups before an office counts as no response" }), most),
+    el("div", { class: "field" }, el("label", { class: "choice" }, names, el("span", { text: "Name offices in the morning check" })),
+      el("p", { class: "hint", text: "Off unless you turn it on, because the morning check may go to a chat app." }))),
+  err, submit);
+}
+
+function outreachEfforts(c, alive) {
+  const format = el("select", { id: "efforts-format" }, el("option", { value: "md", text: "Markdown (reads in any text editor)" }), el("option", { value: "csv", text: "Spreadsheet (CSV)" }));
+  const decl = el("input", { type: "checkbox", id: "efforts-declaration" });
+  format.addEventListener("change", () => { decl.disabled = format.value === "csv"; if (decl.disabled) decl.checked = false; });
+  const err = el("p", { class: "error", role: "alert" });
+  const btn = el("button", { class: "btn quiet", type: "button", text: "Download the list" });
+  btn.addEventListener("click", async () => {
+    if (btn.disabled) return;
+    err.textContent = "";
+    btn.disabled = true;
+    try {
+      const got = await api("GET", `/cases/${c.id}/outreach/efforts?format=${format.value}&declaration=${decl.checked ? 1 : 0}`);
+      if (!alive()) { toast(`The list for ${c.title} arrived after you left it, so it was not saved. Choose Download the list again.`); return; }
+      saveText(got.filename, got.text, got.format === "csv" ? "text/csv" : "text/markdown");
+      toast(`Saved ${got.filename}. Check every row before you file it.`);
+    } catch (ex) {
+      if (alive()) err.textContent = ex.message;
+      else toast(`Couldn't make the list for ${c.title}: ${ex.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  return el("div", {},
+    el("p", { class: "lede", text: "Some courts ask what you did to find a lawyer before they will appoint one. This is every office you contacted, with the date, how, and the result. Your notes are left out." }),
+    el("div", { class: "row" },
+      el("div", { class: "field" }, el("label", { for: format.id, text: "Format" }), format),
+      el("div", { class: "field" }, el("label", { class: "choice" }, decl, el("span", { text: "Add an unsigned declaration draft (Markdown only)" }))),
+      el("div", { class: "field" }, btn)),
+    err);
+}
 
 async function viewDeadlines(panel, c) {
   const { deadlines } = await api("GET", `/cases/${c.id}/deadlines?all=1`);

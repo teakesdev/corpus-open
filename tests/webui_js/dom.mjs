@@ -58,6 +58,8 @@ export class Element extends Node {
     this._checked = false;
     this.files = [];
   }
+  get id() { return this.attrs.get("id") ?? ""; }  // a label's `for` is built from it
+  set id(v) { this.attrs.set("id", String(v)); }
   get className() { return this.attrs.get("class") ?? ""; }
   set className(v) { this.attrs.set("class", String(v)); }
   get classList() {

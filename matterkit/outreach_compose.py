@@ -129,8 +129,9 @@ def _email(t, kind, subject, body):
             "body": body}
 
 
-def call_script(conn, recipient_id, today=None):
-    """What to say when calling an office, and what to keep back until a conflict check."""
+def call_script(conn, recipient_id, today=None, log_hint=True):
+    """What to say when calling an office, and what to keep back until a conflict check. `log_hint`
+    adds the `matter.py outreach log` line; the browser UI has its own form and leaves it off."""
     t = _office(conn, recipient_id, today or date.today())
     p = posture(conn)
     text = (f"Calling {t['name']}" + (f" at {t['phone']}" if t["phone"] else "") + "\n\n"
@@ -139,16 +140,18 @@ def call_script(conn, recipient_id, today=None):
             f"offers consultations. I'm looking for {p['representation']}.{_deadline(p)} Could you tell me your "
             "intake process, and whether you need to run a conflict check first?\"\n\n"
             "Before a conflict check, keep to where the case stands. The parties' names are fine for a conflict "
-            "check; the facts and your evidence wait until they say they can talk about it.\n\n"
-            f"Afterwards, log it: matter.py outreach log CASE {t['id']} --channel phone --outcome "
-            "<no_answer|left_message|call_back|needs_info|consult_offered|consult_scheduled|conflict_check|"
-            "referred_elsewhere|declined>\n")
+            "check; the facts and your evidence wait until they say they can talk about it.\n")
+    if log_hint:
+        text += (f"\nAfterwards, log it: matter.py outreach log CASE {t['id']} --channel phone --outcome "
+                 "<no_answer|left_message|call_back|needs_info|consult_offered|consult_scheduled|conflict_check|"
+                 "referred_elsewhere|declined>\n")
     outreach.refuse_if_unsafe("", text)
     return {"kind": "call", "recipient_id": t["id"], "name": t["name"], "text": text}
 
 
-def voicemail_script(conn, recipient_id, today=None):
-    """A short voicemail that leaves a call-back number twice. Needs callback_phone in the posture."""
+def voicemail_script(conn, recipient_id, today=None, log_hint=True):
+    """A short voicemail that leaves a call-back number twice. Needs callback_phone in the posture.
+    `log_hint` as for call_script."""
     t = _office(conn, recipient_id, today or date.today())
     p = posture(conn)
     if not p.get("callback_phone"):
@@ -156,7 +159,8 @@ def voicemail_script(conn, recipient_id, today=None):
     text = (f"\"Hello, this is {p['sender_name']}. I'm {p['role']} in a matter before the {p['court_phrase']}, "
             f"involving {p['issue_general']}, and I'm looking for {p['representation']}.{_deadline(p)} "
             f"Please call me back at {p['callback_phone']}. Again, that's {p['sender_name']}, "
-            f"{p['callback_phone']}. Thank you.\"\n\n"
-            f"Afterwards, log it: matter.py outreach log CASE {t['id']} --channel voicemail --outcome left_message\n")
+            f"{p['callback_phone']}. Thank you.\"\n")
+    if log_hint:
+        text += f"\nAfterwards, log it: matter.py outreach log CASE {t['id']} --channel voicemail --outcome left_message\n"
     outreach.refuse_if_unsafe("", text)
     return {"kind": "voicemail", "recipient_id": t["id"], "name": t["name"], "text": text}
