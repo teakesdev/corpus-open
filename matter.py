@@ -880,39 +880,74 @@ def _write_or_print(text, out, summary):
         print(text)
 
 
-def cmd_pages(args):
-    """pages <dir> [path] — extract document text with source locators.
-
-    Stdlib-only. Scanned/LZW/CID-font PDFs fail honestly per page; nothing is
-    ever silently empty. PDF/text results write to document_pages keyed by
-    sha256+page (RFC 0004).
-
-    DOCX (RFC 0005) is routed to structural locators and written to
-    document_blocks instead. A DOCX never produces a document_pages row: the
-    format carries no rendered page numbers, so one would have to be invented.
-    """
-    conn = store.connect(args.case_dir)
-    from matterkit import extract, ingest
+def _extract_snapshot(path, expected):
+    """Hash and extract one private copy. DOCX readers need a seekable file."""
     import hashlib
+    import tempfile
+    from matterkit import extract, ingest
+
+    suffix = os.path.splitext(path)[1].lower()
+    if suffix not in (".pdf", ".txt", ".md", ".docx"):
+        if expected is not None and ingest.sha256_file(path) != expected:
+            raise ValueError("source changed since registration. Check it with matter.py verify.")
+        return None, extract.extract_text(path)
+    with tempfile.TemporaryDirectory() as folder:
+        snapshot = os.path.join(folder, "source" + suffix)
+        digest = hashlib.sha256()
+        with open(path, "rb") as src, open(snapshot, "wb") as dst:
+            for chunk in iter(lambda: src.read(1 << 20), b""):
+                digest.update(chunk)
+                dst.write(chunk)
+        sha = digest.hexdigest()
+        if expected is not None and sha != expected:
+            raise ValueError("source changed since registration. Check it with matter.py verify.")
+        return sha, extract.extract_text(snapshot)
+
+
+def cmd_pages(args):
+    """Index physical PDF pages, text files and structural DOCX blocks."""
+    import sqlite3
+    from matterkit import extract, ingest
+    conn = store.connect(args.case_dir)
+    files = {r["rel_path"]: r["sha256"] for r in conn.execute("SELECT rel_path, sha256 FROM documents")
+             if not r["rel_path"].startswith("parent:")}
     if args.path:
-        files = [(args.path, ingest.sha256_file(args.path))]
-    else:
-        docs = conn.execute("SELECT id, sha256, rel_path FROM documents").fetchall()
-        files = []
-        for d in docs:
-            # rel_path is relative to the matter root (ingest stores it that way).
-            # Rows written before that fix were relative to the cwd at ingest
-            # time, so fall back to the cwd only when the matter-root path is absent.
-            full = os.path.join(args.case_dir, d["rel_path"])
-            if not os.path.isfile(full):
-                full = os.path.abspath(d["rel_path"])
-            if os.path.isfile(full):
-                files.append((full, d["sha256"]))
-    total_ok = total_fail = 0
-    for path, sha in files:
-        doc = extract.extract_text(path)
+        candidate = ingest.resolve_in_matter(args.path, args.case_dir)
+        if candidate is None or not os.path.isfile(candidate):
+            raise SystemExit("Cannot index a missing file or a path outside the case folder.")
+        rel = ingest.to_rel_path(candidate, args.case_dir)
+        if rel not in files:
+            print(f"{rel} is not registered. Any extracted text will be indexed by content hash only.", file=sys.stderr)
+        files = {rel: files.get(rel)}
+    total_ok = total_fail = refused = 0
+    for rel, expected in files.items():
+        path = ingest.resolve_document_path(args.case_dir, rel)
+        try:
+            if (not path or not os.path.isfile(path)
+                    or not ingest.is_within_matter(os.path.realpath(path), os.path.realpath(args.case_dir))):
+                raise ValueError("missing or outside the case folder. Check the case-relative path and registration.")
+            sha, doc = _extract_snapshot(path, expected)
+            if sha is not None:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if doc.locator_scheme == extract.LOCATOR_SCHEME_DOCX:
+                        conn.execute("DELETE FROM document_blocks WHERE document_sha256=?", (sha,))
+                        extract.record_blocks(conn, sha, doc)
+                    elif doc.status != "extracted" and extract.cached_pdf_pages(conn, sha):
+                        total_fail += 1
+                        print(f"⚠ {rel}: {doc.reason} Kept existing verified page index.")
+                        continue
+                    else:
+                        extract.record_pages(conn, sha, doc)
+        except (ValueError, OSError, sqlite3.OperationalError) as exc:
+            refused += 1
+            print(f"Cannot index {rel}: {exc}", file=sys.stderr)
+            continue
+        if sha is None:
+            total_fail += 1
+            print(f"✗ {rel}: {doc.reason}")
+            continue
         if doc.locator_scheme == extract.LOCATOR_SCHEME_DOCX:
-            extract.record_blocks(conn, sha, doc)
             name = os.path.basename(path)
             if doc.status == "extracted":
                 total_ok += len(doc.blocks)
@@ -930,25 +965,21 @@ def cmd_pages(args):
                 print(f"   ⚠ {doc.reason}")
             continue
         for pg in doc.pages:
-            conn.execute(
-                "INSERT OR REPLACE INTO document_pages "
-                "(document_sha256, page_number, text_sha256, text, status) "
-                "VALUES (?,?,?,?,?)",
-                (sha, pg.number, pg.text_sha256, pg.text, pg.status))
             if pg.status == "extracted":
                 total_ok += 1
             else:
                 total_fail += 1
         n = len(doc.pages)
-        mark = "✓" if doc.pages and doc.pages[0].status == "extracted" else "✗"
+        mark = "✓" if doc.status == "extracted" else "✗"
         print(f"{mark} {os.path.basename(path)}: {n} page(s) "
               f"({total_ok} ok / {total_fail} failed so far)")
         for pg in doc.pages:
             if pg.status == "extraction-failed":
                 print(f"   ⚠ page {pg.number}: {pg.reason}")
-    conn.commit()
     print(f"located units: {total_ok} extracted · {total_fail} failed "
-          f"(never silently empty)")
+          f"· {refused} file(s) refused")
+    if refused:
+        raise SystemExit(1)
 
 
 def cmd_auth_stage(args):

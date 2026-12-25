@@ -3,12 +3,15 @@ template reads. Nothing here renders a PDF or needs a formbook checkout.
 
 Synthetic data only. Run: python3 -m unittest discover -s tests -v
 """
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, KIT)
@@ -85,6 +88,32 @@ class Base(unittest.TestCase):
 
 
 class ExportTest(Base):
+    def test_refuses_edit_after_brief_check(self):
+        check = formbook.briefcheck.check
+
+        def edit_after_check(folder, path, **kwargs):
+            report = check(folder, path, **kwargs)
+            Path(path).write_text(DRAFT + "Unchecked addition.")
+            return report
+
+        with mock.patch.object(formbook.briefcheck, "check", side_effect=edit_after_check):
+            with self.assertRaisesRegex(formbook.ExportRefused, "changed"):
+                self.export()
+
+    def test_invalid_utf8_refused(self):
+        path = Path(self.dir, "memo.md")
+        path.write_bytes(DRAFT.encode() + b"\xff")
+        with self.assertRaisesRegex(formbook.ExportRefused, "UTF-8"):
+            formbook.export(self.dir, str(path), "mssd", "motion-brief", self.caption(), use_pdftotext=False)
+
+    def test_header_hashes_original_crlf_bytes(self):
+        raw = DRAFT.replace("\n", "\r\n").encode()
+        path = Path(self.dir, "memo.md")
+        path.write_bytes(raw)
+        result = formbook.export(self.dir, str(path), "mssd", "motion-brief", self.caption(),
+                                 use_pdftotext=False)
+        self.assertIn(hashlib.sha256(raw).hexdigest()[:16], result.text)
+
     def test_front_matter_is_the_templates_contract(self):
         r = self.export()
         head, body = r.text.split("\n---\n", 1)

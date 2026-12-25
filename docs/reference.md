@@ -465,12 +465,18 @@ python3 matter.py pages ~/cases/my-case                       # every ingested d
 python3 matter.py pages ~/cases/my-case Filings/motion.docx    # one file
 ```
 
-Stdlib only — no pypdf, no python-docx. Each format gets the locator its own
-bytes can support, and the two never mix:
+Run `pages` again to refresh older indexes. For PDF pages, install Poppler
+(`pdftotext`). Blank pages keep their position. Checks ignore older or incomplete
+PDF indexes and read the verified source when possible. Plain text checks read
+the source directly to preserve page breaks. Changed or missing registered files
+are refused and the command exits with status 1. Paths are relative to the case.
+A failed PDF refresh preserves a verified index for the same bytes. If an old
+registration used a path relative to your working directory, verify the original
+and register it under its case-relative path before retrying.
 
 | scheme | format | locator | stored in |
 |---|---|---|---|
-| `pdf-page` | PDF | 1-based page number read from the file's structure | `document_pages` |
+| `pdf-page` | PDF | 1-based physical page number from Poppler | `document_pages` |
 | `docx-structural` | DOCX | path through the OOXML block tree, e.g. `word/document.xml#b3/r1/c0/b0` | `document_blocks` |
 | `whole-file` | `.txt` / `.md` | the file is one unit | `document_pages` |
 
@@ -529,8 +535,10 @@ forms, `Id.`, `Fed. R. Civ. P.`, `Rule 15`, `L.U.Civ.R.`, statutes), quotation
 and fact tag (`<!-- fact:a_… -->`) that is not tied to a hash-verified source.
 Quotations are searched on the pinned page of the cited document: Markdown and
 text sources directly, PDFs through a text copy named in `docket.json`
-(`text_copies`) or, when installed, `pdftotext` (used transiently, never
-stored). Uncited sentences in a Facts/Background section are flagged. It also
+(`text_copies`), a verified page index, or a temporary `pdftotext` extraction.
+If the copy's page count cannot be matched to the PDF, page checks use the
+index or temporary extraction instead. Without either, the copy can confirm
+words in the document but cannot confirm a page. Uncited sentences in a Facts/Background section are flagged. It also
 asks CourtListener whether each case cite is real: a saved answer first, else
 one request of bare cites; a cite CourtListener does not have, or that names a
 different case there, blocks, and a cite with no answer (no key, turned off,
