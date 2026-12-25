@@ -2,6 +2,7 @@
 as a binary and no real document is read. Every name, cite and sentence here is made up."""
 import io
 import zipfile
+import zlib
 from xml.sax.saxutils import escape
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -138,7 +139,7 @@ def docx(body, footnotes=None, endnotes=None, numbering=None, styles=None, setti
 
 
 # ---- PDF ---------------------------------------------------------------------------------------------
-def pdf(pages, font_size=12):
+def pdf(pages, font_size=12, *, compress=False):
     """Bytes of a PDF. pages: list of pages; a page is a list of (x, y, text) with y in points from the
     bottom. Text is Helvetica in WinAnsi, so "§", "¶" and curly quotes survive pdftotext."""
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -152,7 +153,11 @@ def pdf(pages, font_size=12):
             t = t.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
             ops.append(f"BT /F1 {font_size} Tf {x} {y} Td ({t}) Tj ET")
         stream = "\n".join(ops).encode("cp1252", "replace")
-        objs.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+        prefix = b"<< "
+        if compress:
+            stream = zlib.compress(stream or b"q Q")
+            prefix += b"/Filter /FlateDecode "
+        objs.append(prefix + b"/Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
     out = bytearray(b"%PDF-1.4\n")
     offs = []
     for i, o in enumerate(objs, 1):

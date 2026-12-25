@@ -50,7 +50,7 @@ import unicodedata
 import zlib
 from dataclasses import dataclass, field
 
-from . import citations, draftdocs, ingest, rules, store
+from . import citations, draftdocs, extract, ingest, rules, store
 
 TOOL_ID = "matter-kit brief-check 0.1"
 LIMITS = ("“Tied to a source in the store” means the cited document or authority record exists in this "
@@ -751,6 +751,7 @@ class Docs:
             except (OSError, subprocess.SubprocessError):
                 self.pdftotext_version = "pdftotext (version unknown)"
         self._cache: dict = {}
+        self.unpaginated = set()  # PDF transcripts usable for document-level checks only
         self.read: dict = {}  # rel_path -> sha256 actually verified
         self.paths: dict = {}  # rel_path -> absolute path of the verified bytes
         self.parents = None  # subcase.ParentView, opened on first parent: reference
@@ -808,43 +809,64 @@ class Docs:
         self._cache[rel] = out
         return out
 
+    def verified_bytes(self, rel):
+        """Revalidate the bytes we actually consume, even if the path changed after verify()."""
+        try:
+            with open(self.paths[rel], "rb") as f:
+                data = f.read()
+        except OSError:
+            return None
+        return data if hashlib.sha256(data).hexdigest() == self.read[rel] else None
+
     def _load(self, rel, r):
-        path = self.paths[rel]
         ext = os.path.splitext(rel)[1].lower()
-        count = None
-        if ext == ".pdf":
-            with open(path, "rb") as f:
-                count = _pdf_page_count(f.read())
+        transcript = None
         copy = (self.docket.get("text_copies") or {}).get(rel)
         if copy:
-            cr, problem = self.verify(copy)
+            _, problem = self.verify(copy)
             if problem is None:
-                pages, n = _split_pages(_read_text(self.paths[copy]))
-                return pages, n or count, f"text copy {copy}"
-        try:
-            rows = self.conn.execute(
-                "SELECT text FROM document_pages WHERE document_sha256=? AND text IS NOT NULL "
-                "ORDER BY page_number", (r["sha256"],)).fetchall()
-        except Exception:
-            rows = []
-        if rows:
-            return [x["text"] for x in rows], len(rows), "extracted page text in the store"
+                data = self.verified_bytes(copy)
+                if data is not None:
+                    pages, n = _split_pages(data.decode("utf-8", "replace"))
+                    if ext != ".pdf":
+                        return pages, n, f"text copy {copy}"
+                    transcript = pages, f"text copy {copy}"
         if ext in (".md", ".txt", ".markdown", ".text"):
-            pages, n = _split_pages(_read_text(path))
-            return pages, n, rel
-        if ext == ".pdf" and self.pdftotext:
-            p = subprocess.run([self.pdftotext, "-enc", "UTF-8", path, "-"], capture_output=True, timeout=120)
-            if p.returncode == 0:
-                pages = p.stdout.decode("utf-8", "replace").split("\f")
-                if pages and not pages[-1].strip():
-                    pages.pop()
-                return pages, len(pages), f"{rel} read transiently with {self.pdftotext_version} (not stored)"
-        return None, count, ""
+            data = self.verified_bytes(rel)
+            if data is not None:
+                pages, n = _split_pages(data.decode("utf-8", "replace"))
+                return pages, n, rel
+        if ext == ".pdf":
+            raw = self.verified_bytes(rel)
+            if raw is None:
+                return None, None, ""
+            pages, count, label = pdf_page_text(self.conn, r["sha256"], raw, transcript, self.pdftotext,
+                                                f"{rel} read transiently with {self.pdftotext_version} (not stored)")
+            if pages is None and transcript:
+                # Keep whole-document and paragraph search without inventing page positions.
+                self.unpaginated.add(rel)
+                return ["\n".join(transcript[0])], count, transcript[1]
+            return pages, count, label
+        return None, None, ""
 
 
-def _read_text(path) -> str:
-    with open(path, "rb") as f:
-        return f.read().decode("utf-8", "replace")
+def pdf_page_text(conn, sha, raw, transcript, executable, transient_label):
+    """Pick a page-aligned source for verified PDF bytes. A copy never establishes page count."""
+    cached = extract.cached_pdf_pages(conn, sha)
+    count = len(cached[0]) if cached else _pdf_page_count(raw)
+    if transcript and len(transcript[0]) == count:
+        return transcript[0], count, transcript[1]
+    if cached:
+        pages, version = cached
+        return pages, count, "Indexed PDF text · " + (version or "pdftotext")
+    pages = extract.physical_pages(raw, executable)
+    if pages:
+        count = len(pages)
+        if transcript and len(transcript[0]) == count:
+            return transcript[0], count, transcript[1]
+        if any(page.strip() for page in pages):
+            return pages, count, transient_label
+    return None, count, ""
 
 
 def _split_pages(text: str):
@@ -984,6 +1006,11 @@ def load_docket(matter_dir, path=None):
         return {}, None
     with open(p, "rb") as f:
         raw = f.read()
+    return parse_docket(raw, p), hashlib.sha256(raw).hexdigest()
+
+
+def parse_docket(raw, p=".matter/docket.json"):
+    """Validate the same map for path-based and pinned readers."""
     try:
         d = json.loads(raw.decode("utf-8"))
     except ValueError as e:
@@ -1000,7 +1027,7 @@ def load_docket(matter_dir, path=None):
     for name in ("bare_rule", "local_rule", "operative_pleading"):
         if name in d and not isinstance(d[name], str):
             raise ValueError(f"docket map {p}: '{name}' must be a string")
-    return d, hashlib.sha256(raw).hexdigest()
+    return d
 
 
 def rule_prefixes(docket: dict) -> tuple[str, str]:
@@ -1113,7 +1140,7 @@ class Report:
                f"- Draft: `{self.draft_path}` · sha256 `{self.draft_sha256}`",
                f"- Matter: `{os.path.abspath(self.matter_dir)}` · store opened read-only",
                f"- Docket map: `{self.docket_path}` " + (f"sha256 `{self.docket_sha}`" if self.docket_sha else "(none)"),
-               f"- PDF text: {self.pdftotext_version or 'not used (PDF quotes without a text copy are unchecked)'}",
+               f"- PDF text: {self.pdftotext_version or 'pdftotext not run here. Verified indexes and registered text copies can still be used.'}",
                f"- Mode: {self.mode}" + (" (allegations need no record cite; uncited sentences and alleged "
                                          "quotations are not flagged; every cite, authority and sourced quotation is "
                                          "still checked)" if self.mode == "complaint" else
@@ -1206,17 +1233,20 @@ MODES = ("brief", "complaint")
 
 
 def check(matter_dir: str, draft_path: str, use_pdftotext: bool = True, docket_path: str | None = None,
-          mode: str = "brief", cites: CiteCheck | None = None) -> Report:
+          mode: str = "brief", cites: CiteCheck | None = None, *, draft_bytes: bytes | None = None) -> Report:
     """mode "brief": every factual sentence needs a cite. mode "complaint": allegations need
     none (uncited sentences and quotations are not flagged), but every cite, authority and
     sourced quotation is still checked, and a HYPOTHESIS/INFERENCE/UNKNOWN fact tag is flagged.
+    draft_bytes: callers with a pinned file may supply its bytes to avoid reopening a path.
     cites: check the draft's case cites on CourtListener too (see CiteCheck); None skips that."""
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}; use one of: {', '.join(MODES)}")
-    if draft_path.lower().endswith((".docx", ".pdf")) and os.path.getsize(draft_path) > draftdocs.MAX_DRAFT_BYTES:
-        raise ValueError(f"the draft is over {draftdocs.MAX_DRAFT_BYTES} bytes; brief check will not read it")
-    with open(draft_path, "rb") as f:
-        raw = f.read()
+    raw = draft_bytes
+    if raw is None:
+        if draft_path.lower().endswith((".docx", ".pdf")) and os.path.getsize(draft_path) > draftdocs.MAX_DRAFT_BYTES:
+            raise ValueError(f"the draft is over {draftdocs.MAX_DRAFT_BYTES} bytes; brief check will not read it")
+        with open(draft_path, "rb") as f:
+            raw = f.read()
     draft = draftdocs.read_draft(raw, draft_path, use_pdftotext)  # a ValueError says why a draft was refused
     rep = Report(matter_dir, draft_path, hashlib.sha256(raw).hexdigest())
     rep.mode = mode
@@ -1774,6 +1804,16 @@ class _Checker:
                     q.status = "wrong-page"
                     self.rep.add("WARN", "quote-wrong-paragraph", line, qtext,
                                  f"found in {label} but not in the cited paragraph(s)")
+                else:
+                    q.status = "not-found"
+                    self.rep.add("BLOCK", "quote-not-found", line, qtext, f"not found in {label}")
+                continue
+            if src.target in self.docs.unpaginated:
+                if src.pin:
+                    q.status, q.note = "unchecked", "text copy does not align with the PDF pages"
+                    self.rep.add("UNCHECKED", "quote-unchecked", line, qtext, q.note)
+                elif _find(frags, pages[0]) is not None:
+                    q.status, q.where = "found", "document only"
                 else:
                     q.status = "not-found"
                     self.rep.add("BLOCK", "quote-not-found", line, qtext, f"not found in {label}")
