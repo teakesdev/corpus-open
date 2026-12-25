@@ -154,6 +154,7 @@ Usage:
   matter.py rules list|stale <dir> [--today YYYY-MM-DD]
   matter.py rules checked <dir> <pack_id> --on DATE --found none|amended --source REL[@LOC] [--source …]
                          [--next-review DATE]   # record a check of the court's website
+  matter.py rules check "<federal cite>"   # local Corpus index, no case folder required
   matter.py rules show <dir> "<cite>|<anchor>" [--pack ID]   # exit 2: a bare "Rule 15" lists candidates
   matter.py ui <workspace> [--operator NAME] [--port N] [--no-open]
                               # browser UI on 127.0.0.1 only; <workspace> holds case folders (or is one)
@@ -907,7 +908,14 @@ def cmd_rules(args):
     show exits 1 when nothing is found and 2 when a bare cite has candidates; stale exits 1 when a pack
     is past its review window (with no current recorded check) or undated."""
     from datetime import date
-    from matterkit import rules
+    from matterkit import federal_rules, rules
+    if args.sub == "check":
+        try:
+            match = federal_rules.lookup(args.cite)
+        except ValueError as e:
+            sys.exit(str(e))
+        print(match.render())
+        sys.exit(0 if match.matched else 1)
     today = None
     if getattr(args, "today", None):
         try:
@@ -1854,6 +1862,8 @@ def main():
     c.add_argument("--today", help="YYYY-MM-DD to treat as today (default: today)")
     c.add_argument("--author", default=os.environ.get("MATTER_AUTHOR"))
     c.add_argument("--directed-by", default=os.environ.get("MATTER_DIRECTED_BY"))
+    c = commands.add_parser("check", help="Check a federal civil or evidence rule citation offline")
+    c.add_argument("cite")
     for action in ("list", "show", "stale"):
         c = commands.add_parser(action)
         c.add_argument("case_dir")

@@ -177,6 +177,8 @@ TOOLS = [
      "inputSchema": {"type": "object", "required": ["path"],
                      "properties": {"path": {"type": "string", "description": "a file or folder inside MATTER_DIR"},
                                     "pdftotext": {"type": "boolean", "description": "read PDFs with pdftotext (default true)"}}}},
+    {"name": "matter.rules_check", "description": "Check a named federal civil or evidence rule and its subdivision in the dated Corpus index. Offline. Does not check legal conclusions, quotations or currency.",
+     "inputSchema": {"type": "object", "properties": {"cite": {"type": "string"}}, "required": ["cite"]}},
     {"name": "matter.rules_show", "description": "Text of a rule or subsection from a rules pack attached to this matter (.matter/rules.json), with the pack id, version and current-as-of date. Cite as 'L.U.Civ.R. 7(b)(4)', 'Fed. R. Civ. P. 15(a)(2)', 'Local Rule 7(b)(4)' or an anchor id. A bare 'Rule 15' names no rule set: it lists every attached pack that has it and picks none unless `pack` is given. Derived text, not the official copy. Read-only. No network.",
      "inputSchema": {"type": "object", "required": ["cite"],
                      "properties": {"cite": {"type": "string"}, "pack": {"type": "string", "description": "pack id"}}}},
@@ -343,6 +345,9 @@ def call(name: str, args: dict):
         report = privacy.check([target], case_dir=ing.abs_path(MATTER_DIR), use_pdftotext=args.get("pdftotext", True),
                                confine=MATTER_DIR)
         return f"exit={report.exit_code} · {report.summary()}\n\n{report.render()}"
+    if name == "matter.rules_check":
+        from matterkit import federal_rules
+        return json.dumps(vars(federal_rules.lookup(args.get("cite"))))
     if name == "matter.rules_show":
         from matterkit import rules
         code, text = rules.show(MATTER_DIR, args.get("cite", ""), args.get("pack"))

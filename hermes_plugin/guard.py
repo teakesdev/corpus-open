@@ -19,7 +19,7 @@ import shlex
 import sys
 from dataclasses import dataclass, field
 
-from ..matterkit import authority, citations, citelookup, citescreen, municipal, statutelookup, store
+from ..matterkit import authority, citations, citelookup, citescreen, federal_rules, municipal, statutelookup, store
 from ..matterkit.consent import ConsentError
 
 # Statute/code outcomes (case outcomes are citelookup's own words).
@@ -122,7 +122,7 @@ _JURIS = [
 
 @dataclass
 class Row:
-    kind: str  # "case" | "statute"
+    kind: str  # "case" | "statute" | "rule"
     cite: str  # what the text says, local only
     outcome: str
     detail: str = ""
@@ -355,6 +355,14 @@ def _check_text(text: str, *, matter_dir: str | None = None, caller_id: str = "h
             outcome, detail = _screened(r, screened.get(r.cite.sent), detail.strip())
             result.rows.append(Row("case", r.cite.display, outcome, detail, url,
                                    _ledger(conn, r.cite.sent)))
+
+    # Explicit federal rule citations never need a grant or a network request.
+    seen = set()
+    for _, match in federal_rules.scan(text):
+        if match.cite not in seen:
+            seen.add(match.cite)
+            result.rows.append(Row("rule", match.cite, IN_CORPUS if match.matched else NOT_MATCHED,
+                                   match.detail, match.url, _ledger(conn, match.cite)))
 
     # Statute and code cites -------------------------------------------------------------------
     items = _statute_items(text)

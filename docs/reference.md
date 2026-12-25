@@ -808,8 +808,7 @@ complies with the rule.** It does not decide the rule's exemptions, sealing or w
 local or state rules can ask for more. It changes no file and sends nothing anywhere.
 
 The rule's own words are quoted only from a rules pack attached to the case (see
-[Court rules attached to a case](#court-rules-attached-to-a-case)). Corpus does not hold the
-Federal Rules of Civil Procedure yet (checked 2026-11-22), so with no pack the report links the
+[Court rules attached to a case](#court-rules-attached-to-a-case)). The local index checks numbers only. With no pack the report links the
 official text at uscourts.gov instead of quoting from memory.
 
 Exit codes: 0 nothing found, 1 something Rule 5.2(a) restricts, 2 only advisory items or
@@ -1058,6 +1057,27 @@ known only by description. `add` and `set` take
 `--author agent:MODEL [--directed-by PERSON]` like `fact add`. The tables are
 added the first time a case is opened for writing; `list`, `show` and `export`
 open the store read-only and never write to it.
+
+## Federal rule citations
+
+Run `python3 matter.py rules check "Fed. R. Civ. P. 12(b)(6)"` or use the MCP tool
+`matter.rules_check` with a single `cite`. Brief check and the Hermes reply guard also
+check explicit Civil and Evidence rule citations offline, including `FRCP` and `FRE`.
+A bare “Rule 12” names no rule set. The index excludes supplemental rules.
+
+A match means the rule number and each case-sensitive subdivision occur together in
+this edition. Open the Corpus link to read the whole rule. Check the current wording
+and whether it supports your statement. A missing entry calls for review and can
+reflect an edition change. The command exits 0 on a match and 1 otherwise. No
+authority is marked verified. An attached rules pack remains the source for quotations.
+
+The index pairs the December 25, 2026 Corpus browse list with subdivision labels
+from [OLRC release 119-142](https://uscode.house.gov/download/releasepoints/us/pl/119/142/xml_usc28a@119-142.zip).
+It predates the December 2026 amendments. To reproduce it, extract `usc28a.xml` and run
+`python3 scripts/refresh_federal_rules.py path/to/usc28a.xml > candidate.json`.
+Compare with `matterkit/data/federal_rules.json` before replacing it. For a new edition,
+first verify the XML hash, the Corpus rule inventory and any changed designations.
+Only the maintainer script calls the browse API.
 
 ## Court rules attached to a case
 

@@ -11,6 +11,8 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Added
 
+- **Federal rule checks.** Check civil and evidence rule numbers and subdivisions offline
+  in draft reviews, Hermes replies, the CLI and MCP. Each match links to Corpus.
 - **Facts and timeline.** Save an event, date range and quotes in the browser.
   Open a cited passage to see the original page or numbered lines. The practice
   case includes two examples.
