@@ -509,14 +509,96 @@ async function viewPassage(panel, c, alive, base, fact, ref, mode) {
   heading.focus();
 }
 
+async function viewIssues(panel, c, alive) {
+  const root = `/cases/${c.id}`;
+  const [{ issues }, { facts }] = await Promise.all([api("GET", root + "/issues"), api("GET", root + "/facts")]);
+  if (!alive()) return;
+  const list = el("div");
+  const label = el("input", { id: "issue-label", required: true });
+  const elements = el("textarea", { id: "issue-elements", required: true });
+  const message = el("p", { class: "error", role: "alert" });
+  let saving = false;
+  async function save(body, button) {
+    if (saving || !alive()) return;
+    saving = button.disabled = true;
+    message.textContent = "";
+    try {
+      await api("POST", root + "/issues", body);
+      if (!alive()) return;
+      if (body.action === "add") {
+        label.value = "";
+        elements.value = "";
+      }
+      const updated = await api("GET", root + "/issues");
+      if (alive()) draw(updated.issues);
+    } catch (ex) {
+      if (alive()) message.textContent = ex.message;
+    } finally {
+      saving = button.disabled = false;
+    }
+  }
+  function row(issue, item) {
+    const target = { issue_id: issue.id, element: item.number };
+    const box = el("li", { class: "fact" },
+      el("strong", { text: item.label }), " · ", el("span", { class: item.gap ? "nosource" : "muted",
+        text: item.gap ? "Gap" : "Source linked" }));
+    for (const fact of item.links) {
+      const unlink = el("button", { type: "button", class: "btn quiet", text: "Unlink",
+        onclick: () => save({ ...target, action: "unlink", fact_id: fact.id }, unlink) });
+      box.append(el("p", { class: "fact-text", text: fact.text }),
+        el("p", { class: "fact-meta" }, LABEL_NAME[fact.status] || fact.status, " · ",
+          fact.sources.join(", ") || "No registered source", " · Linked by ", who(fact.linked_by), " ", unlink));
+    }
+    // Build the case's fact list only when someone opens a picker.
+    const chooser = el("div");
+    function openPicker() {
+      const linked = new Set(item.links.map((link) => link.id));
+      const available = facts.filter((f) => !linked.has(f.id));
+      if (!available.length) {
+        clear(chooser).append(el("p", { class: "muted", text: facts.length ? "All facts linked." : "Add a fact first." }));
+        return;
+      }
+      const choice = el("select", { required: true, "aria-label": "Fact for " + item.label },
+        el("option", { value: "", text: "Choose a fact…" }),
+        available.map((f) => el("option", { value: f.id, text: `${LABEL_NAME[f.status] || f.status} · ${f.text} (${f.id})` })));
+      const link = el("button", { class: "btn", type: "submit", text: "Save link" });
+      clear(chooser).append(el("form", { class: "form-panel", onsubmit: (e) => {
+        e.preventDefault();
+        if (choice.value) save({ ...target, action: "link", fact_id: choice.value }, link);
+      } }, choice, link));
+      choice.focus();
+    }
+    chooser.append(el("button", { type: "button", class: "btn quiet", text: "Link a fact", onclick: openPicker }));
+    box.append(chooser);
+    return box;
+  }
+  function draw(data) {
+    clear(list).append(...data.map((issue) => el("section", {},
+      el("h3", { text: `${issue.label} · ${issue.elements.length ? issue.gaps + (issue.gaps === 1 ? " gap" : " gaps") : "No elements defined"}` }),
+      el("ol", {}, issue.elements.map((item) => row(issue, item))))));
+  }
+  const add = el("button", { class: "btn", text: "Add issue", type: "submit" });
+  panel.append(el("a", { href: caseHref(c.id, "facts"), text: "All facts" }),
+    el("h2", { text: "Issue map" }),
+    el("p", { text: "A gap means no documented fact with a registered source is linked. Read each source yourself to decide what it supports." }),
+    message, list, el("section", {}, el("h3", { text: "Add an issue" }),
+      el("form", { class: "form-panel", onsubmit: (e) => {
+        e.preventDefault();
+        save({ action: "add", label: label.value, elements: elements.value.split("\n").map((s) => s.trim()).filter(Boolean) }, add);
+      } }, el("label", {}, "Issue", label), el("label", {}, "Elements, one per line", elements), add)));
+  draw(issues);
+}
+
 async function viewFacts(panel, c, alive) {
   const base = caseHref(c.id, "facts") + "/timeline";
   const [, , , , section, fact, ref, mode] = location.hash.split("/");
+  if (section === "issues") return viewIssues(panel, c, alive);
   if (section === "timeline") {
     if (fact || ref) return viewPassage(panel, c, alive, base, fact, ref, mode);
     return viewTimeline(panel, c, alive, base);
   }
-  panel.append(el("a", { href: base, text: "Timeline" }));
+  panel.append(el("a", { href: base, text: "Timeline" }), " · ",
+    el("a", { href: caseHref(c.id, "facts") + "/issues", text: "Issue map" }));
   const [{ facts }, { documents }] = await Promise.all([api("GET", `/cases/${c.id}/facts`), api("GET", `/cases/${c.id}/documents`)]);
   panel.append(el("section", {}, el("h2", { text: "Add a fact" }), factForm(c, documents, alive)));
   const list = el("ul", { class: "facts" });

@@ -52,6 +52,14 @@ CREATE TABLE IF NOT EXISTS issues (
   id TEXT PRIMARY KEY, label TEXT NOT NULL,
   elements_json TEXT DEFAULT '[]', status TEXT DEFAULT 'considered'
 );
+CREATE TABLE IF NOT EXISTS issue_element_links (
+  issue_id TEXT NOT NULL REFERENCES issues(id),
+  element_index INTEGER NOT NULL CHECK (element_index >= 0),
+  assertion_id TEXT NOT NULL REFERENCES assertions(id),
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (issue_id, element_index, assertion_id)
+);
 CREATE TABLE IF NOT EXISTS authorities (
   id TEXT PRIMARY KEY, citation TEXT NOT NULL,
   status TEXT DEFAULT 'unverified', checked_via TEXT, note TEXT,

@@ -11,6 +11,8 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Added
 
+- **Issue map.** Link facts to elements in the browser, CLI or MCP. See which
+  elements lack a documented fact with a registered source.
 - **Federal rule checks.** Check civil and evidence rule numbers and subdivisions offline
   in draft reviews, Hermes replies, the CLI and MCP. Each match links to Corpus.
 - **Facts and timeline.** Save an event, date range and quotes in the browser.

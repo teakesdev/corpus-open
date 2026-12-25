@@ -25,6 +25,16 @@ MATTER_DIR = os.environ.get("MATTER_DIR", os.getcwd())
 TOOLS = [
     {"name": "matter.status", "description": "Counts of documents by kind, assertions by label, open deadlines, unverified authorities.",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "matter.issue_map", "description": "List the elements a person defined for each issue, their linked facts and gaps. A gap has no linked documented fact with a registered source. Makes no legal assessment. Local and read-only.",
+     "inputSchema": {"type": "object", "properties": {"issue_id": {"type": "string"}}}},
+    {"name": "matter.issue_add", "description": "Add one issue and its ordered list of distinct elements as supplied by the user. Returns an issue ID. Local only.",
+     "inputSchema": {"type": "object", "required": ["label", "elements"],
+                     "properties": {"label": {"type": "string"}, "elements": {"type": "array", "minItems": 1,
+                                    "items": {"type": "string"}}, "directed_by": {"type": "string"}}}},
+    {"name": "matter.issue_link", "description": "Link an existing fact to a numbered element of an issue. Use matter.issue_map to find the number, starting at 1. No fact or document changes.",
+     "inputSchema": {"type": "object", "required": ["issue_id", "element", "fact_id"],
+                     "properties": {"issue_id": {"type": "string"}, "element": {"type": "integer", "minimum": 1},
+                                    "fact_id": {"type": "string"}, "directed_by": {"type": "string"}}}},
     {"name": "matter.fact_add", "description": "Register an assertion with an epistemic label and optional source refs ('rel_path@locator'). Refuses sources not present in the store. In a subcase, a source may be 'parent:<rel_path>@locator': resolved against the parent matter, re-hashed, refused if it escapes the parent or no longer matches; the document is referenced, never copied.",
      "inputSchema": {"type": "object", "required": ["text", "status"],
                      "properties": {"text": {"type": "string"}, "status": {"enum": ["DOCUMENTED FACT", "ALLEGATION", "INFERENCE", "HYPOTHESIS", "UNKNOWN"]},
@@ -307,6 +317,17 @@ def _research(name: str, args: dict):
 def call(name: str, args: dict):
     if name.startswith("matter.research_"):
         return _research(name, args)
+    if name in ("matter.issue_map", "matter.issue_add", "matter.issue_link"):
+        from matterkit import issues
+        if name == "matter.issue_map":
+            with contextlib.closing(store.connect_readonly(MATTER_DIR)) as conn:
+                return json.dumps(issues.map_(conn, args.get("issue_id")))
+        by = store.attribution("agent:mcp", args.get("directed_by"))
+        with contextlib.closing(store.connect_existing(MATTER_DIR)) as conn:
+            if name == "matter.issue_add":
+                return json.dumps({"id": issues.add(conn, args["label"], args["elements"], by)})
+            issues.link(conn, args["issue_id"], args["element"], args["fact_id"], by)
+            return json.dumps({"linked": True})
     if name == "matter.verify":
         abs_matter = os.path.abspath(MATTER_DIR)
         if not os.path.isdir(abs_matter):

@@ -399,13 +399,14 @@ outreach.
 
 Tools: `matter.status` · `matter.fact_add` · `matter.fact_list` ·
 `matter.fact_date` · `matter.timeline` ·
+`matter.issue_add` · `matter.issue_link` · `matter.issue_map` ·
 `matter.amend_add` · `matter.amend_list` ·
 `matter.witness_add` · `matter.witness_note` · `matter.witness_list` ·
 `matter.conduct_add` · `matter.conduct_list` · `matter.conduct_export` ·
 `matter.deadline_list` · `matter.deadline_update` · `matter.trigger_list` · `matter.trigger_fire` ·
 `matter.packet_render` · `matter.cite_extract` ·
 `matter.ingest_path` · `matter.verify` · `matter.hold_render` ·
-`matter.brief_check` · `matter.privacy_check` · `matter.rules_show` ·
+`matter.brief_check` · `matter.privacy_check` · `matter.rules_show` · `matter.rules_check` ·
 `matter.correspondence_list` · `matter.caselaw_status` · `matter.search` ·
 `matter.cite_lookup` · `matter.research_list` · `matter.research_leads` ·
 `matter.research_due` · `matter.research_where` · `matter.research_log` ·
@@ -1057,6 +1058,32 @@ known only by description. `add` and `set` take
 `--author agent:MODEL [--directed-by PERSON]` like `fact add`. The tables are
 added the first time a case is opened for writing; `list`, `show` and `export`
 open the store read-only and never write to it.
+
+## Issue map
+
+Open **Facts → Issue map** in the browser. Name an issue, put each element on
+its own line, then choose **Link a fact** beside an element. One fact can
+support several elements. Unlinking leaves the fact and its sources intact.
+
+The map shows a gap until you link a `DOCUMENTED FACT` with a registered source.
+An allegation, inference, hypothesis, unknown or unsourced entry remains visible
+and leaves the gap open. Check the cited material yourself. The map counts links
+and makes no judgment about relevance, accuracy or legal sufficiency.
+
+```sh
+python3 matter.py issue add ~/cases/my-case --label "Delivery" --element "Sent" --element "Received"
+python3 matter.py fact list ~/cases/my-case
+# Use the issue and fact IDs printed above. Element numbers start at 1.
+python3 matter.py issue link ~/cases/my-case i_ID 1 a_ID
+python3 matter.py issue map ~/cases/my-case
+python3 matter.py issue map ~/cases/my-case i_ID --gaps
+python3 matter.py issue unlink ~/cases/my-case i_ID 1 a_ID
+```
+
+MCP clients can use `matter.issue_add` with a label and elements, `matter.issue_link`
+with an issue ID, element number and fact ID, and `matter.issue_map` with an optional
+issue ID. The map reads the current case only. Each change records who made it.
+Use the browser or CLI to remove a link.
 
 ## Federal rule citations
 
