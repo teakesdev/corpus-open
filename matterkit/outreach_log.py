@@ -17,14 +17,15 @@ due 7 days after a contact that got no answer, at most one follow-up, and then t
 "no response". A declined or opted-out office is suppressed (the outreach_suppression table RFC 0003
 uses, whichever path recorded it) and is never due again.
 
-Logging needs no source: a person may log a call to an office a friend named. Recording an address
-does: an agent cannot record an email address or phone number at all (a person enters those), and
-drafting (outreach_mail) uses only an address a person entered or an import quoted from its source.
+Logging needs no source: an office can be added and logged with only a name. Writing to an address
+does: an agent cannot record an email address or phone number at all (a person enters those, with
+`add_contact` or later with `update_contact`), and an email is drafted only to an address with the
+page that publishes it on file (`email_problem` says why not).
 Agents may log what the person reports, labelled as agent work; withdrawing an attempt and changing
 the cadence are a person's.
 
-Additive tables only; no existing table or column changes meaning (one column, `phone`, is added to
-outreach_recipients). `board`, `thread`, `due`, `attempts` and `settings` also work on a store opened
+Additive tables only; no existing table or column changes meaning (columns are added to
+outreach_recipients and outreach_suppression). `board`, `thread`, `due`, `attempts` and `settings` also work on a store opened
 with `store.connect_readonly`, including one that predates these tables: they report nothing. No
 network access of any kind.
 """
@@ -113,7 +114,28 @@ CREATE TABLE IF NOT EXISTS outreach_settings (
   set_by TEXT NOT NULL,
   set_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS outreach_contact_changes (
+  id TEXT PRIMARY KEY,
+  recipient_id TEXT NOT NULL REFERENCES outreach_recipients(id),
+  field TEXT NOT NULL CHECK (field IN ('email','phone')),
+  old TEXT,
+  new TEXT,
+  source_url TEXT,
+  changed_by TEXT NOT NULL,
+  changed_at TEXT NOT NULL
+);
 """
+# Columns added to tables RFC 0002/0003 created.
+ADDED_COLUMNS = {
+    "outreach_recipients": (
+        "phone",
+        "created_by",         # who added an office by hand (RFC 0002/0003 rows have none)
+        "email_source_url",   # the page that publishes the address / number a person entered
+        "phone_source_url"),
+    "outreach_suppression": (
+        "origin",             # 'attempt': only logged attempts caused it, so withdrawing them lifts it
+        "prior_status"),      # the office's stage before the first of those attempts
+}
 TABLES = ("outreach_recipients", "outreach_attempts")
 
 EMAIL_RE = re.compile(r"^[^@\s<>\"',;:]+@[^@\s<>\"',;:]+\.[A-Za-z]{2,}$")
@@ -241,11 +263,11 @@ def _ensure(conn):
     write transaction starts, never inside one."""
     outreach._ensure(conn)
     conn.executescript(LOG_SCHEMA)
-    cols = [r[1] for r in conn.execute("PRAGMA table_info(outreach_recipients)")]
-    if "phone" not in cols:
-        conn.execute("ALTER TABLE outreach_recipients ADD COLUMN phone TEXT")
-    if "created_by" not in cols:  # who added an office by hand (RFC 0002/0003 rows have none)
-        conn.execute("ALTER TABLE outreach_recipients ADD COLUMN created_by TEXT")
+    for table, wanted in ADDED_COLUMNS.items():
+        cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+        for col in wanted:
+            if col not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
     conn.commit()
 
 
@@ -283,16 +305,62 @@ def _suppression_keys(row):
     return keys
 
 
+def _suppressing(conn, recipient_id):
+    """The outcomes of the office's active declines and opt-outs, as a set."""
+    if not _has(conn, "outreach_attempts"):
+        return set()
+    return {r[0] for r in conn.execute("SELECT DISTINCT outcome FROM outreach_attempts WHERE recipient_id=? AND "
+                                       "status='active' AND outcome IN ('declined','opted_out')", (recipient_id,))}
+
+
+def _strongest(reasons):
+    """An office that both declined and asked not to be contacted asked not to be contacted."""
+    return "opted_out" if "opted_out" in reasons else "declined" if reasons else None
+
+
+def _suppression_rows(conn, row):
+    if not _has(conn, "outreach_suppression"):
+        return []
+    keys = _suppression_keys(row)
+    return conn.execute("SELECT * FROM outreach_suppression WHERE key IN (%s) ORDER BY created_at"
+                        % ",".join("?" * len(keys)), keys).fetchall()
+
+
 def _suppression(conn, row):
     """'declined' / 'opted_out' when the office is suppressed by either path, else None."""
-    if _has(conn, "outreach_suppression"):
-        keys = _suppression_keys(row)
-        found = conn.execute("SELECT reason FROM outreach_suppression WHERE key IN (%s) ORDER BY created_at"
-                             % ",".join("?" * len(keys)), keys).fetchall()
-        if found:
-            return found[0][0] if found[0][0] in SUPPRESSING else "declined"
-    status = _col(row, "status")
-    return status if status in SUPPRESSING else None
+    reasons = {r["reason"] if r["reason"] in SUPPRESSING else "declined" for r in _suppression_rows(conn, row)}
+    if _col(row, "status") in SUPPRESSING:
+        reasons.add(row["status"])
+    return _strongest(reasons | _suppressing(conn, row["id"]))
+
+
+def _sync_suppression(conn, recipient_id):
+    """Make the office's suppression follow its active declines and opt-outs, inside the caller's
+    write transaction. A suppression some other path recorded (a batch reply, an import) is never
+    changed or lifted here: only the row this log wrote itself (origin 'attempt') is."""
+    row = _recipient(conn, recipient_id)
+    reason = _strongest(_suppressing(conn, row["id"]))
+    rows = _suppression_rows(conn, row)
+    own = next((r for r in rows if r["origin"] == "attempt" and r["recipient_id"] == row["id"]), None)
+    others = {r["reason"] for r in rows if own is None or r["key"] != own["key"]}
+    if own is None and row["status"] in SUPPRESSING:
+        others.add(row["status"])
+    if reason:
+        if own:
+            conn.execute("UPDATE outreach_suppression SET reason=? WHERE key=?", (reason, own["key"]))
+        elif not rows:
+            conn.execute("INSERT INTO outreach_suppression (key,reason,recipient_id,created_at,origin,prior_status)"
+                         " VALUES (?,?,?,?,?,?)",
+                         (_suppression_keys(row)[0], reason, row["id"], now_iso(), None if others else "attempt",
+                          None if others else row["status"]))
+        status = reason if not others else row["status"]
+    elif own:
+        conn.execute("DELETE FROM outreach_suppression WHERE key=?", (own["key"],))
+        status = _strongest(others) or own["prior_status"] or (
+            MANUAL_STAGE if "manual-entry" in _flags(row) else "candidate")
+    else:
+        return
+    conn.execute("UPDATE outreach_recipients SET status=? WHERE id=?", (status, row["id"]))
 
 
 def _attempt(row):
@@ -389,10 +457,12 @@ def set_setting(conn, key, value, by="human"):
 
 def add_contact(conn, *, name, org=None, email=None, phone=None, intake_url=None, source_url=None,
                 found_via=None, practice_area=None, jurisdiction=None, by="human"):
-    """Add an office to track contact with. Needs a source: `source_url` (an http(s) page saying why
-    this office) or `found_via` (how a person found it, e.g. "named by the bar referral line"); the
-    second is flagged self-asserted. `email` and `phone` may only be entered by a person, and are
-    flagged as such: an agent's address could be a guess. Refuses an email or intake page that is
+    """Add an office to track contact with. Only `name` is required: `source_url` (an http(s) page
+    about the office) or `found_via` (how a person found it, e.g. "named by the bar referral line")
+    says where it came from, and without a page the office is flagged self-asserted-source or
+    no-source. `email` and `phone` may only be entered by a person, and are flagged as such: an
+    agent's address could be a guess. `source_url` is also taken as the page that publishes them; an
+    email without one can be logged but not drafted to. Refuses an email or intake page that is
     already on another office. Starts as `tracked` (outside the RFC 0002 batch flow).
     Returns {"id", "name", "status", "flags"}."""
     by = _by(by)
@@ -402,12 +472,10 @@ def add_contact(conn, *, name, org=None, email=None, phone=None, intake_url=None
     jurisdiction = _line(jurisdiction, "jurisdiction")
     source_url = _http(source_url, "source_url")
     found_via = _line(found_via, "how you found them")
-    if not source_url and not found_via:
-        raise OutreachLogError("say where this office came from: a source page (http...) or how you found them")
     email, phone = _email(email), _phone(phone)
     if is_agent(by) and (email or phone):
         raise OutreachLogError("an agent cannot record an email address or phone number — a person enters those "
-                               "(`matter.py outreach add` or the browser UI)")
+                               "(`matter.py outreach add` or `edit`, or the browser UI)")
     intake = _http(intake_url, "intake_url")
     if intake:
         try:
@@ -418,7 +486,7 @@ def add_contact(conn, *, name, org=None, email=None, phone=None, intake_url=None
     if email or phone:
         flags.append("entered-by-person")
     if not source_url:
-        flags.append("self-asserted-source")
+        flags.append("self-asserted-source" if found_via else "no-source")
     rid = stable_id(intake) if intake else new_id("or_")
     _ensure(conn)
     with conn:
@@ -427,17 +495,97 @@ def add_contact(conn, *, name, org=None, email=None, phone=None, intake_url=None
                                    (rid, intake)).fetchall():
             raise OutreachLogError(f"that intake page is already on office {rid} — log attempts there")
         if email:
-            dup = conn.execute("SELECT id FROM outreach_recipients WHERE lower(email)=?", (email.lower(),)).fetchall()
-            if dup:
-                raise OutreachLogError(f"{email} is already on office {dup[0][0]} — log attempts there")
+            _refuse_taken(conn, email)
         conn.execute(
             "INSERT INTO outreach_recipients (id,name,org,jurisdiction,practice_area,intake_channel,intake_url,"
-            "match_reason,source_url,status,created_at,flags_json,email,phone,destination_type,created_by)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "match_reason,source_url,status,created_at,flags_json,email,phone,destination_type,created_by,"
+            "email_source_url,phone_source_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (rid, name, org, jurisdiction, practice_area, "entered by a person" if not is_agent(by) else "entered by an agent",
              intake or "", found_via or "added to track contact", source_url or "", MANUAL_STAGE, now_iso(),
-             json.dumps(flags), email, phone, "email" if email else "unknown", by))
+             json.dumps(flags), email, phone, "email" if email else "unknown", by,
+             source_url if email else None, source_url if phone else None))
     return {"id": rid, "name": name, "status": MANUAL_STAGE, "flags": flags, "created_by": by}
+
+
+def _refuse_taken(conn, email, except_id=None):
+    dup = conn.execute("SELECT id FROM outreach_recipients WHERE lower(email)=? AND id IS NOT ?",
+                       (email.lower(), except_id)).fetchall()
+    if dup:
+        raise OutreachLogError(f"{email} is already on office {dup[0][0]} — log attempts there")
+
+
+def update_contact(conn, recipient_id, *, email=None, phone=None, source_url=None, clear=(), by, today=None):
+    """Set, correct or clear (`clear`: "email", "phone") an office's email address and phone number,
+    keeping its id, history and where it came from. A person's act: an agent's address could be a
+    guess. `source_url` is the page that publishes what this call sets, or, given alone, the page
+    for what is already on file; a new address without one can be logged but not drafted to. Every
+    change keeps the old value, who and when in outreach_contact_changes. Returns the thread."""
+    by = _person_only(by, "changing an office's email address or phone number")
+    new = {k: v for k, v in (("email", _email(email)), ("phone", _phone(phone))) if v}
+    page = _http(source_url, "source_url")
+    clear = [_choice(k, ("email", "phone"), "field to clear") for k in clear]
+    if set(clear) & set(new):
+        raise OutreachLogError("set an address or clear it, not both")
+    if _recipient(conn, recipient_id) is None:
+        raise OutreachLogError(f"no office with id '{recipient_id}' in this case", kind="not-found")
+    _ensure(conn)
+    with conn:
+        _begin(conn)
+        row = _recipient(conn, recipient_id)
+        flags = _flags(row)
+        if not new and not clear and page:
+            new = {k: row[k] for k in ("email", "phone") if row[k]}
+        if "email" in new:
+            _refuse_taken(conn, new["email"], row["id"])
+        changes = [(k, v, page) for k, v in new.items()
+                   if v != row[k] or (page and page != _address_page(row, k))]
+        changes += [(k, None, None) for k in clear if row[k]]
+        if not changes:
+            raise OutreachLogError("nothing to change: give a new email address or phone number, or the page "
+                                   "(http...) that publishes the ones on file")
+        changed = {k for k, _, _ in changes}
+        sets = {}
+        for k in ("email", "phone"):  # an imported address keeps the page it was quoted from
+            if k not in changed and row[k] and not row[f"{k}_source_url"]:
+                sets[f"{k}_source_url"] = _address_page(row, k)
+        for k, value, src in changes:
+            sets |= {k: value, f"{k}_source_url": src}
+            conn.execute("INSERT INTO outreach_contact_changes (id,recipient_id,field,old,new,source_url,changed_by,"
+                         "changed_at) VALUES (?,?,?,?,?,?,?,?)",
+                         (new_id("oc_"), row["id"], k, row[k], value, src, by, now_iso()))
+        if "email" in changed:
+            sets["destination_type"] = "email" if sets["email"] else "unknown"
+        if new and "entered-by-person" not in flags:
+            flags.append("entered-by-person")
+        sets["flags_json"] = json.dumps(flags)
+        conn.execute("UPDATE outreach_recipients SET " + ", ".join(f"{k}=?" for k in sets) + " WHERE id=?",
+                     (*sets.values(), row["id"]))
+    return thread(conn, row["id"], today=today)
+
+
+def _address_page(row, field):
+    """The page that publishes the office's email address or phone number, or None. An address a
+    person entered counts only with the page they gave for it; an import's was quoted from its
+    source page (RFC 0003 refuses it otherwise)."""
+    if not _col(row, field):
+        return None
+    page = _col(row, f"{field}_source_url")
+    if page or "entered-by-person" in _flags(row):
+        return page
+    return _col(row, "source_url") or None
+
+
+def email_problem(row):
+    """Why no email may be drafted to this office, or None. RFC 0003's rule: a published address on
+    an office whose channel is email, never a directory's, a form's or a guessed one."""
+    if not _col(row, "email"):
+        return "has no email address on file"
+    kind = _col(row, "destination_type") or "unknown"
+    if kind != "email":
+        return f"takes inquiries another way (its listing is of type '{kind}'), so its address is not written to"
+    if not _address_page(row, "email"):
+        return "has an email address but no page on file that publishes it"
+    return None
 
 
 # -- logging and withdrawing attempts --
@@ -497,11 +645,7 @@ def _write_attempt(conn, recipient_id, f):
         (aid, row["id"], f["occurred"].isoformat(), f["channel"], f["direction"], f["outcome"],
          f["due"].isoformat() if f["due"] else None, f["note"], f["source"], f["mail_ref"], f["by"], when))
     if f["outcome"] in SUPPRESSING:
-        key = _suppression_keys(row)[0]
-        old = conn.execute("SELECT created_at FROM outreach_suppression WHERE key=?", (key,)).fetchall()
-        conn.execute("INSERT OR REPLACE INTO outreach_suppression (key,reason,recipient_id,created_at)"
-                     " VALUES (?,?,?,?)", (key, f["outcome"], row["id"], old[0][0] if old else when))
-        conn.execute("UPDATE outreach_recipients SET status=? WHERE id=?", (f["outcome"], row["id"]))
+        _sync_suppression(conn, row["id"])
     out = _attempt(conn.execute("SELECT * FROM outreach_attempts WHERE id=?", (aid,)).fetchone())
     return out, _warning(suppressed)
 
@@ -529,10 +673,10 @@ def log_attempt(conn, recipient_id, *, channel, outcome, occurred_on=None, direc
 
 def withdraw(conn, attempt_id, *, reason, by):
     """Mark an attempt withdrawn (logged by mistake). A person's decision; a reason is required. The
-    row stays, with who, when and why. Withdrawing the decline or opt-out that suppressed an office
-    lifts the suppression only when no other active attempt or batch reply still says so and the
-    suppression was recorded by this attempt or after it (an older decline is left alone). Returns
-    the withdrawn attempt."""
+    row stays, with who, when and why. Withdrawing a decline or opt-out lifts
+    the suppression, and puts the office's earlier stage back, once no active attempt says so any
+    more; one recorded another way (a batch reply, an import) is left alone. Returns the withdrawn
+    attempt."""
     by = _person_only(by, "withdrawing an attempt")
     reason = _line(reason, "reason", required=True)
     if not isinstance(attempt_id, str) or not attempt_id.strip() or not _has(conn, "outreach_attempts"):
@@ -549,28 +693,8 @@ def withdraw(conn, attempt_id, *, reason, by):
         conn.execute("UPDATE outreach_attempts SET status='withdrawn', withdrawn_by=?, withdrawn_at=?, "
                      "withdrawn_reason=? WHERE id=? AND status='active'", (by, now_iso(), reason, a["id"]))
         if a["outcome"] in SUPPRESSING:
-            _maybe_lift(conn, a)
+            _sync_suppression(conn, a["recipient_id"])
         return _attempt(conn.execute("SELECT * FROM outreach_attempts WHERE id=?", (a["id"],)).fetchone())
-
-
-def _maybe_lift(conn, a):
-    rid = a["recipient_id"]
-    still = conn.execute("SELECT 1 FROM outreach_attempts WHERE recipient_id=? AND status='active' AND outcome IN "
-                         "('declined','opted_out')", (rid,)).fetchall()
-    if not still and _has(conn, "outreach_batch_items"):
-        still = conn.execute("SELECT 1 FROM outreach_batch_items WHERE recipient_id=? AND response_state IN "
-                             "('declined','opted_out')", (rid,)).fetchall()
-    row = _recipient(conn, rid)
-    if still or row is None:
-        return
-    keys = _suppression_keys(row)
-    lifted = conn.execute("DELETE FROM outreach_suppression WHERE recipient_id=? AND created_at>=? AND key IN (%s)"
-                          % ",".join("?" * len(keys)), (rid, a["created_at"], *keys)).rowcount
-    if lifted and not conn.execute("SELECT 1 FROM outreach_suppression WHERE key IN (%s)"
-                                   % ",".join("?" * len(keys)), keys).fetchall():
-        if row["status"] in SUPPRESSING:
-            back = MANUAL_STAGE if "manual-entry" in _flags(row) else "candidate"
-            conn.execute("UPDATE outreach_recipients SET status=? WHERE id=?", (back, rid))
 
 
 # -- working out where each office stands --
@@ -580,24 +704,34 @@ def _office(row):
             "phone": _col(row, "phone"), "intake_url": _col(row, "intake_url") or None,
             "source_url": _col(row, "source_url") or None, "found_via": _col(row, "match_reason"),
             "stage": _col(row, "status"), "destination_type": _col(row, "destination_type") or "unknown",
-            "flags": _flags(row), "added_by": _col(row, "created_by")}
+            "flags": _flags(row), "added_by": _col(row, "created_by"),
+            "email_source_url": _address_page(row, "email"), "phone_source_url": _address_page(row, "phone"),
+            "email_problem": email_problem(row)}
 
 
-def _state(acts, suppressed, conf, today):
-    """(state, next_on, action, due, follow_ups_left) from active attempts, oldest first."""
+# Replies recorded with the RFC 0002 `respond` command, for an office with no logged attempt:
+# (state, action). They have no date, so they are shown but never come due.
+BATCH_REPLIES = {"consultation": ("your_move", "schedule the consultation, or log how it went"),
+                 "conflict_check": ("conflict_check", "ask whether the conflict check is done"),
+                 "follow_up": ("your_move", "get back to them, then log it")}
+
+
+def _state(acts, suppressed, conf, today, stage=None):
+    """(state, next_on, action, due, follow_ups_left) from active attempts, oldest first. `stage` is
+    the recipient's RFC 0002/0003 status, which matters only while nothing is logged."""
+    final = [a["outcome"] for a in acts if a["outcome"] == "retained" or a["outcome"] in SUPPRESSING]
+    if final and final[-1] == "retained":  # agreed, even after an earlier no
+        return "retained", None, None, False, None
     if suppressed:
         return suppressed, None, None, False, None
-    if any(a["outcome"] == "retained" for a in acts):
-        return "retained", None, None, False, None
     if not acts:
-        return "not_contacted", None, None, False, None
+        state, action = BATCH_REPLIES.get(stage, ("not_contacted", None))
+        return state, None, action, False, None
     last = acts[-1]
     o = last["outcome"]
     occurred = date.fromisoformat(last["occurred_on"])
     promised = date.fromisoformat(last["due_on"]) if last["due_on"] else None
     cadence = timedelta(days=conf["follow_up_days"])
-    if o in SUPPRESSING:  # recorded before a suppression table existed; still closed
-        return o, None, None, False, None
     if o == "referred_elsewhere":
         return o, None, None, False, None
     if o in ON_YOU:
@@ -633,7 +767,7 @@ def _state(acts, suppressed, conf, today):
 
 def _thread(conn, row, conf, today, acts=None):
     acts = attempts(conn, row["id"]) if acts is None else acts
-    state, next_on, action, due, left = _state(acts, _suppression(conn, row), conf, today)
+    state, next_on, action, due, left = _state(acts, _suppression(conn, row), conf, today, _col(row, "status"))
     overdue = (today - date.fromisoformat(next_on)).days if due and next_on and date.fromisoformat(next_on) < today else 0
     return _office(row) | {
         "state": state, "state_label": STATE_LABELS[state], "closed": state in CLOSED_STATES,

@@ -1,7 +1,7 @@
 """Lawyer outreach for agents: one set of operations behind MCP's `matter.outreach_*` tools and
 Hermes's `matter_outreach_*` tools, so both behave the same.
 
-An agent may read the board, see what is due, add an office it can name a source for, record an
+An agent may read the board, see what is due, add an office (saying where it was found), record an
 attempt the person reports, and produce the efforts list. Every entry it makes is labelled as an
 agent's (`created_by` must be `agent:<model>`), so the court list says "logged by an assistant at
 your direction" and never passes agent work off as the person's. An agent cannot enter an email
@@ -24,8 +24,9 @@ DESCRIPTIONS = {
             "not to be contacted, retained), next date and action, and its last attempt. recipient_id returns one "
             "office with every attempt and its notes. state filters the board: one state, or open, closed or due. "
             "Read-only.",
-    "add": "Add a lawyer or legal organization to track: a name and where it was found (source_url, the page that "
-           "lists them, or found_via, e.g. 'a friend's referral'); org and intake_url are optional. Agents cannot "
+    "add": "Add a lawyer or legal organization to track: a name, and where it was found when known (source_url, the "
+           "page that lists them, or found_via, e.g. 'a friend's referral'); org and intake_url are optional. Never "
+           "make up a source. Agents cannot "
            "enter an email address or phone number: a person adds those, so a draft never goes to a guessed "
            "address. Refuses a duplicate. Returns the office with its id. Sends nothing.",
     "log": "Record one contact attempt with a tracked office, as the person reported it. channel: email, phone, "
@@ -106,7 +107,7 @@ def list_(conn, args):
 def add(conn, args, by):
     if args.get("email") or args.get("phone"):
         raise ol.OutreachLogError("an agent cannot enter an email address or phone number; the person adds it with "
-                                  "`matter.py outreach add` (or the browser UI), so a draft never goes to a guessed "
+                                  "`matter.py outreach edit` (or the browser UI), so a draft never goes to a guessed "
                                   "address")
     return ol.add_contact(conn, name=args.get("name"), org=args.get("org"), intake_url=args.get("intake_url"),
                           source_url=args.get("source_url"), found_via=args.get("found_via"), by=by)

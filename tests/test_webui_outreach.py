@@ -92,7 +92,8 @@ class OutreachRoutes(ServerCase):
         self.assertEqual(self.ok("GET", self.case_path("Beta Matter", "/outreach"))["board"], [])
 
     def test_refusals(self):
-        self.assertIn("where this office came from", self.refused("POST", self.base + "/offices", {"name": "No Source"}))
+        self.assertIn("name is missing", self.refused("POST", self.base + "/offices", {"found_via": "x"}))
+        self.assertIn("no-source", self.ok("POST", self.base + "/offices", {"name": "No Source"})["office"]["flags"])
         office = self.add(email="avery@example.org")
         self.assertIn("already on office", self.refused("POST", self.base + "/offices",
                                                         {"name": "Again", "found_via": "x", "email": "avery@example.org"}))
@@ -143,6 +144,25 @@ class OutreachRoutes(ServerCase):
         self.refused("GET", script + "?kind=fax")
         self.ok("POST", self.base + f"/offices/{office['id']}/attempts", {"channel": "phone", "outcome": "declined"})
         self.assertIn("declined", self.refused("GET", script + "?kind=email"))
+
+    def test_a_safety_refusal_says_why(self):
+        office = self.add(email="avery@example.org")
+        self.ok("POST", self.base + "/settings", {"posture": POSTURE | {"issue_general": "see attached exhibit 4"}})
+        for kind in ("email", "call", "voicemail"):
+            self.assertIn("draft refused", self.refused("GET", self.base + f"/offices/{office['id']}/script?kind={kind}"))
+
+    def test_edit_an_offices_address(self):
+        office = self.add(source_url="", found_via="a friend's referral")
+        path = self.base + f"/offices/{office['id']}/contact"
+        got = self.ok("POST", path, {"email": "avery@example.org"})["office"]
+        self.assertEqual((got["id"], got["email"]), (office["id"], "avery@example.org"))
+        self.assertIn("no page on file", got["email_problem"])
+        got = self.ok("POST", path, {"email": "avery@example.org", "source_url": "https://example.org/avery"})["office"]
+        self.assertIsNone(got["email_problem"])
+        got = self.ok("POST", path, {"email": "", "phone": "555 010 0100"})["office"]
+        self.assertEqual((got["email"], got["phone"]), (None, "555 010 0100"))  # an emptied field clears it
+        self.assertIn("nothing to change", self.refused("POST", path, {"phone": "555 010 0100"}))
+        self.refused("POST", self.base + "/offices/or_000000000000/contact", {"phone": "555 010 0100"}, status=404)
 
     def test_review_a_reply_once(self):
         office = self.add(email="avery@example.org")

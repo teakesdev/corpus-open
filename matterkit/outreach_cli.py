@@ -2,7 +2,7 @@
 
 The RFC 0002/0003 subcommands (seed-demo, draft, manifest, send, respond, ledger, import, shortlist,
 candidates) keep every flag they had and still run matter.py's cmd_outreach. The attempt-log
-subcommands (add, log, withdraw, board, due, thread, script, posture, set) run here and call
+subcommands (add, edit, log, withdraw, board, due, thread, script, posture, set) run here and call
 outreach_log / outreach_compose, the same functions the MCP server and the web UI call.
 """
 import os
@@ -71,16 +71,29 @@ def register(sub, legacy_fn):
     c.add_argument("case_dir")
     c.add_argument("--name", required=True, help="the lawyer's or office's name")
     c.add_argument("--org", help="firm or organization")
-    c.add_argument("--email", help="an address you have for them (a person enters this; agents cannot)")
+    c.add_argument("--email", help="their address (a person enters this; agents cannot). Drafting to it "
+                                     "needs --source-url, the page that publishes it")
     c.add_argument("--phone", help="a phone number you have for them (a person enters this; agents cannot)")
     c.add_argument("--intake-url", dest="intake_url", help="their published intake or contact page (http...)")
-    c.add_argument("--source-url", dest="source_url", help="the page that shows why this office (http...)")
+    c.add_argument("--source-url", dest="source_url", help="the page about them that also publishes the address "
+                                                           "or number you give (http...)")
     c.add_argument("--found-via", dest="found_via", help="how you found them when there is no page, "
                                                          "e.g. 'named by the bar referral line'")
     c.add_argument("--practice-area", dest="practice_area")
     c.add_argument("--jurisdiction")
     _author_flags(c)
     c.set_defaults(fn=cmd_add)
+
+    c = commands.add_parser("edit", help="Set, correct or clear an office's email address or phone number")
+    c.add_argument("case_dir")
+    c.add_argument("recipient_id", help="the or_... id from `outreach board`")
+    c.add_argument("--email", help="their address (a person enters this; agents cannot)")
+    c.add_argument("--phone", help="their phone number (a person enters this; agents cannot)")
+    c.add_argument("--source-url", dest="source_url", help="the page that publishes it (http...); alone, the page for "
+                                                           "what is already on file. A draft needs it")
+    c.add_argument("--clear", action="append", default=[], choices=("email", "phone"), help="remove one")
+    _author_flags(c)
+    c.set_defaults(fn=cmd_edit)
 
     c = commands.add_parser("log", help="Record one attempt to reach an office, or their answer")
     c.add_argument("case_dir")
@@ -157,6 +170,8 @@ def register(sub, legacy_fn):
                                           "Never sends: you press send in your mail program")
     c.add_argument("case_dir")
     c.add_argument("recipient_id")
+    c.add_argument("--retry", action="store_true", help="save again a draft whose first save never finished (look in "
+                                                        "your Drafts folder first)")
     _as_of(c)
     _author_flags(c)
     c.set_defaults(fn=cmd_email)
@@ -238,6 +253,8 @@ def _next(t):
         return f"{t['action']} — {'due ' if t['due'] else ''}{t['next_on']}"
     if t["next_on"]:
         return f"until {t['next_on']}"
+    if t["action"]:
+        return t["action"]
     return ""
 
 
@@ -301,6 +318,21 @@ def cmd_add(args):
     except ol.OutreachLogError as e:
         sys.exit(f"refused: {e}")
     print(f"{r['id']}  {r['name']} added ({', '.join(r['flags'])})")
+
+
+def cmd_edit(args):
+    conn = _rw(args)
+    try:
+        t = ol.update_contact(conn, args.recipient_id, email=args.email, phone=args.phone, source_url=args.source_url,
+                              clear=args.clear, by=_by(args))
+    except ol.OutreachLogError as e:
+        sys.exit(f"refused: {e}")
+    print(f"{t['id']}  {_who(t)}")
+    for k in ("email", "phone"):
+        if t[k]:
+            print(f"  {k}: {t[k]}" + (f" (from {t[k + '_source_url']})" if t[f"{k}_source_url"] else ""))
+    if t["email"] and t["email_problem"]:
+        print(f"note: an email can't be drafted to them yet: the office {t['email_problem']}")
 
 
 def cmd_log(args):
@@ -403,7 +435,7 @@ def cmd_email(args):
     from . import outreach_mail as om
     conn, today = _rw(args), _today(args)
     try:
-        r = om.save_draft(conn, args.case_dir, args.recipient_id, by=_by(args), today=today)
+        r = om.save_draft(conn, args.case_dir, args.recipient_id, by=_by(args), today=today, retry=args.retry)
     except ol.OutreachLogError as e:
         sys.exit(f"refused: {e}")
     again = " (already saved earlier today; nothing new was saved)" if r["already"] else ""
@@ -456,6 +488,9 @@ def cmd_mail(args):
     print(f"searched {r['searched']} time{'s' if r['searched'] != 1 else ''}: {r['sent_logged']} sent message"
           f"{'s' if r['sent_logged'] != 1 else ''} logged, {r['sent_linked']} matched to attempts you logged, "
           f"{r['replies']} new repl{'ies' if r['replies'] != 1 else 'y'} to review")
+    if r["incomplete"]:
+        print(f"INCOMPLETE: {r['incomplete']} search{'es' if r['incomplete'] != 1 else ''} had more messages than one "
+              "check reads, so some may be missing. Log those yourself.")
     if r["replies"]:
         print("Review them: matter.py outreach review CASE")
 

@@ -6,6 +6,11 @@ order: date, office, method, outcome category, and how it is known (found in you
 reply in your mailbox, logged by you, or logged by an assistant at your direction). `declaration=True`
 adds an unsigned declaration shell under 28 U.S.C. § 1746 for the person to check, edit and sign.
 
+An office's result comes from what the log says happened, not from where it stands on the board: its
+last answer, or that none came. An offer is an answer; a follow-up is claimed only when one is
+logged on a later day; an office that only ever contacted the person is not one they contacted; and
+a logged agreement to represent is never left out, even when a decline came before or after it.
+
 Left out by construction, because they could hurt the person or say more than the list needs: notes,
 message text, an office's stated reasons or view of the case, addresses and phone numbers, withdrawn
 attempts, RFC 0002 `nosend` simulations and drafts that were never sent (neither is an attempt).
@@ -24,10 +29,22 @@ OUTCOME = {"no_answer": "No answer", "left_message": "Left a message", "awaiting
            "consult_offered": "Offered a consultation", "consult_scheduled": "Consultation scheduled",
            "conflict_check": "Conflict check", "referred_elsewhere": "Referred elsewhere", "declined": "Declined",
            "retained": "Agreed to represent", "opted_out": "Asked not to be contacted"}
-RESULT = {"waiting": "No reply yet", "your_move": "Pending", "consult_scheduled": "Consultation scheduled",
-          "conflict_check": "Conflict check pending", "no_response": "No response after follow-up",
-          "referred_elsewhere": "Referred elsewhere", "declined": "Declined", "opted_out": "Declined",
-          "retained": "Agreed to represent"}
+# result: (what the table says, what the declaration says after a count of 1, and of more)
+RESULTS = {
+    "declined": ("Declined", "declined", "declined"),
+    "opted_out": ("Asked not to be contacted", "asked me not to contact them again", "asked me not to contact them again"),
+    "no_response_after_follow_up": ("No response after follow-up", "did not respond after a follow-up",
+                                    "did not respond after a follow-up"),
+    "no_response": ("No response", "did not respond", "did not respond"),
+    "referred_elsewhere": ("Referred elsewhere", "referred me elsewhere", "referred me elsewhere"),
+    "consult_offered": ("Offered a consultation", "offered a consultation", "offered a consultation"),
+    "consult_scheduled": ("Scheduled a consultation", "scheduled a consultation", "scheduled a consultation"),
+    "conflict_check": ("Conflict check", "said it would check for conflicts", "said they would check for conflicts"),
+    "needs_info": ("Asked for more information", "asked for more information", "asked for more information"),
+    "call_back": ("Asked for a call or message back", "asked me to call or write back", "asked me to call or write back"),
+    "waiting": ("No reply yet", "has not yet answered", "have not yet answered"),
+    "retained": ("Agreed to represent", "agreed to represent me", "agreed to represent me"),
+}
 NOTICE = ("Prepared from this case's outreach log. Each attempt is listed with how it is known. Notes, message "
           "text and offices' reasons are not included. Check every row before you rely on it.")
 
@@ -41,26 +58,49 @@ def _who(t):
     return f"{t['name']} ({t['org']})" if t.get("org") and t["org"].lower() not in t["name"].lower() else t["name"]
 
 
+def _result(t):
+    """A RESULTS key for an office with at least one active attempt."""
+    if t["state"] == "retained":
+        return "retained"
+    answers = [a["outcome"] for a in t["attempts"] if a["outcome"] not in ol.NO_RESPONSE]
+    if answers:
+        return answers[-1]
+    if t["state"] in ol.SUPPRESSING:  # a reply recorded in the RFC 0002 batch flow, not in this log
+        return t["state"]
+    if t["state"] != "no_response":
+        return "waiting"
+    days = {a["occurred_on"] for a in t["attempts"]}
+    return "no_response_after_follow_up" if len(days) > 1 else "no_response"
+
+
 def collect(conn, today=None):
-    """{"offices": [...], "attempts": [...], "counts": {...}}: offices with at least one active attempt."""
+    """{"offices": [...], "attempts": [...], "counts": {...}}: offices with at least one active
+    attempt. `counts`: "offices" and "attempts" in all; "contacted" offices the person contacted, by
+    "contacts" attempts of theirs; "results" of those offices; "inbound_only" offices that only
+    contacted them; "agreed" offices with any logged agreement to represent."""
     offices, rows = [], []
     for t in ol.board(conn, today=today):
         if not t["attempts"]:
             continue
-        offices.append({"office": _who(t), "first": t["attempts"][0]["occurred_on"], "attempts": len(t["attempts"]),
-                        "result": RESULT.get(t["state"], t["state_label"]), "state": t["state"]})
+        mine = [a for a in t["attempts"] if a["direction"] == "out"]
+        offices.append({"office": _who(t), "first": t["attempts"][0]["occurred_on"], "contacts": len(mine),
+                        "from_them": len(t["attempts"]) - len(mine), "result": _result(t), "state": t["state"],
+                        "agreed": any(a["outcome"] == "retained" for a in t["attempts"])})
         for a in t["attempts"]:
-            rows.append({"date": a["occurred_on"], "office": _who(t), "method": _method(a),
+            rows.append({"date": a["occurred_on"], "office": _who(t), "method": _method(a), "direction": a["direction"],
                          "outcome": OUTCOME[a["outcome"]], "known": KNOWN[a["source"]]})
     offices.sort(key=lambda o: (o["first"], o["office"]))
     rows.sort(key=lambda r: (r["date"], r["office"]))
-    states = [o["state"] for o in offices]
-    counts = {"offices": len(offices), "attempts": len(rows),
-              "declined": sum(s in ("declined", "opted_out") for s in states),
-              "no_response": states.count("no_response"), "referred": states.count("referred_elsewhere"),
-              "retained": states.count("retained"),
-              "pending": sum(s in ("waiting", "your_move", "consult_scheduled", "conflict_check") for s in states)}
+    contacted = [o for o in offices if o["contacts"]]
+    counts = {"offices": len(offices), "attempts": len(rows), "contacted": len(contacted),
+              "contacts": sum(o["contacts"] for o in offices), "from_them": sum(o["from_them"] for o in offices),
+              "inbound_only": len(offices) - len(contacted), "agreed": sum(o["agreed"] for o in offices),
+              "results": {k: n for k in RESULTS if (n := sum(o["result"] == k for o in contacted))}}
     return {"offices": offices, "attempts": rows, "counts": counts}
+
+
+def _offices(n):
+    return f"{n} attorney or legal organization" if n == 1 else f"{n} attorneys or legal organizations"
 
 
 def _md_cell(text):
@@ -72,11 +112,15 @@ def markdown(data, today):
     out = ["# Efforts to obtain counsel", "", f"As of {today.isoformat()}. {NOTICE}", ""]
     if not data["offices"]:
         return "\n".join(out + ["No contact attempts are logged.", ""])
-    out += [f"{c['offices']} attorneys or legal organizations contacted, {c['attempts']} attempts in all. "
-            f"Declined: {c['declined']}. No response after follow-up: {c['no_response']}. Referred elsewhere: "
-            f"{c['referred']}. Still pending: {c['pending']}. Agreed to represent: {c['retained']}.", "",
-            "## By office", "", "| Office | First contact | Attempts | Result |", "|---|---|---|---|"]
-    out += [f"| {_md_cell(o['office'])} | {o['first']} | {o['attempts']} | {o['result']} |" for o in data["offices"]]
+    total = (f"{_offices(c['contacted'])} contacted or tried, with {c['contacts']} contact"
+             f"{'' if c['contacts'] == 1 else 's'} by you and {c['from_them']} from them.")
+    if c["inbound_only"]:
+        total += f" {c['inbound_only']} of the offices below only contacted you."
+    if c["results"]:
+        total += " Of those you contacted: " + ", ".join(f"{RESULTS[k][0].lower()} {n}" for k, n in c["results"].items()) + "."
+    out += [total, "", "## By office", "", "| Office | First contact | By you | From them | Result |", "|---|---|---|---|---|"]
+    out += [f"| {_md_cell(o['office'])} | {o['first']} | {o['contacts']} | {o['from_them']} | {RESULTS[o['result']][0]} |"
+            for o in data["offices"]]
     out += ["", "## Every attempt", "", "| Date | Office | Method | Outcome | How it is known |", "|---|---|---|---|---|"]
     out += [f"| {r['date']} | {_md_cell(r['office'])} | {r['method']} | {r['outcome']} | {r['known']} |"
             for r in data["attempts"]]
@@ -99,31 +143,34 @@ def to_csv(data):
 
 
 def declaration(data, posture):
-    """An unsigned declaration shell. Every statement in it comes from the counts above; the person
-    checks and edits it before signing. Says no attorney has agreed only when none has."""
+    """An unsigned declaration shell. Every statement in it comes from logged events (collect); the
+    person checks and edits it before signing. Says no attorney has agreed only when no active entry
+    says one did."""
     c = data["counts"]
     name = posture.get("sender_name") or "[YOUR NAME]"
     role = posture.get("role") or "[a party]"
     if not data["offices"]:
         return ""
-    first, last = data["attempts"][0]["date"], data["attempts"][-1]["date"]
-    paras = [
-        f"I am {role} in this case. I make this declaration from personal knowledge.",
-        f"Between {first} and {last}, I contacted {c['offices']} attorneys or legal organizations "
-        f"({c['attempts']} attempts in all) to ask about representing me in this case. Each one is listed in the "
-        "attached table, with the date, how I contacted them and the result.",
-    ]
-    parts = [text for n, text in ((c["declined"], f"{c['declined']} declined"),
-                                  (c["no_response"], f"{c['no_response']} did not respond after a follow-up"),
-                                  (c["referred"], f"{c['referred']} referred me elsewhere"),
-                                  (c["pending"], f"{c['pending']} {'has' if c['pending'] == 1 else 'have'} not yet "
-                                                 "given an answer")) if n]
-    if parts:
-        joined = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
-        paras.append(f"Of those, {joined}.")
-    if c["retained"]:
-        paras.append("[CHECK: the log shows an attorney who agreed to represent you. Describe that here, or "
-                     "do not use this declaration.]")
+    paras = [f"I am {role} in this case. I make this declaration from personal knowledge."]
+    dates = [r["date"] for r in data["attempts"] if r["direction"] == "out"]
+    if dates:
+        when = f"On {dates[0]}" if dates[0] == dates[-1] else f"Between {dates[0]} and {dates[-1]}"
+        paras.append(f"{when}, I contacted or tried to contact {_offices(c['contacted'])} ({c['contacts']} contact"
+                     f"{'' if c['contacts'] == 1 else 's'} in all) to ask about representing me in this case. Each one is "
+                     "listed in the attached table, with the date, how I contacted them and the result.")
+        parts = [f"{n} {RESULTS[k][1 if n == 1 else 2]}" for k, n in c["results"].items() if k != "retained"]
+        if parts:
+            joined = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+            paras.append(f"Of those I contacted or tried to contact, {joined}.")
+    else:
+        paras.append("[CHECK: the log shows no contact you made, only offices that contacted you. Log your own "
+                     "contacts first, or do not use this declaration.]")
+    if c["inbound_only"]:
+        more = "In addition, " if dates else ""
+        paras.append(f"{more}{_offices(c['inbound_only'])} contacted me.")
+    if c["agreed"]:
+        paras.append("[CHECK: the log shows an attorney who agreed to represent you. Describe that here, with what "
+                     "happened since, or do not use this declaration.]")
     else:
         paras.append("As of the date below, no attorney has agreed to represent me.")
     out = ["UNSIGNED DRAFT — read every statement and change anything that is not exactly right before you sign.",

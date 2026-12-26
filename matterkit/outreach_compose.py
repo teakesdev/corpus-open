@@ -6,8 +6,7 @@ Corpus marketing). Messages say only where the case stands and what help is want
 never evidence. Nothing here sends, saves or reads mail; outreach_mail does that with what this
 returns. No network access, and no writes: everything here reads the store.
 
-An email needs an address: one a person entered or one an import quoted from its source page
-(outreach_log.add_contact and discovery refuse anything else). A follow-up is written only while the
+An email needs an address with the page that publishes it on file (outreach_log.email_problem). A follow-up is written only while the
 office is waiting with a follow-up left, and never to a declined or opted-out office.
 """
 from datetime import date
@@ -63,7 +62,10 @@ def _office(conn, recipient_id, today):
 
 
 def _checked(subject, body):
-    outreach.refuse_if_unsafe(subject, body)
+    try:
+        outreach.refuse_if_unsafe(subject, body)
+    except ValueError as e:
+        raise OutreachLogError(f"{e} — change what `outreach posture` says about the case") from None
     return subject, body
 
 
@@ -122,9 +124,10 @@ def next_email(conn, recipient_id, today=None):
 
 
 def _email(t, kind, subject, body):
-    if not t["email"]:
-        raise OutreachLogError(f"{t['name']} has no email address on file — a person adds one with "
-                               "`matter.py outreach add` (or call, using `outreach script`)")
+    if t["email_problem"]:
+        raise OutreachLogError(f"{t['name']} {t['email_problem']} — a person adds an address and the page that "
+                               f"publishes it with `matter.py outreach edit CASE {t['id']} --email ... "
+                               "--source-url ...` (or call, using `outreach script`)")
     return {"kind": kind, "recipient_id": t["id"], "to": t["email"], "name": t["name"], "subject": subject,
             "body": body}
 
@@ -134,7 +137,8 @@ def call_script(conn, recipient_id, today=None, log_hint=True):
     adds the `matter.py outreach log` line; the browser UI has its own form and leaves it off."""
     t = _office(conn, recipient_id, today or date.today())
     p = posture(conn)
-    text = (f"Calling {t['name']}" + (f" at {t['phone']}" if t["phone"] else "") + "\n\n"
+    unsourced = "" if t["phone_source_url"] else " (check the number: no page on file publishes it)"
+    text = (f"Calling {t['name']}" + (f" at {t['phone']}{unsourced}" if t["phone"] else "") + "\n\n"
             f"\"Hello, my name is {p['sender_name']}. I'm {p['role']} in a matter before the {p['court_phrase']}, "
             f"involving {p['issue_general']}. I'm calling to ask whether your office takes this kind of case or "
             f"offers consultations. I'm looking for {p['representation']}.{_deadline(p)} Could you tell me your "
@@ -145,7 +149,7 @@ def call_script(conn, recipient_id, today=None, log_hint=True):
         text += (f"\nAfterwards, log it: matter.py outreach log CASE {t['id']} --channel phone --outcome "
                  "<no_answer|left_message|call_back|needs_info|consult_offered|consult_scheduled|conflict_check|"
                  "referred_elsewhere|declined>\n")
-    outreach.refuse_if_unsafe("", text)
+    _checked("", text)
     return {"kind": "call", "recipient_id": t["id"], "name": t["name"], "text": text}
 
 
@@ -162,5 +166,5 @@ def voicemail_script(conn, recipient_id, today=None, log_hint=True):
             f"{p['callback_phone']}. Thank you.\"\n")
     if log_hint:
         text += f"\nAfterwards, log it: matter.py outreach log CASE {t['id']} --channel voicemail --outcome left_message\n"
-    outreach.refuse_if_unsafe("", text)
+    _checked("", text)
     return {"kind": "voicemail", "recipient_id": t["id"], "name": t["name"], "text": text}

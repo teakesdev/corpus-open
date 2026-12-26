@@ -33,7 +33,10 @@ STALE_AFTER = timedelta(days=90)
 CONTACT_STATES = {
     "shortlisted", "simulated", "declined", "consultation",
     "conflict_check", "follow_up", "opted_out",
+    "tracked",  # added by hand to track contact with (outreach_log.MANUAL_STAGE)
 }
+# Flags that say a person made or changed the record; a reimport never drops them.
+KEPT_FLAGS = ("manual-entry", "entered-by-person", "self-asserted-source", "no-source")
 SUPPRESSED = {"declined", "opted_out"}
 
 
@@ -202,7 +205,8 @@ def _import_one(conn, cand: dict, seen_in_brief: dict):
     existing = conn.execute(
         "SELECT * FROM outreach_recipients WHERE id=?", (rid,)).fetchone()
     if existing:
-        # never reset suppression or contact history
+        # never reset suppression, contact history or who entered what
+        flags = [f for f in json.loads(existing["flags_json"] or "[]") if f in KEPT_FLAGS] + flags
         if existing["status"] in SUPPRESSED or suppressed:
             _add_evidence(conn, rid, cand)
             return ("reused", rid, bool(flags))

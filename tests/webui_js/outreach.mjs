@@ -307,7 +307,7 @@ test("no replies, no replies section", async () => {
 
 // --- adding an office, the case's details, the list of efforts ---
 
-test("an office needs a name and a source before anything is sent", async () => {
+test("an office needs a name before anything is sent", async () => {
   const env = await open();
   await env.go(tab(A));
   const form = byText(env.main(), "button", "Add the office").closest("form");
@@ -315,9 +315,6 @@ test("an office needs a name and a source before anything is sent", async () => 
   await env.flush();
   assert.match(form.querySelector(".error").textContent, /name/);
   $(env, "outreach-add-name").value = "Casey Example";
-  byText(form, "button", "Add the office").click();
-  await env.flush();
-  assert.match(form.querySelector(".error").textContent, /where this office came from/);
   assert.equal(env.find("POST", /offices$/).length, 0);
 
   $(env, "outreach-add-found").value = "named by the bar referral line";
@@ -351,6 +348,71 @@ test("the case details save every field, so emptying one clears it, with the fol
   post.respond({ settings: {} });
   await env.flush();
   assert.equal(env.toast(), "Saved for Alpha v. City.");
+});
+
+test("a new follow-up limit changes the advice on the page at once, and keeps what is typed elsewhere", async () => {
+  const env = await open();
+  await env.go(tab(A));
+  assert.ok(byText(env.main(), "button", "Write a follow-up"));
+  $(env, "outreach-add-name").value = "half typed";
+  $(env, "about-max-follow-ups").value = "0";
+  byText(env.main(), "button", "Save").click();
+  await env.flush();
+  env.cfg.board = [office({ state: "no_response", state_label: "No response", closed: true, due: false, action: null, next_on: null, follow_ups_left: 0 })];
+  env.only("POST", /\/outreach\/settings$/).respond({ settings: {} });
+  await env.flush();
+  assert.equal(boardReads(env), 2);
+  assert.deepEqual(names(env), []);
+  assert.doesNotMatch(env.main().textContent, /send a follow-up/);
+  assert.equal($(env, "outreach-add-name").value, "half typed");
+});
+
+test("settings saved after the user moved on do not touch the other case's page", async () => {
+  const env = await open();
+  await env.go(tab(A));
+  byText(env.main(), "button", "Save").click();
+  await env.flush();
+  const post = env.only("POST", /\/outreach\/settings$/);
+  await env.go(tab(B));
+  const reads = boardReads(env);
+  post.respond({ settings: {} });
+  await env.flush();
+  assert.equal(boardReads(env), reads);
+  assert.equal(env.toast(), "Saved for Alpha v. City.");
+});
+
+test("an address with no page behind it is not written to, and the page says how to fix that", async () => {
+  const env = await open({ board: [office({ email_problem: "has an email address but no page on file that publishes it" })] });
+  await env.go(tab(A));
+  const li = card(env, "Avery Example");
+  assert.deepEqual(actions(li), ["Call script", "Voicemail script"]);
+  assert.match(li.textContent, /No email can be written yet: this office has an email address but no page on file/);
+});
+
+test("contact details send only what changed, and a refusal stays on the form", async () => {
+  const env = await open();
+  await env.go(tab(A));
+  $(env, `contact-${OR1}-phone`).value = " 555 010 0100 ";
+  byText(env.main(), "button", "Save contact details").click();
+  byText(env.main(), "button", "Save contact details").click();
+  await env.flush();
+  const post = env.only("POST", /\/outreach\/offices\/or_1{12}\/contact$/);
+  assert.deepEqual(post.json(), { phone: "555 010 0100" });
+  post.respond({ office: office({ phone: "555 010 0100" }) });
+  await env.flush();
+  assert.equal(env.toast(), "Avery Example updated in Alpha v. City.");
+  assert.equal(boardReads(env), 2);
+
+  $(env, `contact-${OR1}-email`).value = "";
+  $(env, `contact-${OR1}-source`).value = "https://example.org/avery/contact";
+  byText(env.main(), "button", "Save contact details").click();
+  await env.flush();
+  const again = env.find("POST", /contact$/).at(-1);
+  assert.deepEqual(again.json(), { email: "", source_url: "https://example.org/avery/contact" });
+  again.respond({ error: "refused for a test" }, 400);
+  await env.flush();
+  const form = byText(env.main(), "button", "Save contact details").closest("form");
+  assert.equal(form.querySelector(".error").textContent, "refused for a test");
 });
 
 test("the list of efforts downloads under the server's name; the spreadsheet has no declaration", async () => {

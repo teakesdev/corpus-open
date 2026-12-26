@@ -52,9 +52,10 @@ class Base(unittest.TestCase):
 
 
 class AddContactTests(Base):
-    def test_needs_a_source_or_how_found(self):
+    def test_a_name_is_enough_and_a_missing_page_is_flagged(self):
         with self.assertRaises(ol.OutreachLogError):
-            ol.add_contact(self.conn, name="No Source")
+            ol.add_contact(self.conn, name=" ")
+        self.assertIn("no-source", ol.add_contact(self.conn, name="No Source")["flags"])
         rid = ol.add_contact(self.conn, name="Referral Only", found_via="named by a legal aid intake line")["id"]
         row = self.conn.execute("SELECT * FROM outreach_recipients WHERE id=?", (rid,)).fetchone()
         self.assertEqual(row["status"], "tracked")

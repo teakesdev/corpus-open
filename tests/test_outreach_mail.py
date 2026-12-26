@@ -43,14 +43,19 @@ data = json.load(open(os.environ["FAKE_HIMALAYA_DATA"])) if os.environ.get("FAKE
 stdin = sys.stdin.buffer.read().decode("utf-8", "replace") if "add" in argv else ""
 with open(os.environ["FAKE_HIMALAYA_LOG"], "a") as f:
     f.write(json.dumps({{"argv": argv, "stdin": stdin}}) + "\n")
-if data.get("fail"):
+if data.get("fail") or ("search" in argv and data.get("fail_box") == argv[argv.index("--mailbox") + 1]):
     sys.stderr.write("authentication failed\n")
     sys.exit(1)
 if "add" in argv:
     print(json.dumps({{"id": "77", "sent": data.get("report_sent", False)}}))
 elif "search" in argv:
     box = argv[argv.index("--mailbox") + 1]
-    print(json.dumps({{"envelopes": data.get(box, [])}}))
+    page, size = (int(argv[argv.index(o) + 1]) if o in argv else d for o, d in (("--page", 1), ("--page-size", 25)))
+    rows = data.get(box, [])
+    if data.get("strict_pages") and page > 1 and (page - 1) * size >= len(rows):
+        sys.stderr.write("page 2 out of bounds\n")
+        sys.exit(1)
+    print(json.dumps({{"envelopes": rows[(page - 1) * size:page * size]}}))
 elif "read" in argv:
     sys.stdout.write(data["raw"][argv[-1]])
 '''
@@ -79,7 +84,7 @@ class MailBase(unittest.TestCase):
         ol.set_setting(self.conn, "posture", POSTURE | {"issue_general": f"a home-repair contract dispute ({SENTINEL})"})
         self.firm = ol.add_contact(self.conn, name="Avery Example, Esq.", source_url="https://example.org/avery",
                                    email="avery@firm.example")["id"]
-        self.solo = ol.add_contact(self.conn, name="Blake Example", found_via="a friend's referral",
+        self.solo = ol.add_contact(self.conn, name="Blake Example", source_url="https://example.org/blake",
                                    email="blake.example@freemail.example")["id"]
         # A reserved stand-in for a free-mail provider (gmail and the like), whose senders are matched
         # by exact address, never by domain.
@@ -199,10 +204,11 @@ class DraftTests(MailBase):
     def test_a_draft_reported_as_sent_is_refused(self):
         self.turn_on()
         self.set_data({"report_sent": True})
-        with self.assertRaises(om.MailError):
-            om.save_draft(self.conn, self.d, self.firm, by="Pat Person")
+        for _ in range(2):  # and it is not tried again on its own
+            with self.assertRaises(om.MailError):
+                om.save_draft(self.conn, self.d, self.firm, by="Pat Person")
+        self.assertEqual(len(self.calls()), 1)
         self.assertEqual(om.findings(self.conn, "all"), [])
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM outreach_mail_items").fetchall()[0][0], 0)
 
     def test_himalaya_failure_writes_nothing(self):
         self.turn_on()
@@ -221,6 +227,13 @@ class DraftTests(MailBase):
 
 
 class CheckTests(MailBase):
+    """Both offices have a draft from five days ago; the check looks for it in Sent, then for replies."""
+
+    def setUp(self):
+        super().setUp()
+        for rid in (self.firm, self.solo):
+            om.save_draft(self.conn, self.d, rid, by="Pat Person", today=TODAY - timedelta(days=5))
+
     def mailbox(self):
         return {
             "sent": [env("s1", "s1", "sam@example.net", "avery@firm.example", 4),
@@ -241,13 +254,14 @@ class CheckTests(MailBase):
         self.set_data(self.mailbox())
         r = om.check(self.conn, self.d, by="Pat Person")
         self.assertEqual((r["sent_logged"], r["replies"]), (2, 2))
-        since = (TODAY - timedelta(days=1)).isoformat()
+        # Sent: from the day before the draft. Inbox: from the day before the first contact, the sent email.
+        drafted, firm, solo = ((TODAY - timedelta(days=n)).isoformat() for n in (6, 5, 4))
         searches = [c["argv"][c["argv"].index("--") + 1:] for c in self.calls() if "search" in c["argv"]]
         self.assertCountEqual(searches, [
-            ["to", "avery@firm.example", "and", "after", since],
-            ["from", "@firm.example", "and", "after", since],
-            ["to", "blake.example@freemail.example", "and", "after", since],
-            ["from", "blake.example@freemail.example", "and", "after", since],  # free mail: exact address only
+            ["to", "avery@firm.example", "and", "after", drafted],
+            ["from", "@firm.example", "and", "after", firm],
+            ["to", "blake.example@freemail.example", "and", "after", drafted],
+            ["from", "blake.example@freemail.example", "and", "after", solo],  # free mail: exact address only
         ])
         reads = [c["argv"][-1] for c in self.calls() if "read" in c["argv"]]
         self.assertCountEqual(reads, ["r1", "r2"])

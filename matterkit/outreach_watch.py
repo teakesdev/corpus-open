@@ -31,9 +31,8 @@ def summary(conn, today, deadline_rows=()):
     if ol._has(conn, "outreach_mail_items"):
         replies = conn.execute("SELECT COUNT(*) FROM outreach_mail_items WHERE kind='reply' AND review='pending'"
                                ).fetchall()[0][0]
-    help_in_sight = any(t["state"] in HELP_IN_SIGHT or (t["state"] == "your_move" and t["last"]
-                                                        and t["last"]["outcome"] == "consult_offered")
-                        for t in board)
+    help_in_sight = any(t["state"] in HELP_IN_SIGHT or (t["state"] == "your_move" and (
+        t["last"]["outcome"] == "consult_offered" if t["last"] else t["stage"] == "consultation")) for t in board)
     deadline = None
     if not help_in_sight:
         upcoming = []

@@ -198,6 +198,7 @@ class TestAuthorIsTheServers(ServerCase):
                   ("POST", f"/cases/{cid}/outreach/offices/or_000000000000/attempts",
                    {"channel": "phone", "outcome": "no_answer"}),
                   ("POST", f"/cases/{cid}/outreach/attempts/oa_000000000000/withdraw", {"reason": "x"}),
+                  ("POST", f"/cases/{cid}/outreach/offices/or_000000000000/contact", {"phone": "555 010 0100"}),
                   ("POST", f"/cases/{cid}/outreach/settings", {"follow_up_days": 9}),
                   ("POST", f"/cases/{cid}/outreach/replies/om_000000000000", {"decision": "dismiss"})]
         for method, path, body in writes:

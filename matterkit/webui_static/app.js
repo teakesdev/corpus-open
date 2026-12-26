@@ -1392,7 +1392,7 @@ async function viewOutreach(panel, c, alive) {
   el("section", {}, el("h2", { text: "Add an office" }), outreachAddForm(c, alive)),
   el("section", {}, el("h2", { text: "About you and the case" }),
     el("p", { class: "lede", text: "Every message is written from these lines. They say where the case stands and what help you want, never the facts or your evidence." }),
-    outreachAboutForm(c, current.settings, choices, alive)),
+    outreachAboutForm(c, current.settings, choices, reload, alive)),
   el("section", {}, el("h2", { text: "List of efforts for the court" }), outreachEfforts(c, alive)));
   show(false);
 }
@@ -1450,7 +1450,7 @@ function outreachOffice(c, t, choices, reload, alive) {
     return b;
   };
   const buttons = [];
-  if (t.email && (t.state === "not_contacted" || (t.state === "waiting" && t.follow_ups_left))) {
+  if (t.email && !t.email_problem && (t.state === "not_contacted" || (t.state === "waiting" && t.follow_ups_left))) {
     buttons.push(action(t.state === "not_contacted" ? "Write the first email" : "Write a follow-up", "email"));
   }
   if (!t.closed) buttons.push(action("Call script", "call"), action("Voicemail script", "voicemail"));
@@ -1465,12 +1465,46 @@ function outreachOffice(c, t, choices, reload, alive) {
     el("p", { class: "amend-text", id: nameId, text: t.name }),
     line("Office", t.org), line("Email", t.email), line("Phone", t.phone), line("Intake page", t.intake_url),
     line("Where it came from", t.source_url || t.found_via),
-    t.added_by ? el("p", { class: "fact-meta", text: `Added by ${who(t.added_by)}${(t.flags || []).includes("self-asserted-source") ? ", with no source page" : ""}` }) : null,
+    t.added_by ? el("p", { class: "fact-meta", text: `Added by ${who(t.added_by)}${(t.flags || []).some((x) => x === "self-asserted-source" || x === "no-source") ? ", with no source page" : ""}` }) : null,
     buttons.length ? el("div", { class: "amend-actions" }, buttons) : null,
+    t.email && t.email_problem && !t.closed ? el("p", { class: "hint", text: `No email can be written yet: this office ${t.email_problem}. Add the page under Change email or phone, or call.` }) : null,
     out,
     el("details", { class: "amend-history" }, el("summary", { text: `What happened (${t.attempts.length})` }),
       t.attempts.length ? el("ol", {}, t.attempts.map((a) => outreachAttempt(c, a, reload, alive))) : el("p", { class: "muted", text: "Nothing logged yet." })),
-    el("details", { class: "witness-edit" }, el("summary", { text: "Log a call, message or reply" }), outreachLogForm(c, t, choices, nameId, reload, alive)));
+    el("details", { class: "witness-edit" }, el("summary", { text: "Log a call, message or reply" }), outreachLogForm(c, t, choices, nameId, reload, alive)),
+    el("details", { class: "witness-edit" }, el("summary", { text: "Change email or phone" }), outreachContactForm(c, t, nameId, reload, alive)));
+}
+
+function outreachContactForm(c, t, nameId, reload, alive) {
+  const p = `contact-${t.id}`;
+  const input = (k, type, value) => el("input", { type, id: `${p}-${k}`, maxlength: 200, autocomplete: "off", value: value || "" });
+  const f = { email: input("email", "email", t.email), phone: input("phone", "tel", t.phone), source_url: input("source", "url", "") };
+  const err = el("p", { class: "error", role: "alert" });
+  const submit = el("button", { class: "btn", type: "submit", text: "Save contact details", "aria-describedby": nameId });
+  const field = (k, label, hint) => el("div", { class: "field" }, el("label", { for: f[k].id, text: label }), f[k], hint ? el("p", { class: "hint", text: hint }) : null);
+  return el("form", { class: "outreach-log",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (submit.disabled) return;
+      err.textContent = "";
+      // Send only what changed: the page vouches for what is sent with it. With nothing changed, it is for what is on file.
+      const body = Object.fromEntries(["email", "phone"].map((k) => [k, f[k].value.trim()]).filter(([k, v]) => v !== (t[k] || "")));
+      if (f.source_url.value.trim()) body.source_url = f.source_url.value.trim();
+      submit.disabled = true;
+      try {
+        await api("POST", `/cases/${c.id}/outreach/offices/${t.id}/contact`, body);
+        toast(`${t.name} updated in ${c.title}.`);
+        if (alive()) await reload(true);
+      } catch (ex) {
+        if (alive()) err.textContent = ex.message;
+        else toast(`Couldn't update ${t.name} in ${c.title}: ${ex.message}`);
+      }
+      submit.disabled = false;
+    } },
+  field("email", "Email", "Only an address you were given or saw on their own page. Never a guess. Empty it to remove it."),
+  field("phone", "Phone"),
+  field("source_url", "The page that shows it (http…)", "Needed before an email can be written to them."),
+  submit, err);
 }
 
 function outreachEmail(m) {
@@ -1578,7 +1612,6 @@ function outreachAddForm(c, alive) {
       err.textContent = "";
       const body = Object.fromEntries(Object.entries(f).map(([k, i]) => [k, i.value.trim()]));
       if (!body.name) { err.textContent = "Give the lawyer's or the office's name."; f.name.focus(); return; }
-      if (!body.source_url && !body.found_via) { err.textContent = "Say where this office came from: a page about them, or how you found them."; f.source_url.focus(); return; }
       submit.disabled = true;
       try {
         await api("POST", `/cases/${c.id}/outreach/offices`, body);
@@ -1591,15 +1624,15 @@ function outreachAddForm(c, alive) {
       submit.disabled = false;
     } },
   field("name", "Lawyer or office name"), field("org", "Firm or organization (optional)"),
-  field("email", "Email (optional)", "Only an address you were given or saw on their own page. Never a guess."),
+  field("email", "Email (optional)", "Only an address you were given or saw on their own page. Never a guess. To write to it, give the page that shows it below."),
   field("phone", "Phone (optional)"), field("intake_url", "Intake or contact page (optional)"),
-  field("source_url", "A page about them (http…)", "Where you found them: their own page, a bar directory, a referral list."),
-  field("found_via", "Or: how you found them", "If there is no page. For example: named by the bar referral line"),
+  field("source_url", "A page about them (http…, optional)", "Where you found them: their own page, a bar directory, a referral list."),
+  field("found_via", "How you found them (optional)", "If there is no page. For example: named by the bar referral line"),
   field("practice_area", "Kind of law (optional)"), field("jurisdiction", "State or area (optional)"),
   err, submit);
 }
 
-function outreachAboutForm(c, settings, choices, alive) {
+function outreachAboutForm(c, settings, choices, reload, alive) {
   const inputs = choices.posture.map((k) => [k, el("input", { type: "text", id: `about-${k}`, maxlength: 200, autocomplete: "off", value: settings.posture[k] || "" })]);
   const days = el("input", { type: "number", id: "about-follow-up-days", min: 1, max: 60, value: settings.follow_up_days });
   const most = el("input", { type: "number", id: "about-max-follow-ups", min: 0, max: 3, value: settings.max_follow_ups });
@@ -1617,6 +1650,7 @@ function outreachAboutForm(c, settings, choices, alive) {
           posture: Object.fromEntries(inputs.map(([k, i]) => [k, i.value.trim()])),
           follow_up_days: Number(days.value), max_follow_ups: Number(most.value), watch_names: names.checked });
         toast(`Saved for ${c.title}.`);
+        if (alive()) await reload(false);  // the cadence decides what is due and what can be written
       } catch (ex) {
         if (alive()) err.textContent = ex.message;
         else toast(`Couldn't save the outreach details for ${c.title}: ${ex.message}`);

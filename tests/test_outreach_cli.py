@@ -77,11 +77,38 @@ class CliTests(unittest.TestCase):
         rid = self.ok("add", self.case, "--name", "Avery Example", "--source-url", "https://example.org/a").split()[0]
         self.refused("log", self.case, rid, "--channel", "email", "--outcome", "awaiting_reply", "--on", "2999-01-01")
         self.refused("log", self.case, "or_nope", "--channel", "email", "--outcome", "awaiting_reply")
-        self.refused("add", self.case, "--name", "No Source")
+        self.assertIn("no-source", self.ok("add", self.case, "--name", "No Source"))
         self.refused("add", self.case, "--name", "X", "--found-via", "y", "--email", "a@example.org",
                      "--author", "agent:test")
         self.assertIn("no matter store", self.refused("add", self.case + "-typo", "--name", "X", "--found-via", "y"))
         self.assertFalse(os.path.exists(self.case + "-typo"))
+
+    def test_edit_adds_an_address_to_an_office(self):
+        rid = self.ok("add", self.case, "--name", "Avery Example", "--author", "agent:test").split()[0]
+        page = ("--source-url", "https://example.org/avery")
+        self.assertIn("person's decision", self.refused("edit", self.case, rid, "--email", "avery@example.org",
+                                                        "--author", "agent:test"))
+        self.assertIn("can't be drafted", self.ok("edit", self.case, rid, "--email", "avery@example.org"))
+        self.assertNotIn("can't be drafted", self.ok("edit", self.case, rid, *page))
+        self.assertIn("email: avery@example.org", self.ok("thread", self.case, rid))
+        self.assertIn("nothing to change", self.refused("edit", self.case, rid, *page))
+        self.assertNotIn("email:", self.ok("edit", self.case, rid, "--clear", "email"))
+
+    def test_an_older_batch_reply_shows_its_next_step(self):
+        self.ok("seed-demo", self.case)
+        rid = next(w for w in self.ok("candidates", self.case).split() if w.startswith("or_"))
+        self.ok("respond", self.case, "--recipient", rid, "--state", "consultation")
+        self.assertIn("schedule the consultation", self.ok("board", self.case))
+
+    def test_a_safety_refusal_is_not_a_traceback(self):
+        rid = self.ok("add", self.case, "--name", "Avery Example", "--source-url", "https://example.org/a",
+                      "--email", "intake@example.org").split()[0]
+        self.ok("posture", self.case, "--court", POSTURE["court"], "--role", POSTURE["role"],
+                "--issue", "see attached exhibit 4", "--sender-name", "Sam Example")
+        for args in (("script", self.case, rid), ("script", self.case, rid, "--kind", "call"), ("email", self.case, rid)):
+            err = self.refused(*args)
+            self.assertIn("refused: draft refused", err)
+            self.assertNotIn("Traceback", err)
 
     def test_read_commands_on_a_case_that_never_used_outreach(self):
         self.assertIn("No offices tracked yet", self.ok("board", self.case))

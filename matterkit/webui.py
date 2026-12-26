@@ -840,6 +840,22 @@ def h_outreach_add(app, req, case):
         return {"office": ol.thread(conn, made["id"])}
 
 
+def h_outreach_contact(app, req, case):
+    """Set or correct an office's email address and phone number. A field left out is kept and an
+    empty one is cleared; `source_url` is the page that publishes what is sent."""
+    body = req.json()
+    office = req.params["office"]
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            made = ol.update_contact(conn, office, email=body.get("email"), phone=body.get("phone"),
+                                     source_url=body.get("source_url"),
+                                     clear=[k for k in ("email", "phone") if body.get(k, None) == ""],
+                                     by=store.attribution(req.identity.author))
+        except ol.OutreachLogError as e:
+            raise _outreach_error(e) from None
+        return {"office": made}
+
+
 def h_outreach_log(app, req, case):
     body = req.json()
     office = req.params["office"]
@@ -1069,6 +1085,7 @@ ROUTES = [
     ("GET", CASE + r"/outreach", "read", h_outreach),
     ("POST", CASE + r"/outreach/offices", "write", h_outreach_add),
     ("POST", CASE + r"/outreach/offices/" + OFFICE + r"/attempts", "write", h_outreach_log),
+    ("POST", CASE + r"/outreach/offices/" + OFFICE + r"/contact", "write", h_outreach_contact),
     ("GET", CASE + r"/outreach/offices/" + OFFICE + r"/script", "read", h_outreach_script),
     ("POST", CASE + r"/outreach/attempts/" + ATTEMPT + r"/withdraw", "write", h_outreach_withdraw),
     ("POST", CASE + r"/outreach/settings", "write", h_outreach_settings),
