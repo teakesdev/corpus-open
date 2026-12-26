@@ -89,3 +89,33 @@ Out of scope:
 8. **Web UI Outreach tab.** Tests: `test_webui_outreach.py`, `webui_js/`. Land it after draft PR #43, which rewrites the same web UI files, or rebase onto it.
 
 Gate: `bash scripts/check.sh`.
+
+## 7. Revision 2 (2026-12-25): Astra's code review
+
+The founder assigned the code (`b681857..a126f4d`) to Astra (`gpt-6-astra`, read-only). The verdict was **REQUEST CHANGES**, recorded in [the review](../reviews/2026-12-25-counsel-outreach-code/ASTRA-REVIEW.md). All 15 findings were checked first: 13 reproduced on synthetic cases, 2 confirmed by reading. The founder approved fixing all 15. Each has a regression test in `tests/test_outreach_review_fixes.py` or `tests/webui_js/outreach.mjs`.
+
+| Finding | Amendment |
+| --- | --- |
+| **P1** 1. Consent checked once per mail check | §2 Consent: the grant is checked before every himalaya call, and the hash-only line is written before the call runs, so failed calls are on record. |
+| **P1** 2. Mail searched for offices never contacted | §2 Reading mail, as first written: Sent from the first draft or contact, the inbox from the first contact, each less a day for time zones. An office with neither is never searched for. |
+| **P2** 3. Unexpected answers read as "no mail" | §2 Mail adapter: an answer outside himalaya v2.0.0's own schema is an error. |
+| **P2** 4. Only 50 results read | §2 Reading mail: every page is read, up to 40 per search. A search cut off there is reported as incomplete. |
+| **P2** 5. Two saves at once made two drafts | §4: a draft is claimed in the store before himalaya is called. When himalaya never says whether it saved, the claim stays until the person looks and passes `--retry`. |
+| **P2** 6. The declaration contradicted the log | §2 Efforts export: results come from logged events. Only offices the person contacted are counted as contacted, a follow-up needs an entry on a later day, and any logged agreement replaces "no attorney has agreed" with a CHECK note. |
+| **P2** 7. A withdrawn decline could stick | §2 Attempt log: a suppression this log caused is marked (`origin`) and lifts when no active entry supports it. One recorded another way stays. |
+| **P2** 8. Sources: logging needed one, drafting did not | §2 "Logging needs no source; drafting does", as first written. A person's address needs the page that publishes it (`email_source_url`), and only `email` destinations are drafted to. |
+| **P2** 9. No way to add an address later | New: `outreach edit`, a person's act, with the old value kept in `outreach_contact_changes`. The browser has the same form. Agents have no such tool. |
+| **P2** 10. Reimport dropped hand-added offices | §3: `tracked` is a contact state RFC 0003 imports keep, along with who entered what. |
+| **P2** 11. Batch replies shown as "not contacted" | §2: they give the office's state and next step until something is logged. They have no date, so they never come due, and they are not attempts. |
+| **P2** 12. One bad reply stopped every check | §2 Reading mail: an unreadable reply is listed as unreadable with no guess. At most 2 MB of a message is read. |
+| **P2** 13. A failed check left entries | §4: everything found is recorded in one transaction after all calls succeed. Only the egress lines remain after a failure. |
+| **P3** 14. Safety refusals crashed | They are ordinary refusals with their reason. |
+| **P3** 15. Stale advice after a settings change | The browser reloads the board after saving. |
+
+Contracts added: tables `outreach_contact_changes`; columns `email_source_url` and `phone_source_url` on `outreach_recipients`, `origin` and `prior_status` on `outreach_suppression`; CLI `outreach edit` and `outreach email --retry`; web route `POST .../outreach/offices/<id>/contact`.
+
+Found while amending: an HTML reply with many unclosed tags could stall the check for minutes, so the HTML handling now runs in one pass.
+
+Known limits: one sent message addressed to two tracked offices is logged for the first only. How himalaya answers a page past the last one has not been seen live; an "out of bounds" or "out of range" error there is read as the end.
+
+Revision 2 has not been re-reviewed.
