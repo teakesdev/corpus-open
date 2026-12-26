@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from webui_helpers import KIT, build_workspace, cases, webui  # noqa: E402
 from matterkit import facts, store  # noqa: E402
+from matterkit import outreach_mail as om  # noqa: E402
 
 HARNESS = os.path.join(KIT, "tests", "loopback_sitecustomize")
 
@@ -125,6 +126,22 @@ class TestUiUnderHarness(unittest.TestCase):
         status, made = self.call("POST", c + "/witnesses", {"description": "Synthetic onlooker; name unknown"})
         self.assertEqual(status, 200, made)
         wid = made["witness"]["id"]
+        status, made = self.call("POST", c + "/outreach/offices", {"name": "Avery Example", "found_via": "a directory",
+                                                                   "email": "avery@example.org"})
+        self.assertEqual(status, 200, made)
+        office = made["office"]["id"]
+        status, made = self.call("POST", c + f"/outreach/offices/{office}/attempts",
+                                 {"channel": "phone", "outcome": "no_answer"})
+        self.assertEqual(status, 200, made)
+        attempt = made["attempt"]["id"]
+        with closing(store.connect(self.alpha)) as conn:
+            om._ensure(conn)
+            conn.execute("INSERT INTO outreach_mail_items (id,recipient_id,kind,adapter,message_ref,message_on,"
+                         "suggested_outcome,review,created_by,created_at) VALUES (?,?,'reply','eml',?,?,"
+                         "'declined','pending','agent:test','t')",
+                         ("om_" + "1" * 12, office, "a" * 64, "2026-01-05"))
+            conn.commit()
+        reply = "om_" + "1" * 12
         docs = self.call("GET", c + "/documents")[1]["documents"]
         memo = next(d["id"] for d in docs if d["rel_path"] == "Evidence/memo.md")
         status, made = self.call("POST", c + "/conduct", {
@@ -160,6 +177,17 @@ class TestUiUnderHarness(unittest.TestCase):
                  ("GET", c + "/witnesses/disclosure", None, None),
                  ("POST", c + f"/witnesses/{wid}", {"name": "Sam Sample", "status": "identified"}, None),
                  ("GET", c + f"/witnesses/{wid}/contact", None, None),
+                 ("GET", c + "/outreach", None, None),
+                 ("POST", c + "/outreach/settings", {"posture": {"court": "the District Court of Example",
+                                                                 "role": "a self-represented party",
+                                                                 "issue_general": "a home-repair contract dispute",
+                                                                 "sender_name": "Sam Example"}}, None),
+                 ("POST", c + "/outreach/offices", {"name": "Blake Example", "source_url": "https://example.org/b"}, None),
+                 ("GET", c + f"/outreach/offices/{office}/script?kind=call", None, None),
+                 ("POST", c + f"/outreach/offices/{office}/attempts", {"channel": "email", "outcome": "awaiting_reply"}, None),
+                 ("POST", c + f"/outreach/attempts/{attempt}/withdraw", {"reason": "logged twice"}, None),
+                 ("POST", c + f"/outreach/replies/{reply}", {"decision": "confirm"}, None),
+                 ("GET", c + "/outreach/efforts?format=md&declaration=1", None, None),
                  ("GET", c + "/conduct?status=all", None, None), ("GET", c + "/conduct/export?format=csv", None, None),
                  ("POST", c + "/conduct", {"date": "2026-01-06", "by_whom": "counsel", "text": "Another synthetic entry",
                                            "bears_on": "Local Rule 99(a)",
@@ -169,7 +197,8 @@ class TestUiUnderHarness(unittest.TestCase):
                  ("POST", "/courtlistener-key", {"key": "0123456789abcdef0123456789abcdef01234567"}, None)]
         # every route in the table is exercised here
         exercised = {(m, re.sub(r"\?.*$", "", p).replace(citation, webui.PASSAGE).replace(page, webui.ORDER_PAGE)
-                      .replace(c, webui.CASE).replace(item, webui.ITEM).replace(entry, webui.CITEM).replace(wid, webui.WITNESS))
+                      .replace(c, webui.CASE).replace(item, webui.ITEM).replace(entry, webui.CITEM).replace(wid, webui.WITNESS)
+                      .replace(office, webui.OFFICE).replace(attempt, webui.ATTEMPT).replace(reply, webui.REPLY))
                      for m, p, _, _ in calls}
         self.assertEqual(exercised, {(m, p) for m, p, _, _ in webui.ROUTES})
         for method, path, body, raw in calls:

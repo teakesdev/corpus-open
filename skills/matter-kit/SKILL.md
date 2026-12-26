@@ -38,6 +38,13 @@ commands. The terminal commands in the rest of this file are for other setups.
   or tell the person about `/matter check <file>`. `matter_brief_check` also looks
   each case cite up on CourtListener (bare cites only); a cite it could not look up
   is marked NOT VERIFIED with the reason, which you pass on. `offline: true` sends nothing.
+- **Finding a lawyer**: when the person says they called, emailed or heard back
+  from a lawyer, record it with `matter_outreach_log` (add the office first with
+  `matter_outreach_add`, naming where it was found). `matter_outreach_due` says
+  what follow-ups, call-backs and consultations are due; `matter_outreach_efforts`
+  writes the dated list for a motion to appoint counsel. Never type an email
+  address or phone number for an office (the tool refuses), and never write that
+  a message was sent unless the person says they sent it.
 - Do not run `matter.py` with `python3` in a terminal to do what a `matter_*` tool
   does. If you need a kit command that has no tool, use the interpreter that
   `/matter grant` prints.
@@ -179,6 +186,13 @@ MATTER_DIR=<case-dir> python3 /path/to/matter-kit/matter-mcp.py   # stdio MCP se
 
 Packets always carry adverse-fact sections and a not-legal-advice boundary.
 Outreach drafts may be prepared, but nothing in matter-kit ever sends — humans send.
+
+Lawyer outreach: `matter.outreach_due`, `matter.outreach_list`, `matter.outreach_add`,
+`matter.outreach_log` and `matter.outreach_efforts`. Log what the person reports, as
+yourself (`created_by` `agent:<model>`); the court list shows it as logged by an
+assistant. Withdrawing an entry, settings, saving drafts (`matter.py outreach email`),
+turning mail reading on and confirming replies (`matter.py outreach review`) are the
+person's steps.
 
 ## MCP client config (Claude Desktop / Hermes / Codex-compatible)
 
