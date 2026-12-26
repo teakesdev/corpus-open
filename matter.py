@@ -154,6 +154,10 @@ Usage:
   matter.py rules list|stale <dir> [--today YYYY-MM-DD]
   matter.py rules checked <dir> <pack_id> --on DATE --found none|amended --source REL[@LOC] [--source …]
                          [--next-review DATE]   # record a check of the court's website
+  matter.py issue add <dir> --label LABEL --element TEXT [--element TEXT ...]
+  matter.py issue link|unlink <dir> <issue_id> <element_number> <fact_id>
+  matter.py issue map <dir> [issue_id] [--gaps]
+  matter.py rules check "<federal cite>"   # local Corpus index, no case folder required
   matter.py rules show <dir> "<cite>|<anchor>" [--pack ID]   # exit 2: a bare "Rule 15" lists candidates
   matter.py ui <workspace> [--operator NAME] [--port N] [--no-open]
                               # browser UI on 127.0.0.1 only; <workspace> holds case folders (or is one)
@@ -214,6 +218,27 @@ def cmd_verify(args):
 def cmd_status(args):
     conn = store.connect(args.case_dir)
     print(pk.status_report(conn, args.case_dir))
+
+
+def cmd_issue(args):
+    from matterkit import issues
+    if not os.path.isfile(store.db_path(args.case_dir)):
+        sys.exit("Open an existing case folder.")
+    try:
+        if args.sub == "map":
+            conn = store.connect_readonly(args.case_dir)
+            print(issues.render(issues.map_(conn, args.issue_id), args.gaps))
+            return
+        conn = store.connect_existing(args.case_dir)
+        by = store.attribution(args.author, args.directed_by)
+        if args.sub == "add":
+            key = issues.add(conn, args.label, args.element, by)
+        else:
+            key = args.issue_id
+            issues.link(conn, key, args.element, args.fact_id, by, remove=args.sub == "unlink")
+        print(issues.render(issues.map_(conn, key)))
+    except ValueError as e:
+        sys.exit(f"refused: {e}")
 
 
 def cmd_fact(args):
@@ -907,7 +932,14 @@ def cmd_rules(args):
     show exits 1 when nothing is found and 2 when a bare cite has candidates; stale exits 1 when a pack
     is past its review window (with no current recorded check) or undated."""
     from datetime import date
-    from matterkit import rules
+    from matterkit import federal_rules, rules
+    if args.sub == "check":
+        try:
+            match = federal_rules.lookup(args.cite)
+        except ValueError as e:
+            sys.exit(str(e))
+        print(match.render())
+        sys.exit(0 if match.matched else 1)
     today = None
     if getattr(args, "today", None):
         try:
@@ -1622,6 +1654,26 @@ def main():
     p = sub.add_parser("watch"); p.add_argument("case_dir"); p.set_defaults(fn=cmd_watch)
     p = sub.add_parser("status"); p.add_argument("case_dir"); p.set_defaults(fn=cmd_status)
 
+    p = sub.add_parser("issue", help="Map claim elements to facts and see gaps")
+    commands = p.add_subparsers(dest="sub", required=True)
+    for action in ("add", "link", "unlink", "map"):
+        c = commands.add_parser(action)
+        c.set_defaults(fn=cmd_issue)
+        c.add_argument("case_dir")
+        if action == "map":
+            c.add_argument("issue_id", nargs="?")
+            c.add_argument("--gaps", action="store_true")
+            continue
+        c.add_argument("--author", default=os.environ.get("MATTER_AUTHOR"))
+        c.add_argument("--directed-by", default=os.environ.get("MATTER_DIRECTED_BY"))
+        if action == "add":
+            c.add_argument("--label", required=True)
+            c.add_argument("--element", action="append", required=True)
+        else:
+            c.add_argument("issue_id")
+            c.add_argument("element", type=int, help="element number starting at 1")
+            c.add_argument("fact_id")
+
     p = sub.add_parser("fact"); p.add_argument("sub", choices=["add", "list", "date"]); p.add_argument("case_dir")
     p.add_argument("fact_id", nargs="?", help="for 'date': the a_ID of the fact to date")
     p.add_argument("--text"); p.add_argument("--status"); p.add_argument("--source", action="append", default=[])
@@ -1854,6 +1906,8 @@ def main():
     c.add_argument("--today", help="YYYY-MM-DD to treat as today (default: today)")
     c.add_argument("--author", default=os.environ.get("MATTER_AUTHOR"))
     c.add_argument("--directed-by", default=os.environ.get("MATTER_DIRECTED_BY"))
+    c = commands.add_parser("check", help="Check a federal civil or evidence rule citation offline")
+    c.add_argument("cite")
     for action in ("list", "show", "stale"):
         c = commands.add_parser(action)
         c.add_argument("case_dir")

@@ -50,7 +50,7 @@ import unicodedata
 import zlib
 from dataclasses import dataclass, field
 
-from . import citations, draftdocs, extract, ingest, rules, store
+from . import citations, draftdocs, extract, federal_rules, ingest, rules, store
 
 TOOL_ID = "matter-kit brief-check 0.1"
 LIMITS = ("“Tied to a source in the store” means the cited document or authority record exists in this "
@@ -1097,6 +1097,7 @@ class Report:
         self.mode = "brief"
         self.notes: list[tuple[int, str]] = []  # complaint mode: alleged quotations with no cited source
         self.rules_packs: list = []  # rules.Attached for each pack in .matter/rules.json
+        self.federal_cites: list = []
         self.rule_texts: list = []  # (line, cite, rules.Attached, anchor id) for rule cites found in a pack
         self.draft = None  # the draftdocs.Draft read from a .docx or .pdf draft: it knows where each line came from
         self.headings: list = []  # (line, level, text, opens a fact section) for a .docx or .pdf draft
@@ -1196,6 +1197,11 @@ class Report:
             out.append(f"| {esc(a.display)} | {esc(', '.join(map(str, where)))} | "
                        f"{esc(', '.join(p for p in a.pins if p)) or '—'} | {a.store_status or '**not logged**'} | "
                        f"{esc('; '.join(v for v in (a.checked_via, a.courtlistener) if v) or '—')} |")
+        if self.federal_cites:
+            out += ["", "## Federal rule citations", "", "Offline index. The linked page shows the whole rule.", ""]
+            for ln, match in self.federal_cites:
+                label = f"[{match.cite}]({match.url})" if match.url else match.cite
+                out.append(f"- {self.where(ln) or 'Line ' + str(ln)} · {label} — {match.detail}")
         if self.rules_packs:
             out += ["", "## Rule text in attached packs", "",
                     f"Each rule cite found in an attached rules pack ({rules.DERIVED}). A cite missing from "
@@ -1263,6 +1269,11 @@ def check(matter_dir: str, draft_path: str, use_pdftotext: bool = True, docket_p
         try:
             checker = _Checker(rep, conn, docs, docket, draft)
             checker.run()
+            for offset, match in federal_rules.scan(checker.text):
+                line = checker.line(offset)
+                rep.federal_cites.append((line, match))
+                if not match.matched:
+                    rep.add("WARN", "federal-rule-unmatched", line, match.cite, match.detail)
         finally:
             docs.close()
         rep.inputs = dict(docs.read)

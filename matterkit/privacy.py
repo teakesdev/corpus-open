@@ -26,7 +26,7 @@ Three promises:
 
 The rule's own words are quoted only from a rules pack attached to the case (`matter.py rules attach`),
 with its version. With no pack attached, the report says where to read the rule instead of quoting it from
-memory: Corpus (corpuslaw.us) does not hold the Federal Rules of Civil Procedure yet (checked 2026-11-22).
+memory. The local citation index contains designations only.
 """
 from __future__ import annotations
 
@@ -665,8 +665,8 @@ def _shown(path: str, case_dir: str | None) -> str:
 def rule_quote(case_dir: str | None) -> tuple:
     """(quoted text, "") from a rules pack attached to the case, or ("", where to read it)."""
     note = (f"{RULE_CITE} is not quoted here, because no rules pack attached to this case has it and this kit "
-            "does not quote a rule from memory. Corpus (corpuslaw.us) does not hold the Federal Rules of Civil "
-            f"Procedure yet. Read Rule 5.2 in the official text at {RULE_SOURCE}, or attach a pack of the "
+            "does not quote a rule from memory. "
+            f"Read Rule 5.2 in the official text at {RULE_SOURCE}, or attach a pack of the "
             "Federal Rules to the case (`matter.py rules build` then `rules attach`) and the next check "
             "quotes it.")
     if not case_dir:

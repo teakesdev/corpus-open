@@ -243,6 +243,8 @@ Everything else is in **[docs/reference.md](docs/reference.md)**:
   (Rule 5.2: Social Security, birth-date and account numbers, minors' names)
 - [The case timeline](docs/reference.md#case-timeline-dated-facts): dated facts, each quote checked
   against its document, and dates that disagree
+- [Issue map](docs/reference.md#issue-map) to link facts to claim elements and see gaps
+- [Federal rule citations](docs/reference.md#federal-rule-citations) checked offline down to the subdivision
 - [City code cites](docs/reference.md#city-code-cites) such as `Austin City Code § 25-2-551`,
   checked on Corpus
 - [Case law lookups](docs/reference.md#case-law-lookups-courtlistener),

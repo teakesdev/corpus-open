@@ -25,6 +25,16 @@ MATTER_DIR = os.environ.get("MATTER_DIR", os.getcwd())
 TOOLS = [
     {"name": "matter.status", "description": "Counts of documents by kind, assertions by label, open deadlines, unverified authorities.",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "matter.issue_map", "description": "List the elements a person defined for each issue, their linked facts and gaps. A gap has no linked documented fact with a registered source. Makes no legal assessment. Local and read-only.",
+     "inputSchema": {"type": "object", "properties": {"issue_id": {"type": "string"}}}},
+    {"name": "matter.issue_add", "description": "Add one issue and its ordered list of distinct elements as supplied by the user. Returns an issue ID. Local only.",
+     "inputSchema": {"type": "object", "required": ["label", "elements"],
+                     "properties": {"label": {"type": "string"}, "elements": {"type": "array", "minItems": 1,
+                                    "items": {"type": "string"}}, "directed_by": {"type": "string"}}}},
+    {"name": "matter.issue_link", "description": "Link an existing fact to a numbered element of an issue. Use matter.issue_map to find the number, starting at 1. No fact or document changes.",
+     "inputSchema": {"type": "object", "required": ["issue_id", "element", "fact_id"],
+                     "properties": {"issue_id": {"type": "string"}, "element": {"type": "integer", "minimum": 1},
+                                    "fact_id": {"type": "string"}, "directed_by": {"type": "string"}}}},
     {"name": "matter.fact_add", "description": "Register an assertion with an epistemic label and optional source refs ('rel_path@locator'). Refuses sources not present in the store. In a subcase, a source may be 'parent:<rel_path>@locator': resolved against the parent matter, re-hashed, refused if it escapes the parent or no longer matches; the document is referenced, never copied.",
      "inputSchema": {"type": "object", "required": ["text", "status"],
                      "properties": {"text": {"type": "string"}, "status": {"enum": ["DOCUMENTED FACT", "ALLEGATION", "INFERENCE", "HYPOTHESIS", "UNKNOWN"]},
@@ -177,6 +187,8 @@ TOOLS = [
      "inputSchema": {"type": "object", "required": ["path"],
                      "properties": {"path": {"type": "string", "description": "a file or folder inside MATTER_DIR"},
                                     "pdftotext": {"type": "boolean", "description": "read PDFs with pdftotext (default true)"}}}},
+    {"name": "matter.rules_check", "description": "Check a named federal civil or evidence rule and its subdivision in the dated Corpus index. Offline. Does not check legal conclusions, quotations or currency.",
+     "inputSchema": {"type": "object", "properties": {"cite": {"type": "string"}}, "required": ["cite"]}},
     {"name": "matter.rules_show", "description": "Text of a rule or subsection from a rules pack attached to this matter (.matter/rules.json), with the pack id, version and current-as-of date. Cite as 'L.U.Civ.R. 7(b)(4)', 'Fed. R. Civ. P. 15(a)(2)', 'Local Rule 7(b)(4)' or an anchor id. A bare 'Rule 15' names no rule set: it lists every attached pack that has it and picks none unless `pack` is given. Derived text, not the official copy. Read-only. No network.",
      "inputSchema": {"type": "object", "required": ["cite"],
                      "properties": {"cite": {"type": "string"}, "pack": {"type": "string", "description": "pack id"}}}},
@@ -305,6 +317,17 @@ def _research(name: str, args: dict):
 def call(name: str, args: dict):
     if name.startswith("matter.research_"):
         return _research(name, args)
+    if name in ("matter.issue_map", "matter.issue_add", "matter.issue_link"):
+        from matterkit import issues
+        if name == "matter.issue_map":
+            with contextlib.closing(store.connect_readonly(MATTER_DIR)) as conn:
+                return json.dumps(issues.map_(conn, args.get("issue_id")))
+        by = store.attribution("agent:mcp", args.get("directed_by"))
+        with contextlib.closing(store.connect_existing(MATTER_DIR)) as conn:
+            if name == "matter.issue_add":
+                return json.dumps({"id": issues.add(conn, args["label"], args["elements"], by)})
+            issues.link(conn, args["issue_id"], args["element"], args["fact_id"], by)
+            return json.dumps({"linked": True})
     if name == "matter.verify":
         abs_matter = os.path.abspath(MATTER_DIR)
         if not os.path.isdir(abs_matter):
@@ -343,6 +366,9 @@ def call(name: str, args: dict):
         report = privacy.check([target], case_dir=ing.abs_path(MATTER_DIR), use_pdftotext=args.get("pdftotext", True),
                                confine=MATTER_DIR)
         return f"exit={report.exit_code} · {report.summary()}\n\n{report.render()}"
+    if name == "matter.rules_check":
+        from matterkit import federal_rules
+        return json.dumps(vars(federal_rules.lookup(args.get("cite"))))
     if name == "matter.rules_show":
         from matterkit import rules
         code, text = rules.show(MATTER_DIR, args.get("cite", ""), args.get("pack"))

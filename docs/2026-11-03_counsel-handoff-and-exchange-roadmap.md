@@ -134,7 +134,7 @@ Complete and stabilize the local toolkit through real litigation dogfooding:
 - **Version-aware document registration (`MK-01` / schema v1):** Allow living files (trackers, evolving drafts) to advance cleanly along version chains without triggering false `CHANGED` integrity failures on `verify`.
 - **UI parity for `.docx` and `.pdf` `briefcheck`:** Wire structural Word/PDF extraction into `matter.py ui` (`webui.py`) so non-CLI users can audit court-formatted drafts directly.
 - **First-class Adverse Disclosures:** Replace the static prose placeholder in `packet.py` (`_(fill deliberately...)_`) with structured, source-linked adverse-fact / open-question records in SQLite.
-- **Issue-to-Element Mapping (`issue.map`):** Operationalize `issues.elements_json` (`store.py`) so assertions map cleanly onto statutory/common-law claim elements and reveal unsupported element gaps early.
+- **[Issue map](reference.md#issue-map) (implemented).** The browser, CLI and MCP link facts to numbered elements and show which elements lack a documented fact with a registered source.
 - **Contradiction & Date-Discrepancy Surfacing:** Flag conflicting timestamps/accounts across assertions and OCR/ASR derivatives rather than allowing silent prose reconciliation.
 - **Court Rules & Chambers Practices:** Stabilize `rules` packs and judge-specific procedural rules (`2026-10-30-court-rules-pack-design.md`, `2026-11-01-chambers-and-judge-practices-design.md`).
 
