@@ -1068,7 +1068,12 @@ support several elements. Unlinking leaves the fact and its sources intact.
 The map shows a gap until you link a `DOCUMENTED FACT` with a registered source.
 An allegation, inference, hypothesis, unknown or unsourced entry remains visible
 and leaves the gap open. Check the cited material yourself. The map counts links
-and makes no judgment about relevance, accuracy or legal sufficiency.
+and makes no judgment about relevance, accuracy or legal sufficiency. If a stored
+issue cannot be read, the map marks it unreadable and still shows the others. Over MCP
+that issue has an `unreadable` message and `gaps` is `null`.
+
+Issue and element names take one line each. Tabs and special spaces from pasted text
+become ordinary spaces. Line breaks inside a name and control characters are refused.
 
 ```sh
 python3 matter.py issue add ~/cases/my-case --label "Delivery" --element "Sent" --element "Received"

@@ -1,13 +1,18 @@
 """Map user-defined claim elements to case facts. A link is never a legal finding."""
 import json
+import unicodedata
 
 from . import store
 
 
 def _text(value, name):
-    if not isinstance(value, str) or not value.strip() or not value.strip().isprintable():
+    text = " ".join(value.split()) if isinstance(value, str) else ""
+    # A pasted no-break space or soft hyphen is fine. A label of only such characters would look empty.
+    if not any(ch.isprintable() for ch in text) or len(value.strip().splitlines()) > 1:
         raise ValueError(f"Enter {name} on one line.")
-    return value.strip()
+    if any(unicodedata.category(ch) in ("Cc", "Cs") for ch in text):
+        raise ValueError(f"Remove control characters from {name}.")
+    return text
 
 
 def _elements(values):
@@ -24,7 +29,7 @@ def _labels(row):
         values = json.loads(row["elements_json"] or "[]")
         # The original schema allowed issues to be recorded before any elements were entered.
         return [] if values == [] else _elements(values)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
         raise ValueError(f"Cannot read the element list for {row['id']}. Check the original issue.") from exc
 
 
@@ -74,7 +79,10 @@ def link(conn, issue_id, element, fact_id, by, *, remove=False):
 
 
 def map_(conn, issue_id=None):
-    """Read links and current source references, including old stores opened read-only."""
+    """Read links and current source references, including old stores opened read-only.
+
+    An issue whose stored row cannot be read has an "unreadable" message, no elements and no gap count.
+    """
     params = () if issue_id is None else (_text(issue_id, "an issue ID"),)
     where = " WHERE id=?" if params else ""
     rows = conn.execute("SELECT * FROM issues" + where + " ORDER BY rowid", params).fetchall()
@@ -82,8 +90,15 @@ def map_(conn, issue_id=None):
         raise ValueError("Unknown issue in this case.")
     mapping = {}
     for row in rows:
-        items = [{"number": i, "label": s, "links": [], "gap": True}
-                 for i, s in enumerate(_labels(row), 1)]
+        try:
+            if not isinstance(row["label"], str):
+                raise ValueError(f"Cannot read the name of {row['id']}. Check the original issue.")
+            labels = _labels(row)
+        except ValueError as exc:
+            label = row["label"] if isinstance(row["label"], str) else row["id"]
+            mapping[row["id"]] = {"id": row["id"], "label": label, "elements": [], "unreadable": str(exc)}
+            continue
+        items = [{"number": i, "label": s, "links": [], "gap": True} for i, s in enumerate(labels, 1)]
         mapping[row["id"]] = {"id": row["id"], "label": row["label"], "elements": items}
     if mapping and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='issue_element_links'").fetchone():
         query = """SELECT l.*, a.text, a.status, d.rel_path, s.locator
@@ -96,6 +111,8 @@ def map_(conn, issue_id=None):
         links = {}
         for row in conn.execute(query + " ORDER BY l.rowid, d.rel_path, s.locator", params):
             iid, index, aid = row["issue_id"], row["element_index"], row["assertion_id"]
+            if iid in mapping and "unreadable" in mapping[iid]:
+                continue
             if (iid not in mapping or type(index) is not int or not 0 <= index < len(mapping[iid]["elements"])
                     or row["status"] is None):
                 raise ValueError("A stored issue link no longer identifies an element and fact. Review the store.")
@@ -112,7 +129,7 @@ def map_(conn, issue_id=None):
                 if row["status"] == "DOCUMENTED FACT":
                     item["gap"] = False
     for issue in mapping.values():
-        issue["gaps"] = sum(item["gap"] for item in issue["elements"])
+        issue["gaps"] = None if "unreadable" in issue else sum(item["gap"] for item in issue["elements"])
     return list(mapping.values())
 
 
@@ -122,6 +139,9 @@ def render(data, gaps_only=False):
     lines = ["A gap means no documented fact with a registered source is linked.",
              "Check the sources yourself. This map does not assess legal sufficiency."]
     for issue in data:
+        if "unreadable" in issue:
+            lines.append(f"\n{issue['id']}  {issue['label']}  (Unreadable)\n  {issue['unreadable']}")
+            continue
         n = issue["gaps"]
         summary = f"{n} gap" + ("" if n == 1 else "s") if issue["elements"] else "No elements defined"
         lines.append(f"\n{issue['id']}  {issue['label']}  ({summary})")

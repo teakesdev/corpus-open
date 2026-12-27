@@ -83,7 +83,7 @@ class IssueMap(unittest.TestCase):
         self.assertIn("1. Sent  [GAP]", cli("unlink", self.id, "1", self.fact))
         self.assertIn("letter.txt@L1", cli("link", self.id, "1", self.fact))
 
-    def test_old_readonly_case_and_invalid_legacy_data(self):
+    def test_old_readonly_case_and_issue_without_elements(self):
         self.db.execute("DROP TABLE issue_element_links")
         self.db.commit()
         old = store.connect_readonly(self.md)
@@ -91,9 +91,38 @@ class IssueMap(unittest.TestCase):
         self.assertEqual(issues.map_(old)[0]["gaps"], 2)
         self.db.execute("INSERT INTO issues (id,label) VALUES ('legacy', 'Empty')")
         self.assertIn("No elements defined", issues.render(issues.map_(self.db)))
-        self.db.execute("UPDATE issues SET elements_json = 'bad json'")
+
+    def test_one_unreadable_issue_does_not_hide_the_rest(self):
+        issues.link(self.db, self.id, 1, self.fact, "human:Pat")
+        for n, (label, stored) in enumerate([("Odd", "bad json"), ("Odd", '["Sent", 5]'), (b"\xff", '["Sent"]')]):
+            self.db.execute("INSERT INTO issues (id,label,elements_json) VALUES (?,?,?)", (f"odd_{n}", label, stored))
+        self.db.execute("INSERT INTO issue_element_links (issue_id,element_index,assertion_id,created_by,created_at)"
+                        " VALUES ('odd_0',0,?,'human:Pat','2026-01-01')", (self.fact,))
+        self.db.commit()
+        good, *odd = json.loads(json.dumps(issues.map_(self.db)))
+        self.assertEqual((good["gaps"], len(good["elements"][0]["links"])), (1, 1))
+        for row in odd:
+            self.assertEqual((row["elements"], row["gaps"]), ([], None))
+            self.assertIn(row["id"], row["unreadable"])
+        text = issues.render([good, *odd])
+        self.assertIn("SOURCE LINKED", text)
+        self.assertEqual(text.count("(Unreadable)"), 3)
+        self.assertNotIn("No elements defined", text)
         with self.assertRaises(ValueError):
-            issues.map_(self.db)
+            issues.link(self.db, "odd_0", 1, self.fact, "human:Pat")
+
+    def test_pasted_spacing_is_accepted_and_control_characters_are_not(self):
+        key = issues.add(self.db, "42 U.S.C. \u00a7\u00a01983", ["Under\tcolor", "de\u00adprived", "\u0645\u06cc\u200c\u0634"],
+                         "human:Pat")
+        saved, = issues.map_(self.db, key)
+        self.assertEqual(saved["label"], "42 U.S.C. \u00a7 1983")
+        self.assertEqual([e["label"] for e in saved["elements"]],
+                         ["Under color", "de\u00adprived", "\u0645\u06cc\u200c\u0634"])
+        for bad in ("a\nb", "a\rb", "a\u2028b", "a\x00b", "a\x1bb", "a\x7fb", "a\ud800b", "\u200b", "\u00a0"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                issues.add(self.db, bad, ["Sent"], "human:Pat")
+        with self.assertRaises(ValueError):
+            issues.add(self.db, "Notice", ["Was sent", "Was\u00a0sent"], "human:Pat")
 
 
 class BrowserMap(ServerCase):
