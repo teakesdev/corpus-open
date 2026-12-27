@@ -33,6 +33,9 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   all of it except mail: what is due, logging attempts and replies, each message with an **Open in
   my mail program** (`mailto:`) button, and the efforts list. See "Finding a lawyer" in the
   reference.
+- **Correct an office's contact details.** `matter.py outreach contact CASE OFFICE --email/--phone/--org`,
+  or **Edit contact details** on the office's card, changes the same office and records who and when.
+  Agents cannot.
 - **formbook export.** `matter.py formbook export` writes a Markdown draft that passed brief
   check as the input file of a [formbook](https://github.com/davidawad/formbook) court template
   (David Awad and contributors, GPL-3.0), and `matter.py formbook caption` writes the caption
@@ -115,6 +118,19 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   number), a timeout or a 502/503/504 is tried once more, and a search that still gets no answer
   ends with `no answer:` and a sentence saying that this tells you nothing about whether cases
   exist. A redirect, a refused key and a throttle are never tried again.
+- **Lawyer outreach: refusals and forms.** `outreach efforts --out` no longer replaces a file without
+  `--force`. Text no message may carry is refused when the case details are saved. In the browser, saving
+  one form keeps what you typed in the others, an emptied follow-up box is refused instead of saving 0,
+  a new schedule shows at once, long page addresses are not cut short, and a page left open overnight
+  moves to the new date. A reply that looks like a decline is no longer picked for you.
+- **Lawyer outreach: agents.** The board an agent reads leaves out email addresses, phone numbers and
+  notes, and says that asking for one office returns them. An agent cannot put an address or phone
+  number in a name, organization or source.
+
+### Changed
+
+- **The earlier `matter.py outreach` batch commands take their flags after the subcommand**:
+  `outreach draft CASE --court X`, not `outreach --court X draft CASE`.
 
 ## [0.9.0] (2026-12-07)
 
