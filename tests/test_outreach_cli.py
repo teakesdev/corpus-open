@@ -168,6 +168,24 @@ class ComposeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             oc.call_script(self.conn, self.rid, today=D0)
 
+    def test_a_refusal_names_the_field_to_change(self):
+        ol.set_setting(self.conn, "posture", POSTURE | {"fee": "see attached"})
+        for fn in (oc.first_email, oc.call_script):
+            try:
+                fn(self.conn, self.rid, today=D0)
+            except ol.OutreachLogError as e:
+                self.assertIn("--fee", str(e))
+            else:
+                self.assertIs(fn, oc.call_script)  # a call script does not mention the fee
+        ol.set_setting(self.conn, "posture", POSTURE | {"issue_general": "a museum exhibit agreement"})
+        oc.first_email(self.conn, self.rid, today=D0)
+
+    def test_a_follow_up_claims_only_a_contact_that_reached_them(self):
+        ol.log_attempt(self.conn, self.rid, channel="phone", outcome="no_answer", occurred_on=D0, today=D0)
+        body = oc.next_email(self.conn, self.rid, today=D0)["body"]
+        self.assertIn(f"I tried to reach your office by phone on {D0.isoformat()} without an answer", body)
+        self.assertNotIn("following up on my", body)
+
     def test_voicemail_leaves_the_number_twice(self):
         ol.set_setting(self.conn, "posture", POSTURE | {"callback_phone": "555 010 0100"})
         self.assertEqual(oc.voicemail_script(self.conn, self.rid, today=D0)["text"].count("555 010 0100"), 2)

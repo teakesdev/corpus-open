@@ -8,12 +8,13 @@ returns. No network access, and no writes: everything here reads the store.
 
 An email needs an address: one a person entered or one an import quoted from its source page
 (outreach_log.add_contact and discovery refuse anything else). A follow-up is written only while the
-office is waiting with a follow-up left, and never to a declined or opted-out office.
+office is waiting with a follow-up left, and never to a declined or opted-out office. No email is
+written to an office whose reply still waits for review: it may be asking not to be contacted.
 """
 from datetime import date
 
 from . import outreach
-from .outreach_log import OutreachLogError, NO_RESPONSE, settings, thread
+from .outreach_log import OutreachLogError, NO_RESPONSE, _has, settings, thread
 
 REQUIRED = ("court", "role", "issue_general", "sender_name")
 DEFAULT_REPRESENTATION = "a consultation or limited-scope representation"
@@ -21,8 +22,19 @@ FOOTER = "This message is from the prospective client, not a law-firm advertisem
 HOW = {"email": "email", "phone": "call", "voicemail": "voicemail", "web_form": "web-form inquiry",
        "portal": "intake-portal inquiry", "letter": "letter", "in_person": "visit",
        "referral_service": "referral request"}
+# The asks every first email and follow-up carry. The mail check drops them from a reply that quotes one
+# of these emails before it guesses at an outcome (outreach_mail.guess).
+FIRST_ASK = ("I am not sending evidence or a narrative of the facts. This is a first inquiry about availability and "
+             "conflicts only. Could you tell me whether your office takes this kind of matter, whether you need to "
+             "run a conflict check first, and what your intake process is?")
+FOLLOW_UP_ASK = ("If you are not able to help, a one-line reply saying so is appreciated, and I will not write again. "
+                 "If you know of another attorney or program that handles this kind of matter, I would be grateful for "
+                 "the name.")
 POSTURE_HINT = ("set the case posture first: matter.py outreach posture CASE --court '...' --role '...' "
                 "--issue '...' --sender-name '...'")
+POSTURE_FLAGS = {"court": "--court", "role": "--role", "issue_general": "--issue", "deadline": "--deadline",
+                 "deadline_label": "--deadline-label", "fee": "--fee", "representation": "--representation",
+                 "sender_name": "--sender-name", "callback_phone": "--callback-phone"}
 
 
 def posture(conn):
@@ -62,15 +74,38 @@ def _office(conn, recipient_id, today):
     return t
 
 
-def _checked(subject, body):
-    outreach.refuse_if_unsafe(subject, body)
+def _checked(p, subject, body):
+    """refuse_if_unsafe, as a refusal that names the posture field (or the office name) to change."""
+    try:
+        outreach.refuse_if_unsafe(subject, body)
+    except ValueError as e:
+        raise OutreachLogError(f"{e} — change {_unsafe_field(p)}") from None
     return subject, body
+
+
+def _unsafe_field(p):
+    for key, flag in POSTURE_FLAGS.items():
+        try:
+            outreach.refuse_if_unsafe("", p.get(key) or "")
+        except ValueError:
+            return f"{key.replace('_', ' ')} (`matter.py outreach posture CASE {flag} '...'`)"
+    return "the case posture or the office's name"
+
+
+def _no_reply_waiting(conn, t):
+    """Refuse an email to an office whose reply is not reviewed yet."""
+    if _has(conn, "outreach_mail_items") and conn.execute(
+            "SELECT 1 FROM outreach_mail_items WHERE recipient_id=? AND kind='reply' AND review='pending'",
+            (t["id"],)).fetchall():
+        raise OutreachLogError(f"{t['name']} has sent a reply that waits for your review — read it, then confirm or "
+                               "dismiss it, before emailing them again (`matter.py outreach review CASE`)")
 
 
 def first_email(conn, recipient_id, today=None):
     """The first inquiry to an office not yet contacted. {"kind", "to", "name", "subject", "body"}."""
     today = today or date.today()
     t = _office(conn, recipient_id, today)
+    _no_reply_waiting(conn, t)
     if t["state"] != "not_contacted":
         raise OutreachLogError(f"{t['name']} has already been contacted — write a follow-up instead")
     p = posture(conn)
@@ -78,17 +113,16 @@ def first_email(conn, recipient_id, today=None):
     body = (f"Dear {t['name']},\n\n"
             f"I am {p['role']} in a matter before the {p['court_phrase']}, involving {p['issue_general']}, and I am "
             f"looking for {p['representation']}.{_deadline(p)}{_fee(p)}\n\n"
-            "I am not sending evidence or a narrative of the facts. This is a first inquiry about availability and "
-            "conflicts only. Could you tell me whether your office takes this kind of matter, whether you need to "
-            "run a conflict check first, and what your intake process is?\n\n"
+            f"{FIRST_ASK}\n\n"
             f"{_sign(p)}\n\n{FOOTER}\n")
-    return _email(t, "first", *_checked(subject, body))
+    return _email(t, "first", *_checked(p, subject, body))
 
 
 def follow_up_email(conn, recipient_id, today=None):
     """A follow-up to an office that has not answered and has a follow-up left (the case's cadence)."""
     today = today or date.today()
     t = _office(conn, recipient_id, today)
+    _no_reply_waiting(conn, t)
     if t["state"] != "waiting" or not t["follow_ups_left"]:
         why = ("no follow-up is left under this case's cadence" if t["state"] in ("waiting", "no_response")
                else f"it is '{t['state_label']}', not waiting for a reply")
@@ -98,18 +132,24 @@ def follow_up_email(conn, recipient_id, today=None):
         if a["outcome"] not in NO_RESPONSE:
             break
         run.append(a)
-    first = run[-1]
+    if not run:
+        raise OutreachLogError(f"no follow-up for {t['name']}: they answered your last contact")
+    # Only a contact that reached them asked anything: an unanswered call did not.
+    asked = next((a for a in reversed(run) if a["outcome"] != "no_answer"), None)
     p = posture(conn)
+    if asked:
+        opening = f"I am following up on my {HOW[asked['channel']]} of {asked['occurred_on']} asking"
+    else:
+        how = " by phone" if run[-1]["channel"] == "phone" else ""
+        opening = f"I tried to reach your office{how} on {run[-1]['occurred_on']} without an answer. I am writing to ask"
     subject = f"Following up: inquiry about possible representation, {p['court_phrase']}"
     body = (f"Dear {t['name']},\n\n"
-            f"I am following up on my {HOW[first['channel']]} of {first['occurred_on']} asking whether your office "
+            f"{opening} whether your office "
             f"could consult on or take my matter before the {p['court_phrase']}, involving "
             f"{p['issue_general']}.{_deadline(p)}\n\n"
-            "If you are not able to help, a one-line reply saying so is appreciated, and I will not write again. "
-            "If you know of another attorney or program that handles this kind of matter, I would be grateful for "
-            "the name.\n\n"
+            f"{FOLLOW_UP_ASK}\n\n"
             f"{_sign(p)}\n\n{FOOTER}\n")
-    return _email(t, "follow_up", *_checked(subject, body))
+    return _email(t, "follow_up", *_checked(p, subject, body))
 
 
 def next_email(conn, recipient_id, today=None):
@@ -145,7 +185,7 @@ def call_script(conn, recipient_id, today=None, log_hint=True):
         text += (f"\nAfterwards, log it: matter.py outreach log CASE {t['id']} --channel phone --outcome "
                  "<no_answer|left_message|call_back|needs_info|consult_offered|consult_scheduled|conflict_check|"
                  "referred_elsewhere|declined>\n")
-    outreach.refuse_if_unsafe("", text)
+    _checked(p, "", text)
     return {"kind": "call", "recipient_id": t["id"], "name": t["name"], "text": text}
 
 
@@ -162,5 +202,5 @@ def voicemail_script(conn, recipient_id, today=None, log_hint=True):
             f"{p['callback_phone']}. Thank you.\"\n")
     if log_hint:
         text += f"\nAfterwards, log it: matter.py outreach log CASE {t['id']} --channel voicemail --outcome left_message\n"
-    outreach.refuse_if_unsafe("", text)
+    _checked(p, "", text)
     return {"kind": "voicemail", "recipient_id": t["id"], "name": t["name"], "text": text}
