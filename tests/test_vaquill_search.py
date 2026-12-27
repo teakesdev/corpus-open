@@ -127,6 +127,9 @@ class VaquillCase(IsolatedConfig):
     def setUp(self):
         super().setUp()
         os.environ.pop("VAQUILL_API_KEY", None)
+        user = mock.patch.dict(os.environ, {"USER": "ty"})   # the CLI's default caller must be the grant's issuer
+        user.start()
+        self.addCleanup(user.stop)
         if self.grant:
             self.turn_on()
         if self.key:
