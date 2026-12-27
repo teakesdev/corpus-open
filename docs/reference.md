@@ -416,7 +416,8 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
   them, or `--found-via`, for example "the bar referral line"). Only a person can enter an email
   address or phone number, so a draft never goes to an address an agent guessed. `contact OFFICE_ID
   --email/--phone/--org` adds or corrects those on the same office (`""` clears one) and records who
-  changed which field, and when, without the details. Offices on the RFC 0002/0003 shortlist show on
+  changed which field, and when, without the details; an organization that would make the office a
+  duplicate is refused. Offices on the RFC 0002/0003 shortlist show on
   the board too. A name already there with the same organization or the same source is refused, with
   the id of the office to log to instead.
 - **Attempts.** `log` records one contact: the channel (email, phone, voicemail, web form,
@@ -429,7 +430,8 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
   declined, asked not to be contacted, or retained. The office's latest answer decides: an email you
   send afterwards keeps it, moves the next reminder and never cancels a consultation reminder. A
   lawyer who agrees after declining counts as retained. "Waiting" and "no response" are only for
-  offices that have never answered. A follow-up is a try on a later day; a call and the voicemail
+  offices that have never answered. While a reply the mail check found waits for your review, reviewing
+  it is what is due, not a follow-up. A follow-up is a try on a later day; a call and the voicemail
   left the same day are one. After a first contact with no answer a
   follow-up is due in 7 days, and after one follow-up with no answer the office counts as no
   response (`set follow_up_days 10`, `set max_follow_ups 2`). Consultations come up the day
@@ -450,7 +452,7 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
   searches only for the exact addresses of offices you track, so a reply from a paralegal's or any
   other address is not found: log it yourself. It logs the emails you sent (or links one you
   already logged within three days) and turns each reply into a proposal with a suggested outcome.
-  An email you sent after an office answered is mentioned but not logged as an attempt; one where
+  An email you sent after an office answered is logged too, and their answer still stands; one where
   the office is only in Cc is found only when another office you track is in To and himalaya reports
   the Cc line, which version 2 does not. A message it cannot read or date is skipped with a note, and
   the rest goes on. A reply changes nothing until you confirm it with `review ITEM_ID --confirm` (or
@@ -472,7 +474,12 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
   counted as one you contacted. Each result comes from that office's own entries, up to `--as-of`.
   `--declaration` adds an unsigned declaration shell under 28 U.S.C. § 1746 for you to check,
   edit and sign. Replies in your mailbox that you have not reviewed are flagged in the list, and
-  the declaration is refused until you review them. It says no attorney has agreed only when no entry
+  the declaration is refused until you review them. An office whose reply you dismissed, or confirmed and
+  then withdrew, is never said not to have responded: the declaration says it "sent a reply that I have
+  not recorded as an answer" (a reply that looks automatic does not count). A reply recorded with
+  `outreach respond` counts the same way only for a batch that was really sent. Batches today are
+  `nosend` simulations, so log a real answer with `outreach log`. With an earlier `--as-of` the
+  declaration gives its numbers as of that date; a future date is refused. It says no attorney has agreed only when no entry
   says one did, at any date. The list leaves out notes, message text, what offices said about your case, addresses,
   phone numbers, withdrawn entries, drafts you never sent and RFC 0002 `nosend` simulations.
 - **In the browser** (`matter.py ui`, the "Finding a lawyer" tab): what is due, every office with

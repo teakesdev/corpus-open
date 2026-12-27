@@ -105,14 +105,20 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 - **Efforts to obtain counsel says only what the log shows.** Replies no longer count as your
   attempts, and an office that only wrote to you is not one you contacted. Each kind of answer has
   its own wording, "after a follow-up" needs one on a later day, and a logged retainer always blocks
-  "no attorney has agreed". The declaration is refused while mailbox replies wait for review. A past
-  `--as-of` leaves out later entries, and names cannot add markup.
+  "no attorney has agreed". The declaration is refused while mailbox replies wait for review and for a
+  future `--as-of`, and never says that an office did not respond when a reply from it was dismissed or
+  withdrawn. A past `--as-of` leaves out later entries and says so, and names cannot add markup.
+- **Lawyer outreach: a reply waiting for review comes before a follow-up** in `board`, `due`, `thread`,
+  after `log` and in the browser, also for an office already counted as no response.
+- **Lawyer outreach: `mail check` logs an email you sent after an office answered**, so a reminder to
+  send what they asked for ends. It suggests "declined" or "asked not to be contacted" for more wordings.
 - **Outreach log: an email you send after an office answers keeps the answer** and the consultation
   reminder. A lawyer who agrees after declining counts as retained.
 - **Outreach log: withdrawing a mistaken decline** works in any order and puts the office back at the
   stage it had. An office asked not to be contacted stays so after a later decline.
-- **Outreach log:** adding the same office twice is refused with its id, replies recorded with
-  `outreach respond` show on the board, the morning message no longer says no lawyer offered a
+- **Outreach log:** adding the same office twice, or changing its organization to make a duplicate, is
+  refused with its id. A reply recorded with `outreach respond` shows on the board until you log an
+  attempt there, and after that only when the batch was really sent, not simulated (`nosend`). The morning message no longer says no lawyer offered a
   consultation after one did, and two programs opening an older case at once no longer crash.
 
 - **Verification.** PDF indexes preserve blank pages and ignore incomplete or older
