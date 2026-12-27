@@ -9,7 +9,10 @@ How it could fail, and the test that catches it:
   "sent": true is refused; the only commands run are message add / envelope search / message read
 - mail is read or drafts saved without the person's switch -> no grant, no call (fake log empty)
 - case text goes out without a record, or the record holds the text -> one hash-only egress line
-- unrelated mail is read or logged -> narrow queries; strangers and other free-mail senders skipped
+- unrelated mail is read or logged -> only an office's exact address counts, never its domain
+- one unreadable message or office stops every check -> it is skipped with a warning, the rest goes on
+- the quoted original decides the guess -> quotes and the kit's own sentences are dropped first
+- an answer from himalaya in another shape reads as "no replies" -> refused
 - a reply changes an office's state on its own -> pending until a person confirms
 - a message is counted twice, or a sent email you also logged is doubled -> dedupe and linking
 - an agent saves drafts or confirms replies -> refused
@@ -23,12 +26,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
-from matterkit import outreach_log as ol, outreach_mail as om, store
+from matterkit import outreach_compose as oc, outreach_log as ol, outreach_mail as om, store
 
 KIT = Path(__file__).resolve().parent.parent
 TODAY = date.today()
@@ -47,10 +51,11 @@ if data.get("fail"):
     sys.stderr.write("authentication failed\n")
     sys.exit(1)
 if "add" in argv:
-    print(json.dumps({{"id": "77", "sent": data.get("report_sent", False)}}))
+    print(json.dumps(data.get("add_answer", {{"id": "77", "sent": data.get("report_sent", False)}})))
 elif "search" in argv:
     box = argv[argv.index("--mailbox") + 1]
-    print(json.dumps({{"envelopes": data.get(box, [])}}))
+    page = int(argv[argv.index("--page") + 1]) if "--page" in argv else 1
+    print(json.dumps(data.get("search_answer", {{"envelopes": data.get(box, [])[(page - 1) * 50:page * 50]}})))
 elif "read" in argv:
     sys.stdout.write(data["raw"][argv[-1]])
 '''
@@ -81,11 +86,6 @@ class MailBase(unittest.TestCase):
                                    email="avery@firm.example")["id"]
         self.solo = ol.add_contact(self.conn, name="Blake Example", found_via="a friend's referral",
                                    email="blake.example@freemail.example")["id"]
-        # A reserved stand-in for a free-mail provider (gmail and the like), whose senders are matched
-        # by exact address, never by domain.
-        patch = mock.patch.object(om, "FREE_MAIL", om.FREE_MAIL | {"freemail.example"})
-        patch.start()
-        self.addCleanup(patch.stop)
         bindir = tempfile.mkdtemp(prefix="mk-fakebin-")
         self.fake = os.path.join(bindir, "himalaya")
         with open(self.fake, "w") as f:
@@ -135,6 +135,20 @@ class GuardTests(unittest.TestCase):
         ok = h._argv(("envelope", "search"), ["--mailbox", "sent", "--page-size", "50", "--", "to", "sender@example.org"])
         self.assertEqual(ok[1:4], ["--json", "envelope", "search"])
 
+    def test_only_the_exact_shapes(self):
+        h = om.Himalaya(binary="/bin/himalaya")
+        for cmd, args in ((("message", "add"), []), (("message", "add"), ["--mailbox", "sent", "--flag", "seen"]),
+                          (("message", "add"), ["--mailbox", "drafts", "--flag", "draft", "extra"]),
+                          (("message", "add"), ["--", "--sen"]), (("message", "add"), ["smtp"]),
+                          (("envelope", "search"), ["--mailbox", "inbox", "--page-size", "50"]),
+                          (("envelope", "search"), ["--mailbox", "inbox", "--page-size", "50", "--", "body", "x"])):
+            with self.assertRaises(om.MailError, msg=(cmd, args)):
+                h._argv(cmd, args)
+        with self.assertRaises(om.MailError):
+            h._argv(("message", "read"), ["--mailbox", "inbox", "--raw", "--", "1", "2"], json_out=False)
+        h._argv(("message", "read"), ["--mailbox", "inbox", "--raw", "--", "-1"], json_out=False)
+        om.Himalaya(account="work", binary="/x")._argv(("message", "add"), ["--mailbox", "drafts", "--flag", "draft"])
+
     def test_missing_binary(self):
         h = om.Himalaya()
         h.binary = None  # what shutil.which gives when himalaya is not installed
@@ -152,6 +166,50 @@ class GuardTests(unittest.TestCase):
         text = om.excerpt(raw("x@example.org", "We can help.\n\nOn Mon, Sam wrote:\n> my original message"
                                                ).encode())
         self.assertEqual(text, "We can help.")
+
+    def test_guess_reads_only_the_senders_words(self):
+        m = {"first": f"{oc.FIRST_ASK}", "follow": f"{oc.FOLLOW_UP_ASK}"}
+        for quoted in m.values():
+            self.assertEqual(om.guess(quoted), "unclear")  # quoted with no mark at all
+            outlook = f"Please call our office.\n\nFrom: Sam <sam@example.net>\nSent: Monday\nTo: Avery\nSubject: x\n\n{quoted}"
+            wrapped = f"Please call our office.\n\nOn Mon, Dec 1, 2026 at 10:00 AM Sam Example\n<sam@example.net> wrote:\n\n{quoted}"
+            for body in (outlook, wrapped):
+                text, got = om._read_reply(raw("a@example.org", body).encode())
+                self.assertEqual((text, got), ("Please call our office.", "call_back"))
+            for page in (f"<div>Please call our office.</div><blockquote>{quoted}</blockquote>",
+                         f'<div>Please call our office.</div><div class="gmail_quote">On Mon<div>{quoted}</div></div>'):
+                self.assertEqual(om._read_reply(self.html(page)), ("Please call our office.", "call_back"))
+
+    @staticmethod
+    def html(page):
+        return f"From: a@example.org\nContent-Type: text/html; charset=utf-8\n\n{page}".encode()
+
+    def test_an_answer_below_the_quote_is_kept(self):
+        text, got = om._read_reply(raw("a@example.org", "On Mon, Sam wrote:\n> hello\n\nPlease do not contact us."
+                                       ).encode())
+        self.assertEqual((text, got), ("Please do not contact us.", "opted_out"))
+        text, got = om._read_reply(self.html("<blockquote>We are unable to help.</blockquote>"))
+        self.assertEqual((text, got), ("We are unable to help.", "unclear"))  # shown, but not guessed from
+
+    def test_guess_wording(self):
+        for text, want in (("Happy to talk next week.\n\nTo unsubscribe from firm news click here", "consult_offered"),
+                           ("Please unsubscribe me.", "opted_out"),
+                           ("We can\u2019t take new cases. Please call our office if questions.", "declined"),
+                           ("We don\u2019t handle this.", "declined"),
+                           ("Sorry, I was out of the office. We are unable to take your case.", "declined")):
+            self.assertEqual(om.guess(text), want, text)
+        self.assertEqual(om._read_reply(self.html("<p>We can&#39;t take your case. Please call.</p>"))[1], "declined")
+        for head in ("Auto-Submitted: auto-replied", "Subject: Automatic reply: Inquiry", "X-Autoreply: yes"):
+            self.assertEqual(om._read_reply(f"{head}\n\nPlease call our office.".encode())[1], "auto_reply", head)
+
+    def test_excerpt_cannot_drive_a_terminal(self):
+        self.assertEqual(om.excerpt(raw("a@example.org", "ok \x1b[2J\x1b]0;x\x07hi\u202e").encode()), "ok hi")
+
+    def test_hostile_html_is_quick(self):
+        for piece in ("<", "<script", "<br ", "<!--", "On ", "&"):
+            start = time.monotonic()
+            om.excerpt(self.html(piece * 100000))
+            self.assertLess(time.monotonic() - start, 5, piece)
 
 
 class DraftTests(MailBase):
@@ -204,6 +262,55 @@ class DraftTests(MailBase):
         self.assertEqual(om.findings(self.conn, "all"), [])
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM outreach_mail_items").fetchall()[0][0], 0)
 
+    def test_a_failed_save_is_still_recorded_as_a_call(self):
+        self.turn_on()
+        self.set_data({"add_answer": {"id": "1"}})
+        with self.assertRaises(om.MailError) as cm:
+            om.save_draft(self.conn, self.d, self.firm, by="Pat Person")
+        self.assertIn("did not confirm", str(cm.exception))
+        self.set_data({"add_answer": []})
+        with self.assertRaises(om.MailError):
+            om.save_draft(self.conn, self.d, self.firm, by="Pat Person")
+        self.assertEqual(len(self.egress().splitlines()), 2)
+        with mock.patch.object(om.shutil, "which", return_value=None), self.assertRaises(om.MailError):
+            om.save_draft(self.conn, self.d, self.firm, by="Pat Person")
+        self.assertEqual(len(self.egress().splitlines()), 2)  # himalaya never ran
+
+    def test_a_saved_draft_counts_only_where_it_is(self):
+        r = om.save_draft(self.conn, self.d, self.firm, by="Pat Person")
+        os.remove(r["ref"])
+        again = om.save_draft(self.conn, self.d, self.firm, by="Pat Person")
+        self.assertEqual((again["already"], again["id"], os.path.exists(again["ref"])), (False, r["id"], True))
+        self.turn_on()
+        moved = om.save_draft(self.conn, self.d, self.firm, by="Pat Person")
+        self.assertEqual((moved["adapter"], moved["already"]), ("himalaya", False))
+
+    def test_an_address_that_changes_on_the_to_line_is_refused(self):
+        for bad in ("a(b)@firm.example", "jos\u00e9@firm.example"):
+            with self.assertRaises(ol.OutreachLogError):
+                ol.add_contact(self.conn, name="X", found_via="f", email=bad)
+            with self.assertRaises(ol.OutreachLogError):  # one an older version or an import let in
+                om.build_message({"name": "X", "to": bad, "subject": "s", "body": "b"})
+        with self.assertRaises(ol.OutreachLogError):
+            om.build_message({"name": "A\x0bBcc: q@q.example", "to": "a@firm.example", "subject": "s", "body": "b"})
+        om.build_message({"name": 'X" <evil@e.example>, "Y', "to": "o'b+c@firm.example", "subject": "s", "body": "b"})
+
+    def test_no_draft_while_a_reply_waits(self):
+        self.turn_on()
+        self.set_data({"inbox": [env("r1", "r1", "avery@firm.example", "sam@example.net", 1)],
+                       "raw": {"r1": raw("avery@firm.example", "Please do not contact us again.")}})
+        om.check(self.conn, self.d, by="Pat Person")
+        with self.assertRaises(ol.OutreachLogError) as cm:
+            om.save_draft(self.conn, self.d, self.firm, by="Pat Person")
+        self.assertIn("review", str(cm.exception))
+        om.review(self.conn, om.findings(self.conn)[0]["id"], "dismiss", by="Pat Person")
+        om.save_draft(self.conn, self.d, self.firm, by="Pat Person")
+
+    def test_himalayas_reason_is_shown(self):
+        clap = b"error: unexpected argument '--json' found\n\nUsage: himalaya\n\nFor more information, try '--help'.\n"
+        self.assertIn("unexpected argument", om._why(b"", clap))
+        self.assertEqual(om._why(b'{"error": "cannot log in"}', b"log line"), "cannot log in")
+
     def test_himalaya_failure_writes_nothing(self):
         self.turn_on()
         self.set_data({"fail": True})
@@ -226,12 +333,14 @@ class CheckTests(MailBase):
             "sent": [env("s1", "s1", "sam@example.net", "avery@firm.example", 4),
                      env("s2", "s2", "sam@example.net", "blake.example@freemail.example", 3),
                      env("s3", "s3", "sam@example.net", "landlord@unrelated.example", 2)],
-            "inbox": [env("r1", "r1", "paralegal@firm.example", "sam@example.net", 2),
+            "inbox": [env("r1", "r1", "avery@firm.example", "sam@example.net", 2),
+                      env("r5", "r5", "paralegal@firm.example", "sam@example.net", 2),
                       env("r2", "r2", "blake.example@freemail.example", "sam@example.net", 1),
                       env("r3", "r3", "stranger@unrelated.example", "sam@example.net", 1),
                       env("r4", "r4", "someone.else@freemail.example", "sam@example.net", 1)],
-            "raw": {"r1": raw("paralegal@firm.example", "Thank you. We are unable to take your matter."),
+            "raw": {"r1": raw("avery@firm.example", "Thank you. We are unable to take your matter."),
                     "r2": raw("blake.example@freemail.example", "Please call our office to set this up."),
+                    "r5": raw("paralegal@firm.example", "private"),
                     "r3": raw("stranger@unrelated.example", "private"),
                     "r4": raw("someone.else@freemail.example", "private")},
         }
@@ -245,9 +354,9 @@ class CheckTests(MailBase):
         searches = [c["argv"][c["argv"].index("--") + 1:] for c in self.calls() if "search" in c["argv"]]
         self.assertCountEqual(searches, [
             ["to", "avery@firm.example", "and", "after", since],
-            ["from", "@firm.example", "and", "after", since],
+            ["from", "avery@firm.example", "and", "after", since],
             ["to", "blake.example@freemail.example", "and", "after", since],
-            ["from", "blake.example@freemail.example", "and", "after", since],  # free mail: exact address only
+            ["from", "blake.example@freemail.example", "and", "after", since],
         ])
         reads = [c["argv"][-1] for c in self.calls() if "read" in c["argv"]]
         self.assertCountEqual(reads, ["r1", "r2"])
@@ -278,7 +387,10 @@ class CheckTests(MailBase):
         items = {f["recipient_id"]: f["id"] for f in om.findings(self.conn)}
         with self.assertRaises(ol.OutreachLogError):
             om.review(self.conn, items[self.firm], "confirm", by="agent:test")
-        done = om.review(self.conn, items[self.firm], "confirm", by="Pat Person")
+        with self.assertRaises(ol.OutreachLogError) as cm:  # a guess that closes the office is typed out
+            om.review(self.conn, items[self.firm], "confirm", by="Pat Person")
+        self.assertIn("--outcome declined", str(cm.exception))
+        done = om.review(self.conn, items[self.firm], "confirm", outcome="declined", by="Pat Person")
         self.assertEqual(done["review"], "confirmed")
         t = ol.thread(self.conn, self.firm)
         self.assertEqual(t["state"], "declined")
@@ -292,7 +404,7 @@ class CheckTests(MailBase):
     def test_unclear_needs_an_outcome(self):
         self.turn_on()
         box = self.mailbox()
-        box["raw"]["r1"] = raw("paralegal@firm.example", "Thanks for writing.")
+        box["raw"]["r1"] = raw("avery@firm.example", "Thanks for writing.")
         self.set_data(box)
         om.check(self.conn, self.d, by="Pat Person")
         item = next(f for f in om.findings(self.conn) if f["recipient_id"] == self.firm)
@@ -300,6 +412,119 @@ class CheckTests(MailBase):
             om.review(self.conn, item["id"], "confirm", by="Pat Person")
         om.review(self.conn, item["id"], "confirm", outcome="consult_offered", by="Pat Person")
         self.assertEqual(ol.thread(self.conn, self.firm)["state"], "your_move")
+
+    def one(self, sent=(), inbox=(), raws=None, **kw):
+        """Run a check over these messages."""
+        self.turn_on()
+        self.set_data({"sent": list(sent), "inbox": list(inbox), "raw": raws or {}} | kw)
+        return om.check(self.conn, self.d, by="Pat Person")
+
+    def test_an_email_after_their_answer_changes_nothing(self):
+        for outcome in ("consult_scheduled", "needs_info", "consult_offered", "conflict_check", "referred_elsewhere"):
+            rid = ol.add_contact(self.conn, name=outcome, found_via="f", email=f"{outcome}@other.example")["id"]
+            ol.log_attempt(self.conn, rid, channel="phone", outcome="left_message", occurred_on=TODAY - timedelta(days=5))
+            ol.log_attempt(self.conn, rid, channel="phone", direction="in", outcome=outcome,
+                           occurred_on=TODAY - timedelta(days=2),
+                           due_on=TODAY + timedelta(days=1) if outcome == "consult_scheduled" else None)
+            before = ol.thread(self.conn, rid)
+            r = self.one([env(outcome, outcome, "sam@example.net", f"{outcome}@other.example", 1)])
+            self.assertEqual((r["sent_logged"], r["sent_after_answer"]), (0, 1), outcome)
+            self.assertIn("came after they answered", " ".join(r["warnings"]))
+            self.assertEqual(ol.thread(self.conn, rid), before)
+        self.assertEqual(self.one([env(outcome, outcome, "sam@example.net", f"{outcome}@other.example", 1)])["warnings"], [])
+
+    def test_the_first_email_counts_when_they_answered_the_same_day(self):
+        ol.log_attempt(self.conn, self.firm, channel="phone", direction="in", outcome="consult_offered")
+        self.assertEqual(self.one([env("s1", "s1", "sam@example.net", "avery@firm.example", 0)])["sent_logged"], 1)
+
+    def test_one_bad_message_does_not_stop_the_rest(self):
+        odd = "Content-Type: text/plain; charset=unknown-8bit\n\nPlease call our office."
+        r = self.one(inbox=[env("gone", "gone", "avery@firm.example", "sam@example.net", 1),
+                            env("odd", "odd", "avery@firm.example", "sam@example.net", 1),
+                            env("r2", "r2", "blake.example@freemail.example", "sam@example.net", 1)],
+                     raws={"odd": odd, "r2": raw("blake.example@freemail.example", "Please call.")})
+        self.assertEqual(r["replies"], 2)
+        self.assertEqual(len(r["warnings"]), 1)  # "gone" could not be read; the next check tries again
+        self.assertEqual({f["suggested_outcome"] for f in om.findings(self.conn)}, {"call_back"})
+        with mock.patch.object(om, "_body_text", side_effect=IndexError):  # the parser itself fails
+            r = self.one(inbox=[env("x", "x", "avery@firm.example", "sam@example.net", 1)], raws={"x": odd})
+        self.assertEqual(r["replies"], 1)
+
+    def test_turning_mail_off_or_the_daily_limit_stops_a_running_check(self):
+        self.turn_on()
+        calls = []
+
+        class Stops:
+            def search(_, mailbox, query, page=1):
+                calls.append(mailbox)
+                om.mail_off(self.d, self.conn, issuer="Pat Person")
+                return []
+        r = om.check(self.conn, self.d, by="Pat Person", adapter=Stops())
+        self.assertEqual((calls, r["searched"]), (["sent"], 1))
+        self.assertIn("stopped before the end", r["warnings"][0])
+        with mock.patch.object(om, "DAILY_BUDGET", 3):
+            self.turn_on()  # one call is already recorded today
+        r = om.check(self.conn, self.d, by="Pat Person")
+        self.assertEqual((len(self.calls()), r["searched"]), (2, 2))
+        self.assertIn("limit", r["warnings"][0])
+
+    def test_every_page_is_read(self):
+        many = [env(f"n{i}", f"n{i}", "avery@firm.example", "sam@example.net", 1) for i in range(60)]
+        r = self.one(inbox=many, raws={f"n{i}": raw("avery@firm.example", "Hello.") for i in range(60)})
+        self.assertEqual((r["replies"], r["warnings"]), (60, []))
+        with mock.patch.object(om, "MAX_PAGES", 1):
+            self.assertIn("more than 50", self.one(inbox=many)["warnings"][0])
+
+    def test_one_email_to_two_offices_counts_for_each(self):
+        both = env("s1", "s1", "sam@example.net", "avery@firm.example", 1)
+        both["cc"] = [{"email": "blake.example@freemail.example"}]
+        self.assertEqual(self.one([both])["sent_logged"], 2)
+        self.assertEqual(self.one([both])["sent_logged"], 0)
+        self.assertEqual({ol.thread(self.conn, i)["attempt_count"] for i in (self.firm, self.solo)}, {1})
+
+    def test_dates(self):
+        for i, (when, want) in enumerate((("Tue, 01 Dec 2026 10:00:00 +0000", date(2026, 12, 1)),
+                                          ("2026-12-01T10:00:00Z", date(2026, 12, 1)), (None, None), ("soon", None),
+                                          ("2099-01-01T00:00:00Z", None))):
+            self.assertEqual(om._message_on({"date": when}, date(2026, 12, 27)), want, when)
+        r = self.one([env("s1", "s1", "sam@example.net", "avery@firm.example", 1) | {"date": None}])
+        self.assertEqual((r["sent_logged"], ol.thread(self.conn, self.firm)["attempt_count"]), (0, 0))
+        self.assertIn("no readable date", r["warnings"][0])
+
+    def test_an_answer_in_another_shape_is_not_no_replies(self):
+        for answer in ([{"id": "1"}], {"items": []}, {"envelopes": {"a": 1}}, {"envelopes": ["a"]},
+                       {"envelopes": [], "nextPage": None, "total": None, "errors": []}):
+            with self.assertRaises(om.MailError, msg=answer):
+                self.one(search_answer=answer)
+
+    def test_an_email_or_reply_you_logged_a_day_off_is_linked(self):
+        ol.log_attempt(self.conn, self.firm, channel="email", outcome="awaiting_reply", occurred_on=TODAY - timedelta(days=5))
+        r = self.one([env("s2", "s2", "sam@example.net", "avery@firm.example", 4),
+                      env("s1", "s1", "sam@example.net", "avery@firm.example", 5)])
+        self.assertEqual((r["sent_linked"], r["sent_logged"], r["warnings"]), (1, 1, []))  # the exact day wins
+        ol.log_attempt(self.conn, self.solo, channel="email", outcome="awaiting_reply", occurred_on=TODAY - timedelta(days=5))
+        ol.log_attempt(self.conn, self.solo, channel="email", direction="in", outcome="declined", occurred_on=TODAY)
+        r = self.one([env("s3", "s3", "sam@example.net", "blake.example@freemail.example", 4)],
+                     [env("r1", "r1", "blake.example@freemail.example", "sam@example.net", 1)],
+                     {"r1": raw("blake.example@freemail.example", "We must decline.")})
+        self.assertEqual(r["sent_linked"], 1)
+        self.assertIn("matched to the one you logged", r["warnings"][0])
+        om.review(self.conn, om.findings(self.conn)[0]["id"], "confirm", outcome="declined", by="Pat Person")
+        self.assertEqual(ol.thread(self.conn, self.solo)["attempt_count"], 2)
+
+    def test_two_offices_with_one_address(self):
+        self.conn.execute("UPDATE outreach_recipients SET email='avery@firm.example' WHERE id=?", (self.solo,))
+        self.conn.commit()
+        named = env("s1", "s1", "sam@example.net", "avery@firm.example", 2)
+        named["to"][0]["name"] = "Blake Example"
+        r = self.one([named], [env("r1", "r1", "avery@firm.example", "sam@example.net", 1)],
+                     {"r1": raw("avery@firm.example", "Hello.")})
+        self.assertEqual((r["sent_logged"], r["replies"]), (1, 1))
+        self.assertEqual(ol.thread(self.conn, self.solo)["attempt_count"], 1)
+        self.assertEqual(len(r["warnings"]), 1)
+        self.assertIn("may belong to Avery Example", r["warnings"][0])
+        ol.log_attempt(self.conn, self.firm, channel="phone", outcome="no_answer")
+        self.assertEqual(om.check(self.conn, self.d, by="Pat Person")["replies"], 0)  # not counted for the other now
 
     def test_check_needs_the_switch_and_himalaya(self):
         with self.assertRaises(om.MailError):

@@ -25,8 +25,8 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   writes the next email, call script or voicemail from the case posture, never from the evidence.
   `email` puts the next email in your drafts, as an `.eml` file or, with `mail on`, in your
   himalaya Drafts folder; matter-kit never sends mail and refuses any himalaya send. `mail check`
-  finds the emails you sent your offices and their replies, and a reply changes nothing until you
-  confirm it with `review`. `efforts` writes the dated list of attempts for a motion to appoint
+  (himalaya 2) finds the emails you sent your offices and their replies, by exact address only, and
+  a reply changes nothing until you confirm it with `review`. `efforts` writes the dated list of attempts for a motion to appoint
   counsel, with an optional unsigned declaration shell (28 U.S.C. § 1746). Deadline Watch adds a
   lawyer-outreach section, and agents get five tools (MCP `matter.outreach_*`, Hermes
   `matter_outreach_*`; the plugin now has twenty). The browser has a "Finding a lawyer" tab for

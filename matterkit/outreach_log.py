@@ -116,7 +116,8 @@ CREATE TABLE IF NOT EXISTS outreach_settings (
 """
 TABLES = ("outreach_recipients", "outreach_attempts")
 
-EMAIL_RE = re.compile(r"^[^@\s<>\"',;:]+@[^@\s<>\"',;:]+\.[A-Za-z]{2,}$")
+# Plain ASCII addresses only: a comment, as in "a(b)", is dropped when a To line is read back.
+EMAIL_RE = re.compile(r"^(?!-)[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$")
 PHONE_RE = re.compile(r"^\+?[0-9().\-\s]+?(?:\s*(?:ext\.?|x)\s*[0-9]{1,6})?$", re.I)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 

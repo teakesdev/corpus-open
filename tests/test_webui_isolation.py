@@ -186,7 +186,7 @@ class TestUiUnderHarness(unittest.TestCase):
                  ("GET", c + f"/outreach/offices/{office}/script?kind=call", None, None),
                  ("POST", c + f"/outreach/offices/{office}/attempts", {"channel": "email", "outcome": "awaiting_reply"}, None),
                  ("POST", c + f"/outreach/attempts/{attempt}/withdraw", {"reason": "logged twice"}, None),
-                 ("POST", c + f"/outreach/replies/{reply}", {"decision": "confirm"}, None),
+                 ("POST", c + f"/outreach/replies/{reply}", {"decision": "confirm", "outcome": "declined"}, None),
                  ("GET", c + "/outreach/efforts?format=md&declaration=1", None, None),
                  ("GET", c + "/conduct?status=all", None, None), ("GET", c + "/conduct/export?format=csv", None, None),
                  ("POST", c + "/conduct", {"date": "2026-01-06", "by_whom": "counsel", "text": "Another synthetic entry",

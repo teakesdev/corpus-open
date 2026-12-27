@@ -20,7 +20,7 @@ Add an **attempt log** to outreach, with a **mail adapter** that can save drafts
 - **Mail adapter** (`outreach_mail.py`): `save_draft`, `search`, `read`, and no send method.
   - `himalaya` runs with `--json` and an allow-list of exactly `message add --mailbox <drafts> --flag draft`, `envelope search` and `message read`. Any argv with `send`/`--send` is refused before exec. Himalaya keeps the credentials, and matter-kit never reads its config.
   - `eml` writes a `.eml` file for any mail app. The web UI also offers `mailto:`.
-- **Reading mail** (`outreach mail check`) searches only for what this case contacted: Sent for `to <address> and after <draft date>`, and the inbox for `from <address or office domain> and after <first contact>`. Free-mail domains match the exact address only.
+- **Reading mail** (`outreach mail check`) searches only for what this case contacted: Sent for `to <address> and after <draft date>`, and the inbox for `from <address> and after <first contact>` (exact addresses only since the code review of 2026-12: a domain search read strangers' mail). Free-mail domains match the exact address only.
   - A Sent match becomes a `mail_sent` attempt automatically.
   - A reply becomes a pending finding with an offline keyword guess at the outcome. A person confirms or dismisses it.
   - Message-ID hashes dedupe.
@@ -54,7 +54,7 @@ No existing table or column changes meaning.
 | matter-kit sends mail | A fake `himalaya` on `PATH` records argv, and `send`/`--send` is refused before exec. |
 | A simulated batch or unsent draft counts as an attempt | The export has zero rows after `nosend` and after a draft with no Sent match. |
 | The export leaks an office's view of the merits, or case facts | A sentinel in a note or reply never appears in md, csv or the declaration. |
-| The check reads unrelated mail | The search uses only contacted addresses or domains, and free-mail matches the exact address. |
+| The check reads unrelated mail | The search uses only exact office addresses. |
 | A misread reply changes a state | The state is unchanged after `check` until a person confirms. |
 | Nagging a declined office, or too many follow-ups | `due` and `draft --follow-up` refuse suppressed recipients, and the cap holds. |
 | The morning check goes online or writes | It runs on a read-only connection with no `himalaya` on `PATH`. |
