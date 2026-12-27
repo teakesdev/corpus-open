@@ -199,7 +199,9 @@ class EffortsTests(unittest.TestCase):
                 self.conn.execute("INSERT INTO outreach_batch_items (batch_id,recipient_id,draft_id,send_status) "
                                   "VALUES (?,?,'d',?)", (transport, rid, status))
             outreach.set_response(self.conn, rid, "consultation")
-            self.assertIn(f"Of those, 1 {want}.", self.text(3))
+            text = self.text(3)
+            self.assertIn(f"Of those, 1 {want}.", text)
+            self.assertEqual("[CHECK: `outreach respond` recorded a reply from nosend" in text, transport == "nosend")
             ol.withdraw(self.conn, made["id"], reason="test", by="Pat Person")
 
     def test_as_of_a_past_date_leaves_out_later_attempts(self):

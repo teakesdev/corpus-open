@@ -107,15 +107,23 @@ def _replied(conn, recipient_id, today):
     return ol.batch_reply(conn, recipient_id, today) is not None
 
 
+def _batch_replies(conn):
+    """Offices with a reply recorded through the batch flow, simulated batches included."""
+    if not ol._has(conn, "outreach_batch_items"):
+        return set()
+    return {r[0] for r in conn.execute("SELECT recipient_id FROM outreach_batch_items WHERE response_state<>'none'")}
+
+
 def collect(conn, today=None):
     """{"offices", "attempts", "replies", "counts", "unreviewed", "agreed"}, as of `today`. "attempts"
     are the contacts you made and "replies" the ones offices made. "counts" has the offices you
     contacted, your attempts, the offices only they contacted ("wrote_in") and the contacted offices by
     standing. "unreviewed" (mailbox replies waiting for review) and "agreed" (any active attempt says a
-    lawyer agreed) look at the whole log, whatever `today` is; "later" says it has attempts after that."""
+    lawyer agreed) look at the whole log, whatever `today` is; "later" says it has attempts after that.
+    "batch_replies" names offices shown as silent though `outreach respond` recorded a reply."""
     today = ol._today(today)
     conf, waiting, everything = ol.settings(conn), _unreviewed(conn), ol.attempts(conn)
-    offices, attempts, replies = [], [], []
+    batch, batch_replies, offices, attempts, replies = _batch_replies(conn), [], [], [], []
     for t in ol.board(conn, today=today):
         acts = t["attempts"]
         pending = [on for on in waiting.get(t["id"], []) if on <= today.isoformat()]
@@ -126,6 +134,8 @@ def collect(conn, today=None):
             standing = "unreviewed"
         elif standing in ("waiting", "no_response", "no_response_after_follow_up") and _replied(conn, t["id"], today):
             standing = "replied"
+        if t["id"] in batch and standing in ("waiting", "no_response", "no_response_after_follow_up"):
+            batch_replies.append(_who(t))
         offices.append({"office": _who(t), "first": min([a["occurred_on"] for a in acts[:1]] + pending),
                         "attempts": sum(a["direction"] == "out" for a in acts), "standing": standing,
                         "result": RESULT[standing]})
@@ -143,6 +153,7 @@ def collect(conn, today=None):
     counts |= {k: contacted.count(k) for k in RESULT}
     return {"offices": offices, "attempts": attempts, "replies": replies, "counts": counts,
             "unreviewed": sum(len(v) for v in waiting.values()),
+            "batch_replies": batch_replies,
             "agreed": any(a["outcome"] == "retained" for a in everything),
             "later": len(everything) > len(ol._until(everything, today)), "as_of": today.isoformat()}
 
@@ -222,6 +233,10 @@ def declaration(data, posture):
     if parts:
         joined = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
         paras.append(f"Of those, {'as of ' + data['as_of'] + ', ' if data['later'] else ''}{joined}.")
+    if data["batch_replies"]:
+        paras.append(f"[CHECK: `outreach respond` recorded a reply from {'; '.join(_md(o) for o in data['batch_replies'])}, "
+                     "which this list does not count. If an office really answered, log that with `outreach log` and "
+                     "make this again.]")
     if data["agreed"]:
         paras.append("[CHECK: the log shows an attorney who agreed to represent you. Describe that here, or "
                      "do not use this declaration.]")

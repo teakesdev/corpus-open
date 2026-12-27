@@ -478,7 +478,8 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
   then withdrew, is never said not to have responded: the declaration says it "sent a reply that I have
   not recorded as an answer" (a reply that looks automatic does not count). A reply recorded with
   `outreach respond` counts the same way only for a batch that was really sent. Batches today are
-  `nosend` simulations, so log a real answer with `outreach log`. With an earlier `--as-of` the
+  `nosend` simulations, so log a real answer with `outreach log`; the draft carries a `[CHECK]` note when
+  such a reply exists for an office it calls silent. With an earlier `--as-of` the
   declaration gives its numbers as of that date; a future date is refused. It says no attorney has agreed only when no entry
   says one did, at any date. The list leaves out notes, message text, what offices said about your case, addresses,
   phone numbers, withdrawn entries, drafts you never sent and RFC 0002 `nosend` simulations.
