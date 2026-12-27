@@ -1092,6 +1092,19 @@ Run `python3 matter.py rules check "Fed. R. Civ. P. 12(b)(6)"` or use the MCP to
 check explicit Civil and Evidence rule citations offline, including `FRCP` and `FRE`.
 A bare “Rule 12” names no rule set. The index excludes supplemental rules.
 
+Brief check and the guard read `Fed. R. Civ. P.`, `F.R.C.P.`, `FRCP`, the full name, their
+evidence counterparts and “Rule 12 of the Federal Rules of Civil Procedure”. They also read later
+rules in a list, such as `FRCP 12(b)(1) and 12(b)(6)`. They prefer to miss a cite than to
+warn about an ordinary number, so check these by hand:
+
+- A later bare number followed by more words, as in “FRCP 8 and 99 require”.
+- A later subdivision without its rule number, as in “12(b)(1) and (6)”.
+- The end of a range. `12(b)(1)-(6)` checks only `12(b)(1)`, and `12-15` is skipped.
+- A subdivision after a space that the rule does not have, as in `12(b) (99)`. Only `12(b)` is
+  checked, because the rest may be prose or a numbered paragraph. The report shows what was checked.
+
+`rules check` takes one cite and no year or other text after it.
+
 A match means the rule number and each case-sensitive subdivision occur together in
 this edition. Open the Corpus link to read the whole rule. Check the current wording
 and whether it supports your statement. A missing entry calls for review and can
@@ -1100,7 +1113,9 @@ authority is marked verified. An attached rules pack remains the source for quot
 
 The index pairs the December 25, 2026 Corpus browse list with subdivision labels
 from [OLRC release 119-142](https://uscode.house.gov/download/releasepoints/us/pl/119/142/xml_usc28a@119-142.zip).
-It predates the December 2026 amendments. To reproduce it, extract `usc28a.xml` and run
+It predates the [amendment to Evidence Rule 801](https://www.supremecourt.gov/orders/courtorders/frev26_da3i.pdf)
+that the Supreme Court ordered to take effect on December 1, 2026. Rules 803(24) and 804(b)(5) match
+only as “Transferred to Rule 807” placeholders, and the result says so. To reproduce it, extract `usc28a.xml` and run
 `python3 scripts/refresh_federal_rules.py path/to/usc28a.xml > candidate.json`.
 Compare with `matterkit/data/federal_rules.json` before replacing it. For a new edition,
 first verify the XML hash, the Corpus rule inventory and any changed designations.
