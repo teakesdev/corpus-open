@@ -806,8 +806,31 @@ OUTREACH_CHOICES = {"channels": [[k, ol.CHANNEL_LABELS[k]] for k in ol.CHANNELS]
 ABOUT = "About you and the case"  # the page's section for the posture; errors point to it by name
 
 
-def _outreach_error(e):
-    return HttpError(404 if e.kind == "not-found" else 409 if e.kind == "duplicate" else 400, str(e))
+OUTREACH_LABEL = {  # a refusal's field name -> the page's label for it
+    "follow_up_days": "Days to wait for an answer",
+    "max_follow_ups": "Follow-ups before an office counts as no response",
+    "org": "Firm or organization", "intake_url": "Intake or contact page", "source_url": "A page about them",
+    "case_type": "Kind of case", "issue_general": "What the case is about", "deadline": "Next deadline",
+    "deadline_label": "What is due then", "fee": "Fee arrangements you can consider",
+    "representation": "What help you want", "sender_name": "Your name", "callback_phone": "Your call-back number"}
+
+
+def _outreach_error(e, conn=None):
+    """The refusal in the page's words: its field labels, and names instead of ids."""
+    msg = str(e)
+    field, _, rest = msg.partition(" ")
+    if field in OUTREACH_LABEL:
+        msg = f"{OUTREACH_LABEL[field]} {rest}"
+
+    def named(m):
+        t = ol.thread(conn, m[0]) if conn is not None else None
+        return t["name"] if t else "that office"
+    msg = re.sub(r"\bor_[0-9a-f]{12}\b", named, msg)
+    msg = re.sub(r"\boa_[0-9a-f]{12}\b", "that entry", msg)
+    msg = re.sub(r"\bom_[0-9a-f]{12}\b", "that reply", msg)
+    if msg.startswith("that "):
+        msg = "T" + msg[1:]
+    return HttpError(404 if e.kind == "not-found" else 409 if e.kind == "duplicate" else 400, msg)
 
 
 def _mailto(to, subject, body):
@@ -836,8 +859,21 @@ def h_outreach_add(app, req, case):
                                   practice_area=body.get("practice_area"), jurisdiction=body.get("jurisdiction"),
                                   by=store.attribution(req.identity.author))
         except ol.OutreachLogError as e:
-            raise _outreach_error(e) from None
+            raise _outreach_error(e, conn) from None
         return {"office": ol.thread(conn, made["id"])}
+
+
+def h_outreach_contact(app, req, case):
+    """Add, correct or clear an office's email, phone or organization (an empty field clears it)."""
+    body = req.json()
+    office = req.params["office"]
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            ol.update_contact(conn, office, email=body.get("email"), phone=body.get("phone"), org=body.get("org"),
+                              by=store.attribution(req.identity.author))
+        except ol.OutreachLogError as e:
+            raise _outreach_error(e, conn) from None
+        return {"office": ol.thread(conn, office)}
 
 
 def h_outreach_log(app, req, case):
@@ -850,7 +886,7 @@ def h_outreach_log(app, req, case):
                                   due_on=body.get("due_on"), note=body.get("note"),
                                   by=store.attribution(req.identity.author))
         except ol.OutreachLogError as e:
-            raise _outreach_error(e) from None
+            raise _outreach_error(e, conn) from None
         warning = made.pop("warning")
         return {"attempt": made, "warning": warning, "office": ol.thread(conn, office)}
 
@@ -862,7 +898,7 @@ def h_outreach_withdraw(app, req, case):
             made = ol.withdraw(conn, req.params["attempt"], reason=body.get("reason"),
                                by=store.attribution(req.identity.author))
         except ol.OutreachLogError as e:
-            raise _outreach_error(e) from None
+            raise _outreach_error(e, conn) from None
         return {"attempt": made, "office": ol.thread(conn, made["recipient_id"])}
 
 
@@ -873,7 +909,8 @@ def h_outreach_script(app, req, case):
         raise HttpError(400, "kind must be email, call or voicemail")
     office = req.params["office"]
     with _store(app, case) as (conn, pin):
-        if ol.thread(conn, office) is None:
+        t = ol.thread(conn, office)
+        if t is None:
             raise HttpError(404, "No such office in this case.")
         p = ol.settings(conn)["posture"]
         missing = [OUTREACH_FIELD[k] for k in oc.REQUIRED if not p.get(k)]
@@ -881,13 +918,15 @@ def h_outreach_script(app, req, case):
             raise HttpError(400, f"Fill in {ABOUT} first. Missing: {', '.join(missing)}.")
         if kind == "voicemail" and not p.get("callback_phone"):
             raise HttpError(400, f"A voicemail needs your call-back number. Add it under {ABOUT}.")
+        if kind == "email" and not t["email"]:
+            raise HttpError(400, f"{t['name']} has no email address yet. Add one under Edit contact details.")
         try:
             if kind == "email":
                 made = oc.next_email(conn, office)
                 return made | {"mailto": _mailto(made["to"], made["subject"], made["body"])}
             return (oc.call_script if kind == "call" else oc.voicemail_script)(conn, office, log_hint=False)
         except ol.OutreachLogError as e:
-            raise _outreach_error(e) from None
+            raise _outreach_error(e, conn) from None
 
 
 def h_outreach_settings(app, req, case):
@@ -908,11 +947,12 @@ def h_outreach_settings(app, req, case):
         try:
             for key, value in changes.items():
                 ol._check_setting(key, value)
+            oc.check_posture(body.get("posture") or {})
             conf = ol.settings(conn)
             for key, value in changes.items():
                 conf = ol.set_setting(conn, key, value, by=by)
         except ol.OutreachLogError as e:
-            raise _outreach_error(e) from None
+            raise _outreach_error(e, conn) from None
         return {"settings": {k: conf[k] for k in ("posture",) + OUTREACH_SETTABLE}}
 
 
@@ -925,7 +965,7 @@ def h_outreach_review(app, req, case):
             item = om.review(conn, req.params["reply"], body.get("decision"), outcome=body.get("outcome") or None,
                              due_on=body.get("due_on") or None, by=store.attribution(req.identity.author))
         except ol.OutreachLogError as e:
-            raise _outreach_error(e) from None
+            raise _outreach_error(e, conn) from None
         return {"reply": item, "office": ol.thread(conn, item["recipient_id"])}
 
 
@@ -938,10 +978,14 @@ def h_outreach_efforts(app, req, case):
     if fmt == "csv" and decl == "1":
         raise HttpError(400, "The declaration draft comes with the Markdown list, not the spreadsheet.")
     with _store(app, case) as (conn, pin):
+        waiting = len(om.findings(conn)) if decl == "1" else 0
+        if waiting:  # one of them may be the lawyer who said yes
+            raise HttpError(400, f"{waiting} {'reply waits' if waiting == 1 else 'replies wait'} for your review. "
+                                 "Confirm or dismiss each one under Replies to review, then make the declaration draft.")
         try:
             text = oe.export(conn, fmt, decl == "1")
         except ol.OutreachLogError as e:
-            raise _outreach_error(e) from None
+            raise _outreach_error(e, conn) from None
     return {"format": fmt, "filename": f"efforts-to-obtain-counsel.{fmt}", "text": text}
 
 
@@ -1068,6 +1112,7 @@ ROUTES = [
     ("GET", CASE + r"/witnesses/" + WITNESS + r"/contact", "read", h_witness_contact),
     ("GET", CASE + r"/outreach", "read", h_outreach),
     ("POST", CASE + r"/outreach/offices", "write", h_outreach_add),
+    ("POST", CASE + r"/outreach/offices/" + OFFICE + r"/contact", "write", h_outreach_contact),
     ("POST", CASE + r"/outreach/offices/" + OFFICE + r"/attempts", "write", h_outreach_log),
     ("GET", CASE + r"/outreach/offices/" + OFFICE + r"/script", "read", h_outreach_script),
     ("POST", CASE + r"/outreach/attempts/" + ATTEMPT + r"/withdraw", "write", h_outreach_withdraw),

@@ -1319,6 +1319,7 @@ const OUTREACH_FILTERS = [["open", "Still open"], ["closed", "Closed"], ["all", 
 const OUTREACH_DIRECTION = [["out", "I contacted them"], ["in", "They contacted me"]];
 const OUTREACH_SOURCE = { agent: "entered by an assistant", mail_sent: "found in your sent mail", mail_reply: "found in your inbox" };
 const OUTREACH_WAITING = ["no_answer", "left_message", "awaiting_reply"];  // outcomes that mean you are still waiting on them
+const OUTREACH_FINAL = ["declined", "opted_out"];  // outcomes that stop all contact: never picked for the person
 const OUTREACH_POSTURE = {
   court: ["Court", "For example: the U.S. District Court for the District of Example"],
   role: ["Your role", "For example: a self-represented plaintiff"],
@@ -1339,6 +1340,12 @@ function saveText(name, text, type) {
   el("a", { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+// A field holds typed work when it differs from what the page first put in it.
+function edited(n) {
+  if (n.tagName !== "SELECT") return n.value !== n.defaultValue;
+  const first = n.querySelector("option[selected]") || n.querySelector("option");
+  return n.value !== (first ? first.value : "");
+}
 function copyButton(text, label) {
   return el("button", { class: "btn quiet", type: "button", text: label, onclick: async () => {
     try { await navigator.clipboard.writeText(text); toast("Copied."); } catch { toast("Copying isn't allowed here. Select the text and copy it instead."); }
@@ -1353,11 +1360,16 @@ async function viewOutreach(panel, c, alive) {
   const toggles = OUTREACH_FILTERS.map(([k, name]) => el("button", { type: "button", text: name, onclick: () => { state.outreachFilter = k; show(false); } }));
   const list = el("ul", { class: "amend-list outreach-list" });
   let latest = 0;
+  const drafts = new Map();  // typed but unsaved, by field id: redrawing the cards must not lose it
+  const fields = () => [repliesBox, list].flatMap((box) => ["input", "select", "textarea"].flatMap((tag) => [...box.querySelectorAll(tag)]));
+  const keepDrafts = () => fields().forEach((n) => { if (edited(n)) drafts.set(n.id, n.value); else drafts.delete(n.id); });
   const show = (keepFocus) => {
+    keepDrafts();
+    const typingIn = document.activeElement && document.activeElement.id;
     toggles.forEach((b, i) => b.setAttribute("aria-pressed", String(OUTREACH_FILTERS[i][0] === state.outreachFilter)));
     const { board, due, replies } = current;
     clear(dueBox).append(due.length
-      ? el("ul", { class: "attention" }, due.map((d) => el("li", {}, el("span", {}, el("b", { text: d.name }), d.org ? ` (${d.org})` : "", `: ${d.action}`,
+      ? el("ul", { class: "attention outreach-next" }, due.map((d) => el("li", {}, el("span", {}, el("b", { text: d.name }), d.org ? ` (${d.org})` : "", `: ${d.action}`,
         d.overdue_days ? `, ${plural(d.overdue_days, "day", "days")} overdue` : d.due_on ? `, ${fmtDate(d.due_on)}` : ""))))
       : el("p", { class: "muted", text: board.length ? "Nothing needs doing today." : "No offices yet. Add one below." }));
     clear(repliesBox);
@@ -1370,7 +1382,14 @@ async function viewOutreach(panel, c, alive) {
     heading.textContent = `${OUTREACH_FILTERS.find(([k]) => k === state.outreachFilter)[1]} (${shown.length})`;
     clear(list).append(...(shown.length ? shown.map((t) => outreachOffice(c, t, choices, reload, alive))
       : [el("li", { class: "muted", text: state.outreachFilter === "closed" ? "No office has closed yet." : board.length ? "Nothing here. Choose All offices to see the rest." : "No offices yet. Add one below." })]));
-    if (keepFocus) heading.focus();  // the control that was pressed may be gone; keep the keyboard in this part of the page
+    const back = fields().filter((n) => drafts.has(n.id));
+    back.forEach((n) => {
+      n.value = drafts.get(n.id);
+      for (let d = n.closest("details"); d; d = d.parentNode.closest("details")) d.setAttribute("open", "");
+    });
+    const typing = back.find((n) => n.id === typingIn);
+    if (typing) typing.focus();
+    else if (keepFocus) heading.focus();  // the control that was pressed may be gone; keep the keyboard in this part of the page
   };
   const reload = async (keepFocus) => {
     const mine = ++latest;
@@ -1379,7 +1398,7 @@ async function viewOutreach(panel, c, alive) {
       if (mine !== latest || !alive()) return;
       current = fresh;
     } catch (ex) {
-      if (mine === latest && alive()) clear(list).append(el("li", { class: "error", role: "alert", text: ex.message }));
+      if (mine === latest && alive()) { keepDrafts(); clear(list).append(el("li", { class: "error", role: "alert", text: ex.message })); }
       return;
     }
     show(keepFocus);
@@ -1389,10 +1408,10 @@ async function viewOutreach(panel, c, alive) {
     el("h3", { text: "Needs a next step" }), dueBox),
   repliesBox,
   el("section", {}, heading, el("div", { class: "segmented", role: "group", "aria-label": "Show" }, toggles), list),
-  el("section", {}, el("h2", { text: "Add an office" }), outreachAddForm(c, alive)),
+  el("section", {}, el("h2", { text: "Add an office" }), outreachAddForm(c, reload, alive)),
   el("section", {}, el("h2", { text: "About you and the case" }),
     el("p", { class: "lede", text: "Every message is written from these lines. They say where the case stands and what help you want, never the facts or your evidence." }),
-    outreachAboutForm(c, current.settings, choices, alive)),
+    outreachAboutForm(c, current.settings, choices, reload, alive)),
   el("section", {}, el("h2", { text: "List of efforts for the court" }), outreachEfforts(c, alive)));
   show(false);
 }
@@ -1417,6 +1436,7 @@ function outreachAttempt(c, a, reload, alive) {
       try {
         await api("POST", `/cases/${c.id}/outreach/attempts/${a.id}/withdraw`, { reason: reason.value.trim() });
         toast(`Withdrawn in ${c.title}. It no longer counts; the record keeps who withdrew it and why.`);
+        form.reset();
         if (alive()) await reload(true);
       } catch (ex) {
         if (alive()) err.textContent = ex.message;
@@ -1449,6 +1469,7 @@ function outreachOffice(c, t, choices, reload, alive) {
     const b = el("button", { class: "btn quiet", type: "button", text: label, "aria-describedby": nameId, onclick: () => { if (!b.disabled) showScript(b, kind); } });
     return b;
   };
+  const logForm = outreachLogForm(c, t, choices, nameId, reload, alive);
   const buttons = [];
   if (t.email && (t.state === "not_contacted" || (t.state === "waiting" && t.follow_ups_left))) {
     buttons.push(action(t.state === "not_contacted" ? "Write the first email" : "Write a follow-up", "email"));
@@ -1470,7 +1491,38 @@ function outreachOffice(c, t, choices, reload, alive) {
     out,
     el("details", { class: "amend-history" }, el("summary", { text: `What happened (${t.attempts.length})` }),
       t.attempts.length ? el("ol", {}, t.attempts.map((a) => outreachAttempt(c, a, reload, alive))) : el("p", { class: "muted", text: "Nothing logged yet." })),
-    el("details", { class: "witness-edit" }, el("summary", { text: "Log a call, message or reply" }), outreachLogForm(c, t, choices, nameId, reload, alive)));
+    el("details", { class: "witness-edit", ontoggle: logForm.newDay }, el("summary", { text: "Log a call, message or reply" }), logForm.form),
+    el("details", { class: "witness-edit" }, el("summary", { text: "Edit contact details" }), outreachContactForm(c, t, nameId, reload, alive)));
+}
+
+function outreachContactForm(c, t, nameId, reload, alive) {
+  const input = (k, type) => el("input", { type, id: `contact-${t.id}-${k}`, maxlength: 200, autocomplete: "off", value: t[k] || "" });
+  const f = { email: input("email", "email"), phone: input("phone", "tel"), org: input("org", "text") };
+  const err = el("p", { class: "error", role: "alert" });
+  const submit = el("button", { class: "btn", type: "submit", text: "Save contact details", "aria-describedby": nameId });
+  const field = (k, label, hint) => el("div", { class: "field" }, el("label", { for: f[k].id, text: label }), f[k], hint ? el("p", { class: "hint", text: hint }) : null);
+  const form = el("form", { class: "outreach-contact",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (submit.disabled) return;
+      err.textContent = "";
+      const body = Object.fromEntries(Object.entries(f).map(([k, i]) => [k, i.value.trim()]).filter(([k, v]) => v !== (t[k] || "")));
+      if (!Object.keys(body).length) { err.textContent = "Nothing has changed yet."; return; }
+      submit.disabled = true;
+      try {
+        await api("POST", `/cases/${c.id}/outreach/offices/${t.id}/contact`, body);
+        toast(`Contact details saved for ${t.name} in ${c.title}.`);
+        form.reset();
+        if (alive()) await reload(true);
+      } catch (ex) {
+        if (alive()) err.textContent = ex.message;
+        else toast(`Couldn't save the contact details for ${t.name} in ${c.title}: ${ex.message}`);
+      }
+      submit.disabled = false;
+    } },
+  field("email", "Email", "Only an address you were given or saw on their own page. Never a guess. Empty removes it."),
+  field("phone", "Phone"), field("org", "Firm or organization"), submit, err);
+  return form;
 }
 
 function outreachEmail(m) {
@@ -1491,7 +1543,7 @@ function outreachScript(m) {
 
 function outreachLogForm(c, t, choices, nameId, reload, alive) {
   const p = `log-${t.id}`;
-  const today = isoToday();
+  let today = isoToday();
   const f = {
     occurred_on: el("input", { type: "date", id: `${p}-date`, value: today, max: today }),
     channel: el("select", { id: `${p}-channel` }, choices.channels.map(([k, name]) => el("option", { value: k, text: name, selected: k === (t.email ? "email" : "phone") || null }))),
@@ -1503,17 +1555,29 @@ function outreachLogForm(c, t, choices, nameId, reload, alive) {
   const err = el("p", { class: "error", role: "alert" });
   const submit = el("button", { class: "btn", type: "submit", text: "Log it", "aria-describedby": nameId });
   const field = (input, label, hint) => el("div", { class: "field" }, el("label", { for: input.id, text: label }), input, hint ? el("p", { class: "hint", text: hint }) : null);
-  return el("form", { class: "outreach-log",
+  // A page left open past midnight: today can be picked, and a date nobody touched becomes today.
+  const newDay = () => {
+    const now = isoToday(), untouched = f.occurred_on.value === today;
+    if (now === today) return false;
+    today = now;
+    f.occurred_on.setAttribute("max", now);
+    f.occurred_on.setAttribute("value", now);
+    if (untouched) f.occurred_on.value = now;
+    return untouched;
+  };
+  const form = el("form", { class: "outreach-log",
     onsubmit: async (e) => {
       e.preventDefault();
       if (submit.disabled) return;
       err.textContent = "";
+      if (newDay()) { err.textContent = `It is a new day, so the date is now ${fmtDate(today)}. Check it, then press Log it again.`; f.occurred_on.focus(); return; }
       submit.disabled = true;
       try {
         const made = await api("POST", `/cases/${c.id}/outreach/offices/${t.id}/attempts`, {
           occurred_on: f.occurred_on.value, channel: f.channel.value, direction: f.direction.value,
           outcome: f.outcome.value, due_on: f.due_on.value, note: f.note.value.trim() });
         toast(`Logged in ${c.title}.${made.warning ? ` ${made.warning}` : ""}`);
+        form.reset();
         if (alive()) await reload(true);
       } catch (ex) {
         if (alive()) err.textContent = ex.message;
@@ -1525,11 +1589,14 @@ function outreachLogForm(c, t, choices, nameId, reload, alive) {
   field(f.due_on, "Date they gave (optional)", "A consultation date (needed for a scheduled consultation), a promised call-back, or your own next step. Left empty, the follow-up schedule decides."),
   field(f.note, "Note (optional)", "Stays in this case. Never put in the list of efforts."),
   submit, err);
+  form.addEventListener("focusin", (e) => { if (e.target !== submit) newDay(); });
+  return { form, newDay };
 }
 
 function outreachReply(c, r, choices, reload, alive) {
   const real = choices.outcomes.filter(([k]) => !OUTREACH_WAITING.includes(k));
-  const guess = real.some(([k]) => k === r.suggested_outcome) ? r.suggested_outcome : "";
+  const named = real.find(([k]) => k === r.suggested_outcome);
+  const guess = named && !OUTREACH_FINAL.includes(named[0]) ? named[0] : "";
   const outcome = el("select", { id: `reply-outcome-${r.id}` }, el("option", { value: "", text: "Pick what it says…" }),
     real.map(([k, name]) => el("option", { value: k, text: name, selected: k === guess || null })));
   const dueOn = el("input", { type: "date", id: `reply-due-${r.id}` });
@@ -1557,21 +1624,23 @@ function outreachReply(c, r, choices, reload, alive) {
     el("p", { class: "amend-text", text: r.name || r.address || "An office" }),
     r.subject ? el("p", { class: "amend-reason" }, el("b", { text: "Subject: " }), r.subject) : null,
     r.excerpt ? el("blockquote", { class: "outreach-excerpt", text: r.excerpt }) : null,
-    el("div", { class: "field" }, el("label", { for: outcome.id, text: "What it says" }), outcome),
+    el("div", { class: "field" }, el("label", { for: outcome.id, text: "What it says" }), outcome,
+      named && !guess ? el("p", { class: "hint", text: `The mail check thinks this says: ${named[1]}. That would close the office, so read the reply and pick it yourself.` }) : null),
     el("div", { class: "field" }, el("label", { for: dueOn.id, text: "Date it gives (optional)" }), dueOn,
       el("p", { class: "hint", text: "Needed when it schedules a consultation." })),
     el("div", { class: "amend-actions" }, buttons), err);
 }
 
-function outreachAddForm(c, alive) {
-  const input = (id, type = "text") => el("input", { type, id: `outreach-add-${id}`, maxlength: 200, autocomplete: "off" });
+function outreachAddForm(c, reload, alive) {
+  // no maxlength on a page address: a browser cuts a longer one short without saying so
+  const input = (id, type = "text") => el("input", { type, id: `outreach-add-${id}`, maxlength: type === "url" ? null : 200, autocomplete: "off" });
   const f = { name: input("name"), org: input("org"), email: input("email", "email"), phone: input("phone", "tel"),
     intake_url: input("intake", "url"), source_url: input("source", "url"), found_via: input("found"),
     practice_area: input("practice"), jurisdiction: input("jurisdiction") };
   const err = el("p", { class: "error", role: "alert" });
   const submit = el("button", { class: "btn", type: "submit", text: "Add the office" });
   const field = (k, label, hint) => el("div", { class: "field" }, el("label", { for: f[k].id, text: label }), f[k], hint ? el("p", { class: "hint", text: hint }) : null);
-  return el("form", { class: "form-panel",
+  const form = el("form", { class: "form-panel",
     onsubmit: async (e) => {
       e.preventDefault();
       if (submit.disabled) return;
@@ -1583,7 +1652,8 @@ function outreachAddForm(c, alive) {
       try {
         await api("POST", `/cases/${c.id}/outreach/offices`, body);
         toast(`${body.name} added to ${c.title}.`);
-        if (alive()) render();
+        form.reset();
+        if (alive()) await reload(true);
       } catch (ex) {
         if (alive()) err.textContent = ex.message;
         else toast(`Couldn't add ${body.name} to ${c.title}: ${ex.message}`);
@@ -1597,9 +1667,10 @@ function outreachAddForm(c, alive) {
   field("found_via", "Or: how you found them", "If there is no page. For example: named by the bar referral line"),
   field("practice_area", "Kind of law (optional)"), field("jurisdiction", "State or area (optional)"),
   err, submit);
+  return form;
 }
 
-function outreachAboutForm(c, settings, choices, alive) {
+function outreachAboutForm(c, settings, choices, reload, alive) {
   const inputs = choices.posture.map((k) => [k, el("input", { type: "text", id: `about-${k}`, maxlength: 200, autocomplete: "off", value: settings.posture[k] || "" })]);
   const days = el("input", { type: "number", id: "about-follow-up-days", min: 1, max: 60, value: settings.follow_up_days });
   const most = el("input", { type: "number", id: "about-max-follow-ups", min: 0, max: 3, value: settings.max_follow_ups });
@@ -1611,12 +1682,16 @@ function outreachAboutForm(c, settings, choices, alive) {
       e.preventDefault();
       if (submit.disabled) return;
       err.textContent = "";
+      const blank = [[days, "Say how many days to wait for an answer, from 1 to 60."], [most, "Say how many follow-ups to send, from 0 to 3. 0 means none."]]
+        .find(([i]) => !i.value.trim());  // Number("") is 0, which would save as "no follow-ups"
+      if (blank) { err.textContent = blank[1]; blank[0].focus(); return; }
       submit.disabled = true;
       try {
         await api("POST", `/cases/${c.id}/outreach/settings`, {
           posture: Object.fromEntries(inputs.map(([k, i]) => [k, i.value.trim()])),
           follow_up_days: Number(days.value), max_follow_ups: Number(most.value), watch_names: names.checked });
         toast(`Saved for ${c.title}.`);
+        if (alive()) await reload(false);  // the cadence decides what is due
       } catch (ex) {
         if (alive()) err.textContent = ex.message;
         else toast(`Couldn't save the outreach details for ${c.title}: ${ex.message}`);

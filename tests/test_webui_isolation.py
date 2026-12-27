@@ -184,6 +184,7 @@ class TestUiUnderHarness(unittest.TestCase):
                                                                  "sender_name": "Sam Example"}}, None),
                  ("POST", c + "/outreach/offices", {"name": "Blake Example", "source_url": "https://example.org/b"}, None),
                  ("GET", c + f"/outreach/offices/{office}/script?kind=call", None, None),
+                 ("POST", c + f"/outreach/offices/{office}/contact", {"phone": "555 010 0111"}, None),
                  ("POST", c + f"/outreach/offices/{office}/attempts", {"channel": "email", "outcome": "awaiting_reply"}, None),
                  ("POST", c + f"/outreach/attempts/{attempt}/withdraw", {"reason": "logged twice"}, None),
                  ("POST", c + f"/outreach/replies/{reply}", {"decision": "confirm"}, None),
