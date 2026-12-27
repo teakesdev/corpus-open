@@ -470,3 +470,52 @@ test("Facts opens the issue map, links and unlinks a fact, and keeps the draft i
   await env.flush();
   same(env.document.getElementById("fact-text"), draft, "the late reply must leave Beta alone");
 });
+
+// Opens the issue map with one linked fact. `issues` can be changed to stand for the server's current state.
+async function issueMap() {
+  const issues = [{ id: "i_1", label: "Notice", gaps: 0, elements: [{ number: 1, label: "Served", gap: false,
+    links: [{ id: "a_1", status: "DOCUMENTED FACT", text: "A letter was sent", sources: ["letter.txt"], linked_by: "human:tester" }] }] }];
+  const env = await boot({ handler: (req) => {
+    if (req.method === "GET" && req.path.endsWith("/issues")) return ok({ issues });
+    return fixtureHandler(req);
+  } });
+  await env.go(caseHash(A, "facts"));
+  await env.go(byText(env.main(), "a", "Issue map").getAttribute("href"));
+  return { env, issues };
+}
+
+test("an issue map change that fails after the user moved on names the case and leaves the page alone", async () => {
+  const { env } = await issueMap();
+  byText(env.main(), "button", "Unlink").click();
+  await env.flush();
+  await env.go(caseHash(B, "facts"));
+  const draft = fillFact(env, "Beta draft");
+  env.only("POST", /\/issues$/).respond({ error: "Could not save that." }, 500);
+  await env.flush();
+  same(env.document.getElementById("fact-text"), draft, "Beta's form was rebuilt by Alpha's failure");
+  assert.match(env.toast(), /Alpha v\. City/);
+  assert.match(env.toast(), /Could not save that\./);
+});
+
+test("a refused unlink redraws the current issue map and keeps the message", async () => {
+  const { env, issues } = await issueMap();
+  byText(env.main(), "button", "Unlink").click();
+  await env.flush();
+  Object.assign(issues[0], { gaps: 1 });
+  Object.assign(issues[0].elements[0], { gap: true, links: [] });
+  env.only("POST", /\/issues$/).respond({ error: "That fact is not linked to this element." }, 400);
+  await env.flush();
+  assert.doesNotMatch(env.main().textContent, /Unlink/, "the stale link is still shown");
+  assert.match(env.main().textContent, /Notice · 1 gap/);
+  assert.equal(env.main().querySelector(".error").textContent, "That fact is not linked to this element.");
+});
+
+test("an issue the store cannot read is marked, not shown as empty", async () => {
+  const env = await boot({ handler: (req) => (req.method === "GET" && req.path.endsWith("/issues")
+    ? ok({ issues: [{ id: "i_2", label: "Odd", elements: [], gaps: null, unreadable: "Cannot read issue i_2." }] })
+    : fixtureHandler(req)) });
+  await env.go(caseHash(A, "facts"));
+  await env.go(byText(env.main(), "a", "Issue map").getAttribute("href"));
+  assert.match(env.main().textContent, /Odd · Unreadable.*Cannot read issue i_2\./);
+  assert.doesNotMatch(env.main().textContent, /No elements defined/);
+});

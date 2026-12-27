@@ -522,8 +522,10 @@ async function viewIssues(panel, c, alive) {
     if (saving || !alive()) return;
     saving = button.disabled = true;
     message.textContent = "";
+    let saved = false;
     try {
       await api("POST", root + "/issues", body);
+      saved = true;
       if (!alive()) return;
       if (body.action === "add") {
         label.value = "";
@@ -532,7 +534,14 @@ async function viewIssues(panel, c, alive) {
       const updated = await api("GET", root + "/issues");
       if (alive()) draw(updated.issues);
     } catch (ex) {
-      if (alive()) message.textContent = ex.message;
+      if (alive()) {
+        message.textContent = ex.message;
+        // A refused link or unlink usually means the map on screen is out of date.
+        if (ex.status === 400 && body.action !== "add") {
+          const current = await api("GET", root + "/issues").catch(() => null);
+          if (current && alive()) draw(current.issues);
+        }
+      } else if (!saved) toast(`Couldn't save the issue map change in ${c.title}: ${ex.message}`);  // this map is gone, so its error line can't be seen
     } finally {
       saving = button.disabled = false;
     }
@@ -573,7 +582,8 @@ async function viewIssues(panel, c, alive) {
     return box;
   }
   function draw(data) {
-    clear(list).append(...data.map((issue) => el("section", {},
+    clear(list).append(...data.map((issue) => issue.unreadable ? el("section", {},
+      el("h3", { text: `${issue.label} · Unreadable` }), el("p", { class: "nosource", text: issue.unreadable })) : el("section", {},
       el("h3", { text: `${issue.label} · ${issue.elements.length ? issue.gaps + (issue.gaps === 1 ? " gap" : " gaps") : "No elements defined"}` }),
       el("ol", {}, issue.elements.map((item) => row(issue, item))))));
   }
