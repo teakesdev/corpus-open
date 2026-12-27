@@ -14,7 +14,8 @@ An office's state (waiting, your move, consultation scheduled, no response, decl
 is worked out from its active attempts on every read, never stored, so withdrawing or back-dating an
 attempt changes it at once. The follow-up cadence is a per-case setting: by default a follow-up is
 due 7 days after a contact that got no answer, at most one follow-up, and then the office counts as
-"no response". A declined or opted-out office is suppressed (the outreach_suppression table RFC 0003
+"no response". While a reply the mail check found waits for review, reviewing it is what is due. A
+declined or opted-out office is suppressed (the outreach_suppression table RFC 0003
 uses, whichever path recorded it) and is never due again, unless it later agrees to represent you. An
 email you send after an office has answered does not undo the answer. "As of" an earlier date, later
 attempts and the declines they recorded are left out.
@@ -70,6 +71,7 @@ STATE_LABELS = {
 CLOSED_STATES = frozenset({"no_response", "referred_elsewhere", "declined", "opted_out", "retained"})
 YOUR_MOVE_ACTIONS = {"call_back": "call or write back", "needs_info": "send what they asked for",
                      "consult_offered": "schedule the consultation"}
+REVIEW_REPLY = "review the reply they sent"
 CONSULT_OFFERED = frozenset({"consult_offered", "consult_scheduled"})
 
 # Recipient stages (RFC 0003) that belong on the outreach board even with no attempt yet. Bare
@@ -78,6 +80,7 @@ BOARD_STAGES = frozenset({"shortlisted", "tracked", "simulated", "declined", "co
                           "follow_up", "opted_out"})
 # What a reply recorded only in the RFC 0002 batch flow (`outreach respond`, undated) says about an office
 BATCH_REPLIES = {"consultation": "your_move", "follow_up": "your_move", "conflict_check": "conflict_check"}
+NO_REASON = "added to track contact"  # match_reason of an office added with a source page only
 MANUAL_STAGE = "tracked"  # a person added this office to track contact with; not part of the RFC 0002 batch flow
 
 POSTURE_KEYS = ("court", "role", "case_type", "issue_general", "deadline", "deadline_label", "fee",
@@ -474,17 +477,17 @@ def add_contact(conn, *, name, org=None, email=None, phone=None, intake_url=None
             "match_reason,source_url,status,created_at,flags_json,email,phone,destination_type,created_by)"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (rid, name, org, jurisdiction, practice_area, "entered by a person" if not is_agent(by) else "entered by an agent",
-             intake or "", found_via or "added to track contact", source_url or "", MANUAL_STAGE, now_iso(),
+             intake or "", found_via or NO_REASON, source_url or "", MANUAL_STAGE, now_iso(),
              json.dumps(flags), email, phone, "email" if email else "unknown", by))
     return {"id": rid, "name": name, "status": MANUAL_STAGE, "flags": flags, "created_by": by}
 
 
-def _same_office(conn, name, org, source_url, found_via):
-    """The id of an office with this name and the same organization or source, else None."""
+def _same_office(conn, name, org, source_url, found_via, but=None):
+    """The id of an office (other than `but`) with this name and the same organization or source, else None."""
     def norm(v):
         return " ".join((v or "").split()).casefold()
     for r in conn.execute("SELECT * FROM outreach_recipients ORDER BY created_at, id").fetchall():
-        if norm(r["name"]) != norm(name):
+        if r["id"] == but or norm(r["name"]) != norm(name):
             continue
         if norm(org) and norm(r["org"]):
             if norm(org) == norm(r["org"]):
@@ -498,8 +501,9 @@ def _same_office(conn, name, org, source_url, found_via):
 
 def update_contact(conn, recipient_id, *, email=None, phone=None, org=None, by):
     """Add, correct or clear an office's email, phone or organization. A person's decision. None
-    leaves a field alone, "" clears it. Refuses an email that is on another office and a change that
-    changes nothing. One `events` row records who, when and which fields, never the details
+    leaves a field alone, "" clears it. Refuses an email that is on another office, an organization
+    that makes this office one add_contact would call a duplicate, and a change that changes nothing.
+    One `events` row records who, when and which fields, never the details
     themselves. Returns {"id", "name", "org", "email", "phone", "changed"}."""
     by = _person_only(by, "changing an office's contact details")
     clean = {k: check(v) for k, v, check in (("email", email, _email), ("phone", phone, _phone),
@@ -518,6 +522,11 @@ def update_contact(conn, recipient_id, *, email=None, phone=None, org=None, by):
                                (clean["email"].lower(), row["id"])).fetchall()
             if dup:
                 raise OutreachLogError(f"{clean['email']} is already on office {dup[0][0]} — log attempts there")
+        if "org" in clean:
+            found = row["match_reason"] if row["match_reason"] != NO_REASON else None
+            dup = _same_office(conn, row["name"], clean["org"], row["source_url"], found, but=row["id"])
+            if dup:
+                raise OutreachLogError(f"{row['name']} is already in this case as office {dup} — log attempts there")
         sets, flags = dict(clean), _flags(row)
         if (clean.get("email") or clean.get("phone")) and "entered-by-person" not in flags:
             sets["flags_json"] = json.dumps(flags + ["entered-by-person"])
@@ -766,12 +775,41 @@ def _state(acts, suppressed, conf, today, stage=None):
     return "waiting", when.isoformat(), None, False, 0
 
 
+def _reply_waiting(conn, recipient_id, today):
+    """The date of the oldest reply the mail check found, up to `today`, that waits for review, or None."""
+    if not _has(conn, "outreach_mail_items"):
+        return None
+    return conn.execute("SELECT MIN(message_on) FROM outreach_mail_items WHERE recipient_id=? AND kind='reply' AND "
+                        "review='pending' AND message_on<=?", (recipient_id, today.isoformat())).fetchall()[0][0]
+
+
+def batch_reply(conn, recipient_id, today):
+    """The reply `outreach respond` recorded for this office on a batch that was really sent by `today`,
+    or None. A `nosend` batch is a simulation: nobody can have answered it. The reply has no date."""
+    if not _has(conn, "outreach_batch_items"):
+        return None
+    rows = conn.execute("SELECT i.response_state FROM outreach_batch_items i JOIN outreach_batches b ON b.id=i.batch_id "
+                        "WHERE i.recipient_id=? AND b.transport<>'nosend' AND i.send_status NOT IN "
+                        "('pending','simulated') AND i.response_state<>'none' AND substr(b.created_at,1,10)<=? "
+                        "ORDER BY b.created_at DESC LIMIT 1", (recipient_id, today.isoformat())).fetchall()
+    return rows[0][0] if rows else None
+
+
 def _thread(conn, row, conf, today, acts=None):
     acts = _until(attempts(conn, row["id"]), today) if acts is None else acts
     state, next_on, action, due, left = _state(acts, _suppression(conn, row, today), conf, today, _col(row, "status"))
+    if state in ("waiting", "no_response"):
+        replied = BATCH_REPLIES.get(batch_reply(conn, row["id"], today))
+        if replied:
+            state, next_on, action, due, left = replied, None, "log what they said and when", False, None
+    reply_on = _reply_waiting(conn, row["id"], today)
+    review = bool(reply_on) and state in ("not_contacted", "waiting", "no_response")
+    if review:
+        next_on, action, due = reply_on, REVIEW_REPLY, True
     overdue = (today - date.fromisoformat(next_on)).days if due and next_on and date.fromisoformat(next_on) < today else 0
     return _office(row) | {
-        "state": state, "state_label": STATE_LABELS[state], "closed": state in CLOSED_STATES,
+        "state": state, "state_label": STATE_LABELS[state], "closed": state in CLOSED_STATES and not review,
+        "reply_waiting": bool(reply_on),
         "next_on": next_on, "action": action, "due": due, "overdue_days": overdue, "follow_ups_left": left,
         "attempt_count": len(acts), "last": acts[-1] if acts else None, "attempts": acts,
     }
@@ -798,20 +836,14 @@ def board(conn, today=None):
     rows = conn.execute("SELECT * FROM outreach_recipients ORDER BY name, id").fetchall()
     out = [_thread(conn, r, conf, today, by_office.get(r["id"], [])) for r in rows
            if r["id"] in by_office or r["status"] in BOARD_STAGES]
-    if _has(conn, "outreach_mail_items"):
-        unread = {r[0] for r in conn.execute("SELECT recipient_id FROM outreach_mail_items WHERE kind='reply' AND "
-                                             "review='pending'")}
-        for t in out:
-            if t["id"] in unread and t["state"] in ("waiting", "no_response"):
-                t["action"] = "review the reply they sent"
     order = {"not_contacted": 1}
     out.sort(key=lambda t: (t["closed"], not t["due"], order.get(t["state"], 0), t["next_on"] or "9999", t["name"]))
     return out
 
 
 def due(conn, today=None):
-    """What needs doing today or is overdue: follow-ups, call-backs, consultations (the day before,
-    the day of, and afterwards until how it went is logged). Oldest first."""
+    """What needs doing today or is overdue: replies to review, follow-ups, call-backs, consultations (the
+    day before, the day of, and afterwards until how it went is logged). Oldest first."""
     items = [{"recipient_id": t["id"], "name": t["name"], "org": t["org"], "state": t["state"],
               "state_label": t["state_label"], "due_on": t["next_on"], "action": t["action"],
               "overdue_days": t["overdue_days"]}

@@ -277,6 +277,22 @@ class AnswerTests(Base):
         self.assertEqual([self.thread(r, 0)["state"] for r in ids], ["your_move", "conflict_check", "your_move"])
 
 
+    def test_a_reply_to_a_sent_batch_stops_the_follow_up(self):
+        for n, (transport, status, want) in enumerate((("nosend", "simulated", ("waiting", True)),
+                                                       ("smtp", "sent", ("your_move", False)))):
+            rid = self.contact(name=transport, source_url=f"https://example.org/{transport}")
+            with self.conn:
+                self.conn.execute("INSERT INTO outreach_batches (id,transport,manifest_sha256,created_at) VALUES "
+                                  "(?,?,'x',?)", (transport, transport, f"{_days(0)}T{n}"))
+                self.conn.execute("INSERT INTO outreach_batch_items (batch_id,recipient_id,draft_id,send_status) "
+                                  "VALUES (?,?,'d',?)", (transport, rid, status))
+            outreach.set_response(self.conn, rid, "consultation")
+            self.log(rid, on=0)
+            t = self.thread(rid, 8)
+            self.assertEqual((t["state"], t["due"]), want, transport)
+        self.assertEqual(t["action"], "log what they said and when")
+
+
 class ConsultTests(Base):
     def test_reminders_and_then_record_how_it_went(self):
         rid = self.contact()
@@ -477,7 +493,19 @@ class UpdateContactTests(unittest.TestCase):
         self.assertIn("email, phone", e["text"])
         self.assertIn(self.rid, e["text"])
         self.assertNotIn("avery@example.org", e["text"])
-        self.assertNotIn("555", e["text"])
+        self.assertNotIn("555", e["text"].replace(self.rid, ""))  # an id can hold any digits
+
+    def test_an_organization_cannot_make_a_duplicate(self):
+        a = ol.add_contact(self.conn, name="Blake Example", org="Firm A", found_via="a friend")["id"]
+        b = ol.add_contact(self.conn, name="Blake Example", org="Firm B", found_via="a friend")["id"]
+        for org in ("firm  a", ""):  # what add_contact refuses: the same organization, or none and the same source
+            with self.assertRaisesRegex(ol.OutreachLogError, f"already in this case as office {a}"):
+                ol.update_contact(self.conn, b, org=org, by="human")
+        ol.update_contact(self.conn, b, org="Firm C", by="human")
+        ol.update_contact(self.conn, b, org="FIRM C", by="human")  # its own name is not a duplicate
+        for n in "xy":  # a source page and no "found via": different pages, different offices
+            c = ol.add_contact(self.conn, name="Casey Example", org=n, source_url=f"https://example.org/{n}")["id"]
+        ol.update_contact(self.conn, c, org="", by="human")
 
     def test_refusals_write_nothing(self):
         ol.add_contact(self.conn, name="Blake Example", found_via="a friend", email="blake@example.org")

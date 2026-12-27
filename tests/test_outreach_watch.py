@@ -88,6 +88,8 @@ class WatchOutreachTests(unittest.TestCase):
                           "created_by,created_at) VALUES ('om_x',?,'reply','himalaya',?,'pending','t','t')",
                           (rid, "c" * 64))
         self.assertIn("1 reply from offices to review", self.text())
+        self.conn.execute("UPDATE outreach_mail_items SET message_on=?", (day(0),))
+        self.assertNotIn("a next step", self.text())  # the reply is not counted twice
 
     def test_report_is_read_only_and_offline(self):
         rid = self.office()

@@ -257,7 +257,8 @@ def board_text(rows, today):
         return "No offices tracked yet. Add one with `matter.py outreach add CASE --name ... --source-url ...`."
     groups = (("DUE", lambda t: t["due"]), ("OPEN", lambda t: not t["due"] and not t["closed"]
                                             and t["state"] != "not_contacted"),
-              ("NOT CONTACTED", lambda t: t["state"] == "not_contacted"), ("CLOSED", lambda t: t["closed"]))
+              ("NOT CONTACTED", lambda t: not t["due"] and t["state"] == "not_contacted"),
+              ("CLOSED", lambda t: t["closed"]))
     out = [f"Counsel outreach, as of {today.isoformat()}"]
     for title, keep in groups:
         part = [t for t in rows if keep(t)]

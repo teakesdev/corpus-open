@@ -18,8 +18,8 @@ from . import store
 STATE_FILTERS = ("open", "closed", "due") + ol.STATES
 
 DESCRIPTIONS = {
-    "due": "What lawyer outreach needs doing today or is overdue: follow-ups, call-backs, and consultations "
-           "(the day before, the day of, and afterwards until how it went is logged). Each item has the office id, "
+    "due": "What lawyer outreach needs doing today or is overdue: replies the person must review, "
+           "follow-ups, call-backs, and consultations (the day before, the day of, and afterwards until how it went is logged). Each item has the office id, "
            "name, state, due date, action and days overdue. Read-only; no network.",
     "list": "The lawyer-outreach board: every office being tracked, with its state (not contacted, waiting, "
             "your move, consultation scheduled, conflict check, no response, referred elsewhere, declined, asked "

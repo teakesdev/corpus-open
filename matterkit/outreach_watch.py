@@ -26,7 +26,7 @@ def summary(conn, today, deadline_rows=()):
     due = [t for t in board if t["due"]]
     consults = [t for t in due if t["state"] == "consult_scheduled" and t["action"] in ("consultation today",
                                                                                         "consultation tomorrow")]
-    others = [t for t in due if t not in consults]
+    others = [t for t in due if t not in consults and t["action"] != ol.REVIEW_REPLY]  # replies are counted below
     replies = 0
     if ol._has(conn, "outreach_mail_items"):
         replies = conn.execute("SELECT COUNT(*) FROM outreach_mail_items WHERE kind='reply' AND review='pending'"

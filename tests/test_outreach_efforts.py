@@ -8,6 +8,7 @@ How it could fail:
 - an office name becomes a spreadsheet formula -> quoted
 - a reply is counted as the person's attempt, or an office that only wrote in as contacted -> counted apart
 - the declaration states more than the log shows (a follow-up, no answer, a decline) -> wording tests
+- an office whose reply was dismissed or withdrawn is sworn not to have answered -> neutral wording
 - a mailbox reply nobody has reviewed is passed over in silence -> flagged, and no declaration
 - an office name adds markup to the Markdown -> escaped
 - the export writes the store -> runs on a read-only connection
@@ -151,7 +152,55 @@ class EffortsTests(unittest.TestCase):
         with self.assertRaisesRegex(ol.OutreachLogError, "not reviewed yet"):
             self.text()
         om.review(self.conn, "om_x", "dismiss", by="Pat Person")
-        self.assertIn("has not yet given an answer", self.text(3))
+        self.assertIn("1 sent a reply that I have not recorded as an answer.", self.text(3))
+
+    def reply(self, rid, on, guess="unclear", ref="c"):
+        om._ensure(self.conn)
+        with self.conn:
+            self.conn.execute("INSERT INTO outreach_mail_items (id,recipient_id,kind,adapter,message_ref,message_on,"
+                              "suggested_outcome,review,created_by,created_at) VALUES (?,?,'reply','himalaya',?,?,?,"
+                              "'pending','t','t')", (f"om_{ref}", rid, ref * 64,
+                                                     (D0 + timedelta(days=on)).isoformat(), guess))
+        return f"om_{ref}"
+
+    def test_an_office_whose_reply_is_on_record_is_never_sworn_silent(self):
+        for n, (made, guess) in enumerate((("dismissed", "unclear"), ("withdrawn", "needs_info"))):
+            rid = self.add(f"Office {n}")
+            self.log(rid, "awaiting_reply", 0)
+            item = self.reply(rid, 2, guess, "ab"[n])
+            if made == "dismissed":
+                om.review(self.conn, item, "dismiss", by="Pat Person")
+            else:
+                got = om.review(self.conn, item, "confirm", by="Pat Person", today=D0 + timedelta(days=30))
+                ol.withdraw(self.conn, got["attempt_id"], reason="misread", by="Pat Person")
+        self.assertIn("Of those, 2 sent replies that I have not recorded as answers.", self.text(5))
+        for rid in [t["id"] for t in ol.board(self.conn)]:
+            self.log(rid, "left_message", 9, channel="voicemail")
+        text = self.text()
+        self.assertIn("Of those, 2 sent replies that I have not recorded as answers.", text)
+        self.assertIn("| Office 0 | 2026-03-02 | 2 | Replied; not recorded as an answer |", text)
+        self.assertNotIn("respond", text.split("DECLARATION")[1])
+        self.assertIn("2 have not yet given an answer", self.text(1))  # before the replies came
+
+    def test_an_automatic_reply_is_not_an_answer(self):
+        rid = self.add("Avery Example")
+        self.log(rid, "awaiting_reply", 0)
+        om.review(self.conn, self.reply(rid, 1, "auto_reply"), "dismiss", by="Pat Person")
+        self.assertIn("Of those, 1 has not yet given an answer.", self.text(3))
+
+    def test_a_reply_to_a_sent_batch_is_not_silence_but_a_simulation_is_nothing(self):
+        for n, (transport, status, want) in enumerate((("nosend", "simulated", "has not yet given an answer"),
+                                                       ("smtp", "sent", "sent a reply that I have not recorded as an answer"))):
+            rid = self.add(transport)
+            made = self.log(rid, "awaiting_reply", 0)
+            with self.conn:
+                self.conn.execute("INSERT INTO outreach_batches (id,transport,manifest_sha256,created_at) VALUES "
+                                  "(?,?,'x',?)", (transport, transport, f"{D0.isoformat()}T{n}"))
+                self.conn.execute("INSERT INTO outreach_batch_items (batch_id,recipient_id,draft_id,send_status) "
+                                  "VALUES (?,?,'d',?)", (transport, rid, status))
+            outreach.set_response(self.conn, rid, "consultation")
+            self.assertIn(f"Of those, 1 {want}.", self.text(3))
+            ol.withdraw(self.conn, made["id"], reason="test", by="Pat Person")
 
     def test_as_of_a_past_date_leaves_out_later_attempts(self):
         rid = self.add("Avery Example")
@@ -160,6 +209,15 @@ class EffortsTests(unittest.TestCase):
         text = self.text(5)
         self.assertNotIn("2026-03-22", text)
         self.assertIn("Of those, as of 2026-03-07, 1 has not yet given an answer.", text)
+        self.assertIn("(1 attempt as of 2026-03-07) to ask", text)
+        self.assertNotIn("in all", text.split("DECLARATION")[1])
+
+    def test_no_declaration_for_a_date_that_has_not_come(self):
+        self.log(self.add("Avery Example"), "awaiting_reply", 0)
+        ahead = date.today() + timedelta(days=1)
+        with self.assertRaisesRegex(ol.OutreachLogError, "in the future"):
+            oe.export(self.conn, today=ahead, with_declaration=True)
+        oe.export(self.conn, today=ahead)
 
     def test_another_path_or_offices_decline_is_not_this_offices_result(self):
         ids = outreach.seed_synthetic(self.conn)

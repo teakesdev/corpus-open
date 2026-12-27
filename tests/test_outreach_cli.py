@@ -20,7 +20,7 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
-from matterkit import outreach, outreach_compose as oc, outreach_log as ol, store
+from matterkit import outreach, outreach_compose as oc, outreach_log as ol, outreach_mail as om, store
 
 KIT = Path(__file__).resolve().parent.parent
 D0 = date(2026, 3, 2)
@@ -68,6 +68,23 @@ class CliTests(unittest.TestCase):
         self.ok("withdraw", self.case, aid, "--reason", "wrong office")
         self.assertIn("Not contacted yet", self.ok("thread", self.case, rid))
         self.assertIn("withdrawn: wrong office", self.ok("thread", self.case, rid, "--withdrawn"))
+
+    def test_a_waiting_reply_shows_everywhere_instead_of_the_follow_up(self):
+        rid = self.ok("add", self.case, "--name", "Avery Example", "--found-via", "a friend").split()[0]
+        conn = store.connect(self.case)
+        om._ensure(conn)
+        conn.execute("INSERT INTO outreach_mail_items (id,recipient_id,kind,adapter,message_ref,message_on,review,"
+                     "created_by,created_at) VALUES ('om_x',?,'reply','himalaya','r','2026-03-04','pending','t','t')", (rid,))
+        conn.commit()
+        conn.close()
+        out = self.ok("board", self.case)
+        self.assertIn("review the reply they sent", out)
+        self.assertEqual(out.count(rid), 1)  # in one group only
+        self.assertIn("review the reply they sent", self.ok("log", self.case, rid, "--channel", "email", "--outcome",
+                                                              "awaiting_reply", "--on", D0.isoformat()))
+        self.assertIn("review the reply they sent", self.ok("thread", self.case, rid))
+        self.assertIn("review the reply they sent", self.ok("due", self.case))
+        self.assertIn("send a follow-up", self.ok("board", self.case, "--as-of", "2026-03-03"))  # before it came
 
     def test_agent_log_is_labelled(self):
         rid = self.ok("add", self.case, "--name", "Blake Example", "--found-via", "a friend's referral").split()[0]

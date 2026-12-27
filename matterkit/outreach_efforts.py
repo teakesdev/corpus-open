@@ -10,7 +10,10 @@ to check, edit and sign. It is refused while a reply found in the mailbox waits 
 what that reply says could make a statement in it untrue.
 
 An office's result comes from its own active attempts up to the "as of" date: never from a batch
-simulation, or from another office that shares its intake page.
+simulation, or from another office that shares its intake page. An office is never said not to have
+answered when a reply from it is on record without an active attempt: one the mail check found (unless
+it looked automatic) that was dismissed, or whose attempt was withdrawn, or one recorded with
+`outreach respond` on a batch that was really sent.
 
 Left out by construction, because they could hurt the person or say more than the list needs: notes,
 message text, an office's stated reasons or view of the case, addresses and phone numbers, withdrawn
@@ -36,6 +39,7 @@ RESULT = {"waiting": "No reply yet", "call_back": "Asked to call back", "needs_i
           "consult_offered": "Offered a consultation", "consult_scheduled": "Consultation scheduled",
           "conflict_check": "Conflict check pending", "no_response": "No response",
           "no_response_after_follow_up": "No response after follow-up", "unreviewed": "Reply waiting for your review",
+          "replied": "Replied; not recorded as an answer",
           "referred_elsewhere": "Referred elsewhere", "declined": "Declined", "opted_out": "Asked not to be contacted",
           "retained": "Agreed to represent"}
 # The same standings as the declaration says them, after a number: (one office, several offices).
@@ -49,6 +53,8 @@ SWORN = (("declined", "declined", "declined"),
          ("consult_offered", "offered a consultation", "offered a consultation"),
          ("consult_scheduled", "scheduled a consultation", "scheduled a consultation"),
          ("conflict_check", "was running a conflict check", "were running a conflict check"),
+         ("replied", "sent a reply that I have not recorded as an answer",
+          "sent replies that I have not recorded as answers"),
          ("waiting", "has not yet given an answer", "have not yet given an answer"),
          ("retained", "agreed to represent me", "agreed to represent me"))
 NOTICE = ("Prepared from this case's outreach log. Each attempt is listed with how it is known. Notes, message "
@@ -90,6 +96,17 @@ def _unreviewed(conn):
     return out
 
 
+def _replied(conn, recipient_id, today):
+    """Whether a reply from this office is on record: any the mail check found that did not look
+    automatic, whatever the review made of it, or one on a batch that was really sent."""
+    if ol._has(conn, "outreach_mail_items") and conn.execute(
+            "SELECT 1 FROM outreach_mail_items WHERE recipient_id=? AND kind='reply' AND "
+            "COALESCE(suggested_outcome,'')<>'auto_reply' AND COALESCE(message_on,'')<=?",
+            (recipient_id, today.isoformat())).fetchall():
+        return True
+    return ol.batch_reply(conn, recipient_id, today) is not None
+
+
 def collect(conn, today=None):
     """{"offices", "attempts", "replies", "counts", "unreviewed", "agreed"}, as of `today`. "attempts"
     are the contacts you made and "replies" the ones offices made. "counts" has the offices you
@@ -107,6 +124,8 @@ def collect(conn, today=None):
         standing = _standing(acts, conf, today)
         if pending and standing in ("not_contacted", "waiting", "no_response", "no_response_after_follow_up"):
             standing = "unreviewed"
+        elif standing in ("waiting", "no_response", "no_response_after_follow_up") and _replied(conn, t["id"], today):
+            standing = "replied"
         offices.append({"office": _who(t), "first": min([a["occurred_on"] for a in acts[:1]] + pending),
                         "attempts": sum(a["direction"] == "out" for a in acts), "standing": standing,
                         "result": RESULT[standing]})
@@ -191,9 +210,10 @@ def declaration(data, posture):
     paras = [f"I am {role} in this case. I make this declaration from personal knowledge."]
     if data["attempts"]:
         first, last = data["attempts"][0]["date"], data["attempts"][-1]["date"]
+        upto = f"as of {data['as_of']}" if data["later"] else "in all"
         paras.append(
             f"{f'On {first}' if first == last else f'Between {first} and {last}'}, I contacted {_contacted(c)} "
-            f"({_n(c['attempts'], 'attempt', 'attempts')} in all) to ask about representing me in this case. Each "
+            f"({_n(c['attempts'], 'attempt', 'attempts')} {upto}) to ask about representing me in this case. Each "
             "one is listed in the attached table, with the date, how I contacted them and the result.")
     else:
         paras.append("[CHECK: the log shows no attempt by you to contact an attorney. Log your attempts, or do not "
@@ -217,9 +237,11 @@ def declaration(data, posture):
 
 def export(conn, fmt="md", with_declaration=False, today=None):
     """The export as text: fmt "md" (default) or "csv"; with_declaration adds the shell (md only), and
-    is refused while a mailbox reply waits for review."""
+    is refused while a mailbox reply waits for review, and for a date that has not come yet."""
     fmt = ol._choice(fmt, ("md", "csv"), "format")
     today = today if isinstance(today, date) else date.today()
+    if with_declaration and today > date.today():
+        raise ol.OutreachLogError(f"{today.isoformat()} is in the future — a declaration can only say what has happened")
     data = collect(conn, today)
     if fmt == "csv":
         if with_declaration:
