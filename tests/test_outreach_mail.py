@@ -196,6 +196,12 @@ class GuardTests(unittest.TestCase):
                            ("Please unsubscribe me.", "opted_out"),
                            ("We can\u2019t take new cases. Please call our office if questions.", "declined"),
                            ("We don\u2019t handle this.", "declined"),
+                           ("Our firm will not be representing you. Please call with questions.", "declined"),
+                           ("We must pass on this. You may call the bar's lawyer referral service.", "declined"),
+                           ("Unfortunately we must pass.", "declined"),
+                           ("We must pass this on to our intake team. Please call our office.", "call_back"),
+                           ("Please send no further messages; more information is not needed.", "opted_out"),
+                           ("Please don't send us any more emails.", "opted_out"),
                            ("Sorry, I was out of the office. We are unable to take your case.", "declined")):
             self.assertEqual(om.guess(text), want, text)
         self.assertEqual(om._read_reply(self.html("<p>We can&#39;t take your case. Please call.</p>"))[1], "declined")
@@ -308,13 +314,23 @@ class DraftTests(MailBase):
 
     def test_a_waiting_reply_replaces_the_follow_up(self):
         ol.log_attempt(self.conn, self.firm, channel="email", outcome="awaiting_reply", occurred_on="2026-03-02", by="Pat Person")
-        due = lambda: [d["action"] for d in ol.due(self.conn, "2026-03-20") if d["recipient_id"] == self.firm]
+        due = lambda: [d["action"] for d in ol.due(self.conn, date(2026, 3, 20)) if d["recipient_id"] == self.firm]
         self.assertIn("send a follow-up", due()[0])
         self.turn_on()
         self.set_data({"inbox": [env("r1", "r1", "avery@firm.example", "sam@example.net", 1)],
                        "raw": {"r1": raw("avery@firm.example", "Please do not contact us again.")}})
         om.check(self.conn, self.d, by="Pat Person")
-        self.assertEqual(due(), ["review the reply they sent"])
+        self.assertIn("send a follow-up", due()[0])  # on that day the reply had not come
+        t = ol.thread(self.conn, self.firm)  # by now no follow-up is left, and the office would be closed
+        self.assertEqual((t["action"], t["due"], t["next_on"], t["reply_waiting"]),
+                         ("review the reply they sent", True, (TODAY - timedelta(days=1)).isoformat(), True))
+        ol.log_attempt(self.conn, self.firm, channel="phone", outcome="left_message", occurred_on="2026-03-20")
+        t = ol.thread(self.conn, self.firm)
+        self.assertEqual((t["state"], t["closed"]), ("no_response", False))
+        self.assertEqual([d["action"] for d in ol.due(self.conn)], ["review the reply they sent"])
+        om.review(self.conn, om.findings(self.conn)[0]["id"], "dismiss", by="Pat Person")
+        self.assertTrue(ol.thread(self.conn, self.firm)["closed"])
+        self.assertEqual(ol.due(self.conn), [])
 
     def test_himalayas_reason_is_shown(self):
         clap = b"error: unexpected argument '--json' found\n\nUsage: himalaya\n\nFor more information, try '--help'.\n"
@@ -429,19 +445,45 @@ class CheckTests(MailBase):
         self.set_data({"sent": list(sent), "inbox": list(inbox), "raw": raws or {}} | kw)
         return om.check(self.conn, self.d, by="Pat Person")
 
-    def test_an_email_after_their_answer_changes_nothing(self):
+    def test_an_email_after_their_answer_is_logged_and_keeps_the_answer(self):
         for outcome in ("consult_scheduled", "needs_info", "consult_offered", "conflict_check", "referred_elsewhere"):
             rid = ol.add_contact(self.conn, name=outcome, found_via="f", email=f"{outcome}@other.example")["id"]
             ol.log_attempt(self.conn, rid, channel="phone", outcome="left_message", occurred_on=TODAY - timedelta(days=5))
             ol.log_attempt(self.conn, rid, channel="phone", direction="in", outcome=outcome,
                            occurred_on=TODAY - timedelta(days=2),
                            due_on=TODAY + timedelta(days=1) if outcome == "consult_scheduled" else None)
-            before = ol.thread(self.conn, rid)
+            before = ol.thread(self.conn, rid)["state"]
             r = self.one([env(outcome, outcome, "sam@example.net", f"{outcome}@other.example", 1)])
-            self.assertEqual((r["sent_logged"], r["sent_after_answer"]), (0, 1), outcome)
-            self.assertIn("came after they answered", " ".join(r["warnings"]))
-            self.assertEqual(ol.thread(self.conn, rid), before)
+            self.assertEqual((r["sent_logged"], r["warnings"]), (1, []), outcome)
+            t = ol.thread(self.conn, rid)
+            self.assertEqual((t["state"], t["attempt_count"], t["last"]["source"]), (before, 3, "mail_sent"))
         self.assertEqual(self.one([env(outcome, outcome, "sam@example.net", f"{outcome}@other.example", 1)])["warnings"], [])
+
+    def test_what_you_sent_after_they_asked_ends_the_reminder(self):
+        ol.log_attempt(self.conn, self.firm, channel="phone", direction="in", outcome="needs_info",  # they wrote first
+                       occurred_on=TODAY - timedelta(days=3))
+        self.assertEqual([d["action"] for d in ol.due(self.conn)], ["send what they asked for"])
+        self.assertEqual(self.one([env("s1", "s1", "sam@example.net", "avery@firm.example", 1)])["sent_logged"], 1)
+        self.assertEqual(ol.due(self.conn), [])
+        self.assertIn("check back on what you sent", ol.thread(self.conn, self.firm)["action"])
+
+    def test_the_count_does_not_depend_on_when_the_check_ran(self):
+        sent = [env(f"s{n}", f"s{n}", "sam@example.net", "avery@firm.example", n) for n in (9, 3)]
+        got = env("r1", "r1", "avery@firm.example", "sam@example.net", 5)
+        raws = {"r1": raw("avery@firm.example", "Please send more information.")}
+        self.one(sent[:1], [got], raws)
+        om.review(self.conn, om.findings(self.conn)[0]["id"], "confirm", by="Pat Person")
+        self.one(sent, [got], raws)
+        t = ol.thread(self.conn, self.firm)
+        self.assertEqual((t["attempt_count"], t["state"]), (3, "your_move"))
+
+    def test_an_email_after_an_opt_out_is_logged_with_a_warning(self):
+        ol.log_attempt(self.conn, self.firm, channel="phone", direction="in", outcome="opted_out",
+                       occurred_on=TODAY - timedelta(days=3))
+        sent = [env(f"s{n}", f"s{n}", "sam@example.net", "avery@firm.example", n) for n in (1, 5)]
+        r = self.one(sent)
+        self.assertEqual((r["sent_logged"], len(r["warnings"])), (2, 1))  # the one before it is no mistake
+        self.assertIn("asked not to be contacted", r["warnings"][0])
 
     def test_the_first_email_counts_when_they_answered_the_same_day(self):
         ol.log_attempt(self.conn, self.firm, channel="phone", direction="in", outcome="consult_offered")

@@ -24,8 +24,8 @@ office that cannot be read is skipped and named in the summary's "warnings"; the
 
 A sent message it finds becomes an attempt at once (source mail_sent), since it is evidence you sent
 it, unless you logged an email within LINK_DAYS of it yourself: then it is linked to that entry
-instead. One sent after the office answered is kept but not logged as an attempt, because it is
-not a contact still waiting for a first answer. A reply becomes a pending finding with an offline
+instead. One sent after the office answered is logged too; the answer still decides where the office
+stands (outreach_log). A reply becomes a pending finding with an offline
 keyword guess at the outcome; nothing changes until a person confirms or dismisses it (`review`),
 and a guess that they declined or want no contact must be typed, not just confirmed. A hash of the
 Message-ID and the office keeps a message from being counted twice for one office.
@@ -75,10 +75,14 @@ GUESSES = (
     ("auto_reply", ("(?<!was )(?<!were )(?<!been )out of (the )?office", "automatic reply", "auto-reply", "autoreply",
                     "(?<!was )(?<!were )(?<!been )away from the office", "limited access to email")),
     ("opted_out", ("(?<!if you )do not contact", "(?<!if you )don't contact", "remove me", "unsubscribe me",
-                   "stop emailing", "stop contacting")),
+                   "stop emailing", "stop contacting",
+                   r"send (me |us )?no (further|more) (messages?|emails?|mail)\b",
+                   r"(do not|don't) send (me |us )?(any )?(further|more) (messages?|emails?|mail)\b")),
     ("declined", ("unable to assist", "unable to help", "not able to assist", "not able to help", "unable to take",
                   "not able to take", "cannot take", "can't take", "can not take", "not taking new",
                   "not accepting new", "must decline", "have to decline", "will have to pass", "not in a position to",
+                  "(will not|won't) be (representing|able to represent)", "(unable|not able) to represent",
+                  r"must pass(?= on (this|your (case|matter)|the (case|matter))\b| at this time|\s*[.,;!]|$)",
                   "(do not|don't) handle", "outside our practice", "outside the scope of our")),
     ("consult_scheduled", ("consultation is scheduled", "consultation is confirmed", "appointment is confirmed",
                            "you are confirmed for", "you're confirmed for", "see you on")),
@@ -590,8 +594,8 @@ def _offices(conn):
 
 def check(conn, matter_dir, *, by, today=None, adapter=None):
     """Search the case's Sent folder and inbox for this case's offices (see the module docstring).
-    Returns {"searched", "sent_logged", "sent_linked", "sent_after_answer", "replies", "skipped",
-    "warnings"}; each warning is a sentence for the person. Raises MailError when nothing could be
+    Returns {"searched", "sent_logged", "sent_linked", "replies", "skipped", "warnings"}; each
+    warning is a sentence for the person. Raises MailError when nothing could be
     searched; a check stopped part way keeps what it found and says so in "warnings"."""
     by = ol._by(by)
     today = today or date.today()
@@ -601,8 +605,7 @@ def check(conn, matter_dir, *, by, today=None, adapter=None):
         raise MailError("reading mail needs himalaya — a person runs `matter.py outreach mail CASE on`")
     _authorize(matter_dir, "search", "query_text", by)
     _ensure(conn)
-    summary = {"searched": 0, "sent_logged": 0, "sent_linked": 0, "sent_after_answer": 0, "replies": 0, "skipped": 0,
-               "warnings": []}
+    summary = {"searched": 0, "sent_logged": 0, "sent_linked": 0, "replies": 0, "skipped": 0, "warnings": []}
     warn = summary["warnings"].append
     failures = 0
     error = None
@@ -712,14 +715,6 @@ def _logged_by_hand(conn, recipient_ids, direction, on, days, outcome=None):
     return min(near, key=lambda n: n[:3])[3] if near else None
 
 
-def _answered(conn, recipient_id, on):
-    """Whether the office had answered when you sent a message on `on`. An answer the same day counts
-    only when an earlier contact is logged; otherwise the message may be what they answered."""
-    acts = [a for a in ol.attempts(conn, recipient_id) if a["occurred_on"] <= on.isoformat()]
-    contacted = any(a["direction"] == "out" for a in acts)
-    return any(a["outcome"] not in ol.NO_RESPONSE and (contacted or a["occurred_on"] < on.isoformat()) for a in acts)
-
-
 def _record_sent(conn, t, env, on, mailbox, by, today, summary):
     ref = _message_ref(env, mailbox, t["id"])
     f = ol._validate_attempt(channel="email", outcome="awaiting_reply", occurred_on=on, direction="out",
@@ -733,11 +728,12 @@ def _record_sent(conn, t, env, on, mailbox, by, today, summary):
             if mine["occurred_on"] != on.isoformat():
                 warning = (f"an email you sent {t['name']} on {on.isoformat()} was matched to the one you logged on "
                            f"{mine['occurred_on']}; log it as well if they are two emails")
-        elif _answered(conn, t["id"], on):
-            attempt_id, counted = None, "sent_after_answer"
-            warning = (f"an email you sent {t['name']} on {on.isoformat()} came after they answered, so it was not "
-                       "logged as an attempt; log it yourself if it changes what happens next")
         else:
+            closed = ol._suppression(conn, ol._recipient(conn, t["id"]), on - timedelta(days=1))
+            if closed:  # by the day before: an answer the same day may be to this email
+                warning = (f"you sent {t['name']} an email on {on.isoformat()}, after they "
+                           + ("asked not to be contacted; please don't contact them again" if closed == "opted_out"
+                              else "declined") + ". It is logged")
             attempt_id, counted = ol._write_attempt(conn, t["id"], f)[0]["id"], "sent_logged"
         conn.execute("INSERT INTO outreach_mail_items (id,recipient_id,kind,adapter,ref,message_ref,address,subject,"
                      "message_on,review,attempt_id,created_by,created_at)"
