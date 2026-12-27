@@ -15,7 +15,9 @@ is worked out from its active attempts on every read, never stored, so withdrawi
 attempt changes it at once. The follow-up cadence is a per-case setting: by default a follow-up is
 due 7 days after a contact that got no answer, at most one follow-up, and then the office counts as
 "no response". A declined or opted-out office is suppressed (the outreach_suppression table RFC 0003
-uses, whichever path recorded it) and is never due again.
+uses, whichever path recorded it) and is never due again, unless it later agrees to represent you. An
+email you send after an office has answered does not undo the answer. "As of" an earlier date, later
+attempts and the declines they recorded are left out.
 
 Logging needs no source: a person may log a call to an office a friend named. Recording an address
 does: an agent cannot record an email address or phone number at all (a person enters those), and
@@ -23,13 +25,14 @@ drafting (outreach_mail) uses only an address a person entered or an import quot
 Agents may log what the person reports, labelled as agent work; withdrawing an attempt and changing
 the cadence are a person's.
 
-Additive tables only; no existing table or column changes meaning (one column, `phone`, is added to
-outreach_recipients). `board`, `thread`, `due`, `attempts` and `settings` also work on a store opened
-with `store.connect_readonly`, including one that predates these tables: they report nothing. No
-network access of any kind.
+Additive tables only; no existing table or column changes meaning (`phone`, `created_by` and
+`prior_stage` are added to outreach_recipients). `board`, `thread`, `due`, `attempts` and `settings`
+also work on a store opened with `store.connect_readonly`, including one that predates these tables:
+they report nothing. No network access of any kind.
 """
 import json
 import re
+import sqlite3
 from datetime import date, timedelta
 
 from . import outreach
@@ -67,11 +70,14 @@ STATE_LABELS = {
 CLOSED_STATES = frozenset({"no_response", "referred_elsewhere", "declined", "opted_out", "retained"})
 YOUR_MOVE_ACTIONS = {"call_back": "call or write back", "needs_info": "send what they asked for",
                      "consult_offered": "schedule the consultation"}
+CONSULT_OFFERED = frozenset({"consult_offered", "consult_scheduled"})
 
 # Recipient stages (RFC 0003) that belong on the outreach board even with no attempt yet. Bare
 # `candidate` / `source-checked` rows are research leads: `outreach candidates` lists them.
 BOARD_STAGES = frozenset({"shortlisted", "tracked", "simulated", "declined", "consultation", "conflict_check",
                           "follow_up", "opted_out"})
+# What a reply recorded only in the RFC 0002 batch flow (`outreach respond`, undated) says about an office
+BATCH_REPLIES = {"consultation": "your_move", "follow_up": "your_move", "conflict_check": "conflict_check"}
 MANUAL_STAGE = "tracked"  # a person added this office to track contact with; not part of the RFC 0002 batch flow
 
 POSTURE_KEYS = ("court", "role", "case_type", "issue_general", "deadline", "deadline_label", "fee",
@@ -239,6 +245,16 @@ def _has_tables(conn):
 def _ensure(conn):
     """Create the outreach tables (RFC 0002/0003) and this log's tables. Commits; call it before a
     write transaction starts, never inside one."""
+    while True:
+        try:
+            _add_tables(conn)
+            return
+        except sqlite3.OperationalError as e:
+            if "duplicate column name" not in str(e):  # else another writer added it just now: look again
+                raise
+
+
+def _add_tables(conn):
     outreach._ensure(conn)
     conn.executescript(LOG_SCHEMA)
     cols = [r[1] for r in conn.execute("PRAGMA table_info(outreach_recipients)")]
@@ -246,6 +262,8 @@ def _ensure(conn):
         conn.execute("ALTER TABLE outreach_recipients ADD COLUMN phone TEXT")
     if "created_by" not in cols:  # who added an office by hand (RFC 0002/0003 rows have none)
         conn.execute("ALTER TABLE outreach_recipients ADD COLUMN created_by TEXT")
+    if "prior_stage" not in cols:  # the stage a logged decline replaced, so withdrawing it can put it back
+        conn.execute("ALTER TABLE outreach_recipients ADD COLUMN prior_stage TEXT")
     conn.commit()
 
 
@@ -283,16 +301,32 @@ def _suppression_keys(row):
     return keys
 
 
-def _suppression(conn, row):
-    """'declined' / 'opted_out' when the office is suppressed by either path, else None."""
+def _suppression(conn, row, today=None):
+    """'declined' / 'opted_out' when the office is suppressed by either path, else None. With `today`,
+    a suppression that only attempts after that date recorded is left out."""
+    skipped = False
     if _has(conn, "outreach_suppression"):
         keys = _suppression_keys(row)
-        found = conn.execute("SELECT reason FROM outreach_suppression WHERE key IN (%s) ORDER BY created_at"
-                             % ",".join("?" * len(keys)), keys).fetchall()
+        found = []
+        for r in conn.execute("SELECT * FROM outreach_suppression WHERE key IN (%s)" % ",".join("?" * len(keys)),
+                              keys).fetchall():
+            if today is not None and _recorded_later(conn, r, today):
+                skipped = True
+            else:
+                found.append(r["reason"])
         if found:
-            return found[0][0] if found[0][0] in SUPPRESSING else "declined"
+            return "opted_out" if "opted_out" in found else "declined"
     status = _col(row, "status")
-    return status if status in SUPPRESSING else None
+    return status if status in SUPPRESSING and not skipped else None
+
+
+def _recorded_later(conn, suppression, today):
+    """True when logged attempts recorded this suppression and every one of them is after `today`."""
+    if not _has(conn, "outreach_attempts"):
+        return False
+    acts = [a for a in attempts(conn, suppression["recipient_id"]) if a["outcome"] in SUPPRESSING]
+    return (any(a["created_at"] == suppression["created_at"] for a in acts)
+            and all(a["occurred_on"] > today.isoformat() for a in acts))
 
 
 def _attempt(row):
@@ -393,7 +427,8 @@ def add_contact(conn, *, name, org=None, email=None, phone=None, intake_url=None
     this office) or `found_via` (how a person found it, e.g. "named by the bar referral line"); the
     second is flagged self-asserted. `email` and `phone` may only be entered by a person, and are
     flagged as such: an agent's address could be a guess. Refuses an email or intake page that is
-    already on another office. Starts as `tracked` (outside the RFC 0002 batch flow).
+    already on another office, and a name already there with the same organization or the same source.
+    Starts as `tracked` (outside the RFC 0002 batch flow).
     Returns {"id", "name", "status", "flags"}."""
     by = _by(by)
     name = _line(name, "name", required=True)
@@ -430,6 +465,9 @@ def add_contact(conn, *, name, org=None, email=None, phone=None, intake_url=None
             dup = conn.execute("SELECT id FROM outreach_recipients WHERE lower(email)=?", (email.lower(),)).fetchall()
             if dup:
                 raise OutreachLogError(f"{email} is already on office {dup[0][0]} — log attempts there")
+        dup = _same_office(conn, name, org, source_url, found_via)
+        if dup:
+            raise OutreachLogError(f"{name} is already in this case as office {dup} — log attempts there")
         conn.execute(
             "INSERT INTO outreach_recipients (id,name,org,jurisdiction,practice_area,intake_channel,intake_url,"
             "match_reason,source_url,status,created_at,flags_json,email,phone,destination_type,created_by)"
@@ -438,6 +476,23 @@ def add_contact(conn, *, name, org=None, email=None, phone=None, intake_url=None
              intake or "", found_via or "added to track contact", source_url or "", MANUAL_STAGE, now_iso(),
              json.dumps(flags), email, phone, "email" if email else "unknown", by))
     return {"id": rid, "name": name, "status": MANUAL_STAGE, "flags": flags, "created_by": by}
+
+
+def _same_office(conn, name, org, source_url, found_via):
+    """The id of an office with this name and the same organization or source, else None."""
+    def norm(v):
+        return " ".join((v or "").split()).casefold()
+    for r in conn.execute("SELECT * FROM outreach_recipients ORDER BY created_at, id").fetchall():
+        if norm(r["name"]) != norm(name):
+            continue
+        if norm(org) and norm(r["org"]):
+            if norm(org) == norm(r["org"]):
+                return r["id"]
+        elif source_url and source_url == r["source_url"]:
+            return r["id"]
+        elif found_via and norm(found_via) == norm(r["match_reason"]):
+            return r["id"]
+    return None
 
 
 # -- logging and withdrawing attempts --
@@ -498,10 +553,14 @@ def _write_attempt(conn, recipient_id, f):
          f["due"].isoformat() if f["due"] else None, f["note"], f["source"], f["mail_ref"], f["by"], when))
     if f["outcome"] in SUPPRESSING:
         key = _suppression_keys(row)[0]
-        old = conn.execute("SELECT created_at FROM outreach_suppression WHERE key=?", (key,)).fetchall()
+        old = conn.execute("SELECT created_at, reason FROM outreach_suppression WHERE key=?", (key,)).fetchall()
+        reason = "opted_out" if old and old[0][1] == "opted_out" else f["outcome"]  # a decline never softens it
         conn.execute("INSERT OR REPLACE INTO outreach_suppression (key,reason,recipient_id,created_at)"
-                     " VALUES (?,?,?,?)", (key, f["outcome"], row["id"], old[0][0] if old else when))
-        conn.execute("UPDATE outreach_recipients SET status=? WHERE id=?", (f["outcome"], row["id"]))
+                     " VALUES (?,?,?,?)", (key, reason, row["id"], old[0][0] if old else when))
+        if row["status"] not in SUPPRESSING and "prior_stage" in row.keys():
+            conn.execute("UPDATE outreach_recipients SET prior_stage=? WHERE id=?", (row["status"], row["id"]))
+        if row["status"] != "opted_out":
+            conn.execute("UPDATE outreach_recipients SET status=? WHERE id=?", (f["outcome"], row["id"]))
     out = _attempt(conn.execute("SELECT * FROM outreach_attempts WHERE id=?", (aid,)).fetchone())
     return out, _warning(suppressed)
 
@@ -530,9 +589,9 @@ def log_attempt(conn, recipient_id, *, channel, outcome, occurred_on=None, direc
 def withdraw(conn, attempt_id, *, reason, by):
     """Mark an attempt withdrawn (logged by mistake). A person's decision; a reason is required. The
     row stays, with who, when and why. Withdrawing the decline or opt-out that suppressed an office
-    lifts the suppression only when no other active attempt or batch reply still says so and the
-    suppression was recorded by this attempt or after it (an older decline is left alone). Returns
-    the withdrawn attempt."""
+    lifts the suppression only when no other active attempt or batch reply still says so and a logged
+    attempt recorded it (an older decline is left alone); the office goes back to the stage it had.
+    Returns the withdrawn attempt."""
     by = _person_only(by, "withdrawing an attempt")
     reason = _line(reason, "reason", required=True)
     if not isinstance(attempt_id, str) or not attempt_id.strip() or not _has(conn, "outreach_attempts"):
@@ -555,21 +614,29 @@ def withdraw(conn, attempt_id, *, reason, by):
 
 def _maybe_lift(conn, a):
     rid = a["recipient_id"]
-    still = conn.execute("SELECT 1 FROM outreach_attempts WHERE recipient_id=? AND status='active' AND outcome IN "
-                         "('declined','opted_out')", (rid,)).fetchall()
-    if not still and _has(conn, "outreach_batch_items"):
-        still = conn.execute("SELECT 1 FROM outreach_batch_items WHERE recipient_id=? AND response_state IN "
-                             "('declined','opted_out')", (rid,)).fetchall()
     row = _recipient(conn, rid)
-    if still or row is None:
+    if row is None:
         return
+    if _has(conn, "outreach_batch_items") and conn.execute(
+            "SELECT 1 FROM outreach_batch_items WHERE recipient_id=? AND response_state IN ('declined','opted_out')",
+            (rid,)).fetchall():
+        return
+    still = {r[0] for r in conn.execute("SELECT outcome FROM outreach_attempts WHERE recipient_id=? AND "
+                                        "status='active' AND outcome IN ('declined','opted_out')", (rid,)).fetchall()}
     keys = _suppression_keys(row)
-    lifted = conn.execute("DELETE FROM outreach_suppression WHERE recipient_id=? AND created_at>=? AND key IN (%s)"
-                          % ",".join("?" * len(keys)), (rid, a["created_at"], *keys)).rowcount
-    if lifted and not conn.execute("SELECT 1 FROM outreach_suppression WHERE key IN (%s)"
-                                   % ",".join("?" * len(keys)), keys).fetchall():
+    in_keys = "key IN (%s)" % ",".join("?" * len(keys))
+    # recorded by one of this office's logged attempts, withdrawn or not: they share its created_at
+    logged = (f"recipient_id=? AND {in_keys} AND created_at IN (SELECT created_at FROM outreach_attempts "
+              "WHERE recipient_id=? AND outcome IN ('declined','opted_out'))")
+    if still:
+        if "opted_out" not in still and conn.execute(
+                f"UPDATE outreach_suppression SET reason='declined' WHERE {logged}", (rid, *keys, rid)).rowcount:
+            conn.execute("UPDATE outreach_recipients SET status='declined' WHERE id=? AND status='opted_out'", (rid,))
+        return
+    lifted = conn.execute(f"DELETE FROM outreach_suppression WHERE {logged}", (rid, *keys, rid)).rowcount
+    if lifted and not conn.execute(f"SELECT 1 FROM outreach_suppression WHERE {in_keys}", keys).fetchall():
         if row["status"] in SUPPRESSING:
-            back = MANUAL_STAGE if "manual-entry" in _flags(row) else "candidate"
+            back = _col(row, "prior_stage") or (MANUAL_STAGE if "manual-entry" in _flags(row) else "candidate")
             conn.execute("UPDATE outreach_recipients SET status=? WHERE id=?", (back, rid))
 
 
@@ -583,26 +650,50 @@ def _office(row):
             "flags": _flags(row), "added_by": _col(row, "created_by")}
 
 
-def _state(acts, suppressed, conf, today):
-    """(state, next_on, action, due, follow_ups_left) from active attempts, oldest first."""
+def _until(acts, today):
+    """The attempts that had happened by `today`."""
+    return [a for a in acts if a["occurred_on"] <= today.isoformat()]
+
+
+def _last_answer(acts):
+    """(the office's latest answer or None, your contacts since it), from active attempts oldest
+    first. An email the mail check found on the day of the answer is not "since": which came first
+    is not known."""
+    for i in range(len(acts) - 1, -1, -1):
+        if acts[i]["outcome"] not in NO_RESPONSE:
+            return acts[i], [a for a in acts[i + 1:]
+                             if a["source"] != "mail_sent" or a["occurred_on"] > acts[i]["occurred_on"]]
+    return None, acts
+
+
+def _follow_ups(acts):
+    """Follow-ups made: the later days on which you tried again. A call and the voicemail left on it
+    are one try."""
+    return max(len({a["occurred_on"] for a in acts}) - 1, 0)
+
+
+def _state(acts, suppressed, conf, today, stage=None):
+    """(state, next_on, action, due, follow_ups_left) from active attempts, oldest first. The office's
+    latest answer decides; "waiting" and "no response" are for offices that have never answered."""
+    closing = [a["outcome"] for a in acts if a["outcome"] in SUPPRESSING or a["outcome"] == "retained"]
+    if closing and closing[-1] == "retained":
+        return "retained", None, None, False, None
     if suppressed:
         return suppressed, None, None, False, None
-    if any(a["outcome"] == "retained" for a in acts):
-        return "retained", None, None, False, None
     if not acts:
+        if stage in BATCH_REPLIES:
+            return BATCH_REPLIES[stage], None, "log what they said and when", False, None
         return "not_contacted", None, None, False, None
-    last = acts[-1]
-    o = last["outcome"]
-    occurred = date.fromisoformat(last["occurred_on"])
-    promised = date.fromisoformat(last["due_on"]) if last["due_on"] else None
     cadence = timedelta(days=conf["follow_up_days"])
+    allowed = conf["max_follow_ups"]
+    answer, since = _last_answer(acts)
+    last = answer or acts[-1]
+    o = last["outcome"]
+    promised = date.fromisoformat(last["due_on"]) if last["due_on"] else None
     if o in SUPPRESSING:  # recorded before a suppression table existed; still closed
-        return o, None, None, False, None
+        return "opted_out" if "opted_out" in closing else o, None, None, False, None
     if o == "referred_elsewhere":
         return o, None, None, False, None
-    if o in ON_YOU:
-        when = promised or occurred
-        return "your_move", when.isoformat(), YOUR_MOVE_ACTIONS[o], when <= today, None
     if o == "consult_scheduled":
         when = promised
         if today > when:
@@ -612,28 +703,35 @@ def _state(acts, suppressed, conf, today):
         if today == when - timedelta(days=1):
             return "consult_scheduled", when.isoformat(), "consultation tomorrow", True, None
         return "consult_scheduled", when.isoformat(), None, False, None
+    if since and since[-1]["due_on"]:  # your own next date, given with your last contact
+        promised = date.fromisoformat(since[-1]["due_on"])
+    tried = date.fromisoformat((since or acts)[-1]["occurred_on"]) + cadence  # your last contact, plus the cadence
+    held = promised if promised and (not since or promised > tried - cadence) else tried
+    left = max(allowed - _follow_ups(since), 0)
     if o == "conflict_check":
-        when = promised or occurred + cadence
-        return "conflict_check", when.isoformat(), "ask whether the conflict check is done", when <= today, None
-    # still waiting on them: count the contacts made since they last answered
-    trailing = 0
-    for a in reversed(acts):
-        if a["outcome"] not in NO_RESPONSE:
-            break
-        trailing += 1
-    left = max(conf["max_follow_ups"] - (trailing - 1), 0)
-    when = promised or occurred + cadence
+        return "conflict_check", held.isoformat(), "ask whether the conflict check is done", held <= today, None
+    if o in ON_YOU:
+        if not since:
+            when = promised or date.fromisoformat(last["occurred_on"])
+            return "your_move", when.isoformat(), YOUR_MOVE_ACTIONS[o], when <= today, None
+        if o == "consult_offered":
+            return "your_move", held.isoformat(), YOUR_MOVE_ACTIONS[o], held <= today, None
+        if left:
+            n = allowed - left + 1
+            return "your_move", held.isoformat(), f"check back on what you sent ({n} of {allowed})", held <= today, left
+        return "your_move", None, None, False, 0
+    # never answered: one follow-up at a time, then no response
+    when = promised or tried
     if left:
-        n = trailing  # the follow-up about to be sent is number `trailing` of max
-        return "waiting", when.isoformat(), f"send a follow-up ({n} of {conf['max_follow_ups']})", when <= today, left
+        return "waiting", when.isoformat(), f"send a follow-up ({allowed - left + 1} of {allowed})", when <= today, left
     if today >= when:
         return "no_response", None, None, False, 0
     return "waiting", when.isoformat(), None, False, 0
 
 
 def _thread(conn, row, conf, today, acts=None):
-    acts = attempts(conn, row["id"]) if acts is None else acts
-    state, next_on, action, due, left = _state(acts, _suppression(conn, row), conf, today)
+    acts = _until(attempts(conn, row["id"]), today) if acts is None else acts
+    state, next_on, action, due, left = _state(acts, _suppression(conn, row, today), conf, today, _col(row, "status"))
     overdue = (today - date.fromisoformat(next_on)).days if due and next_on and date.fromisoformat(next_on) < today else 0
     return _office(row) | {
         "state": state, "state_label": STATE_LABELS[state], "closed": state in CLOSED_STATES,
@@ -643,7 +741,7 @@ def _thread(conn, row, conf, today, acts=None):
 
 
 def thread(conn, recipient_id, today=None):
-    """One office with its active attempts and where it stands, or None."""
+    """One office with its active attempts up to `today` and where it stands, or None."""
     row = _recipient(conn, recipient_id)
     if row is None:
         return None
@@ -652,12 +750,13 @@ def thread(conn, recipient_id, today=None):
 
 def board(conn, today=None):
     """Every office being tracked (shortlisted, added to track, or with any attempt), due ones first,
-    then open ones by next date, then not contacted, then closed. [] on a store without the tables."""
+    then open ones by next date, then not contacted, then closed. Attempts after `today` are left
+    out. [] on a store without the tables."""
     if not _has(conn, "outreach_recipients"):
         return []
     today, conf = _today(today), settings(conn)
     by_office = {}
-    for a in attempts(conn):
+    for a in _until(attempts(conn), today):
         by_office.setdefault(a["recipient_id"], []).append(a)
     rows = conn.execute("SELECT * FROM outreach_recipients ORDER BY name, id").fetchall()
     out = [_thread(conn, r, conf, today, by_office.get(r["id"], [])) for r in rows

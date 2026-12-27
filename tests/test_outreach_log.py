@@ -8,6 +8,8 @@ How it could fail, and the test that would catch it:
 - follow-ups never stop, or start again after the office has answered -> cadence tests
 - a declined/opted-out office (either path) is still due -> suppression tests
 - a consultation passes without a reminder or a prompt to record how it went -> consult tests
+- an email sent after an answer undoes it, or a call and its voicemail use up the follow-up -> answer tests
+- two programs add the new columns at once and one crashes -> first-writer test
 - a read-only store that predates the tables crashes the morning check -> read-only test
 Synthetic offices on example.org only.
 """
@@ -16,6 +18,7 @@ import sqlite3
 import tempfile
 import unittest
 from datetime import date, timedelta
+from unittest import mock
 
 from matterkit import outreach, outreach_log as ol, store
 
@@ -90,6 +93,21 @@ class AddContactTests(Base):
             self.contact(name="Again", email="INTAKE@example.org")
         with self.assertRaises(ol.OutreachLogError):
             self.contact(name="Again", intake_url="https://EXAMPLE.org/avery/contact/")
+
+
+    def test_same_name_and_org_or_source_refused_with_the_existing_id(self):
+        rid = self.contact(name="Sam Roe", org="Roe Law")
+        other = self.contact(name="Kim Poe")
+        for kw in (dict(name="sam  roe", org="ROE LAW", source_url="https://example.org/elsewhere"),
+                   dict(name="Sam Roe")):
+            with self.assertRaises(ol.OutreachLogError) as cm:
+                self.contact(**kw)
+            self.assertIn(rid, str(cm.exception))
+        with self.assertRaises(ol.OutreachLogError) as cm:
+            self.contact(name="Kim Poe")
+        self.assertIn(other, str(cm.exception))
+        self.contact(name="Sam Roe", org="Another Firm")  # a namesake elsewhere
+        self.contact(name="Kim Poe", source_url="https://example.org/another-kim")
 
 
 class LogAttemptTests(Base):
@@ -188,6 +206,77 @@ class CadenceTests(Base):
         self.assertEqual(self.due_ids(2), [rid])
 
 
+class AnswerTests(Base):
+    def test_a_call_and_its_voicemail_are_one_try(self):
+        rid = self.contact()
+        self.log(rid, "no_answer", channel="phone")
+        self.log(rid, "left_message", channel="voicemail")
+        self.assertEqual(self.due_ids(7), [rid])
+        self.assertEqual(self.thread(rid, 7)["action"], "send a follow-up (1 of 1)")
+
+    def test_an_email_after_an_answer_keeps_the_answer(self):
+        cases = (("consult_scheduled", "consult_scheduled"), ("consult_offered", "your_move"),
+                 ("needs_info", "your_move"), ("call_back", "your_move"), ("conflict_check", "conflict_check"),
+                 ("referred_elsewhere", "referred_elsewhere"))
+        for n, (outcome, state) in enumerate(cases):
+            rid = self.contact(name=f"Office {outcome}")
+            self.log(rid, on=0)
+            self.log(rid, outcome, on=1, direction="in", due_on=_days(9) if outcome == "consult_scheduled" else None)
+            self.log(rid, on=2, source="mail_sent", mail_ref=f"{n:064x}")
+            for day in (2, 9, 40):
+                self.assertEqual(self.thread(rid, day)["state"], state, (outcome, day))
+        actions = {d["name"]: d["action"] for d in ol.due(self.conn, today=D0 + timedelta(days=9))}
+        self.assertEqual(actions["Office consult_scheduled"], "consultation today")
+        self.assertEqual(actions["Office consult_offered"], "schedule the consultation")
+        self.assertEqual(actions["Office needs_info"], "check back on what you sent (1 of 1)")
+
+    def test_an_office_that_answered_never_becomes_no_response(self):
+        rid = self.contact()
+        self.log(rid, "needs_info", on=0, direction="in")
+        for on in (1, 9, 20):
+            self.log(rid, on=on)
+        t = self.thread(rid, 60)
+        self.assertEqual((t["state"], t["due"]), ("your_move", False))
+
+    def test_sent_mail_found_later_does_not_erase_a_same_day_answer(self):
+        rid = self.contact()
+        self.log(rid, "consult_offered", on=0, channel="phone", direction="in")
+        self.log(rid, on=0, source="mail_sent", mail_ref="d" * 64)
+        d = ol.due(self.conn, today=D0)
+        self.assertEqual([(x["recipient_id"], x["action"]) for x in d], [(rid, "schedule the consultation")])
+
+    def test_your_own_next_date_after_an_answer_is_kept(self):
+        rid = self.contact()
+        self.log(rid, "needs_info", on=0, direction="in")
+        self.log(rid, on=1, due_on=_days(20))
+        self.assertEqual(self.thread(rid, 9)["next_on"], _days(20))
+
+    def test_retained_after_a_decline_and_the_reverse(self):
+        a, b = self.contact(name="A"), self.contact(name="B")
+        self.log(a, "declined", on=0, direction="in")
+        self.log(a, "retained", on=9, direction="in")
+        self.log(b, "retained", on=0, direction="in")
+        self.log(b, "declined", on=9, direction="in")
+        self.assertEqual(self.thread(a, 9)["state"], "retained")
+        self.assertEqual(self.thread(b, 9)["state"], "declined")
+
+    def test_as_of_leaves_out_what_came_later(self):
+        rid = self.contact()
+        self.log(rid, on=2)
+        self.log(rid, "declined", on=20, direction="in")
+        t = self.thread(rid, 5)
+        self.assertEqual((t["state"], t["attempt_count"]), ("waiting", 1))
+        self.assertEqual(ol.board(self.conn, today=D0 + timedelta(days=5))[0]["state"], "waiting")
+        self.assertEqual(self.thread(rid, 1)["state"], "not_contacted")
+        self.assertEqual(self.thread(rid, 20)["state"], "declined")
+
+    def test_batch_flow_replies_show_on_the_board(self):
+        ids = outreach.seed_synthetic(self.conn)
+        for rid, reply in zip(ids, ("consultation", "conflict_check", "follow_up")):
+            outreach.set_response(self.conn, rid, reply)
+        self.assertEqual([self.thread(r, 0)["state"] for r in ids], ["your_move", "conflict_check", "your_move"])
+
+
 class ConsultTests(Base):
     def test_reminders_and_then_record_how_it_went(self):
         rid = self.contact()
@@ -213,6 +302,15 @@ class SuppressionTests(Base):
         self.assertEqual(row["status"], "declined")
         n = self.conn.execute("SELECT COUNT(*) FROM outreach_suppression").fetchall()[0][0]
         self.assertEqual(n, 1)
+
+    def test_a_later_decline_does_not_soften_an_opt_out(self):
+        rid = self.contact()
+        out = self.log(rid, "opted_out", on=0, direction="in")
+        self.log(rid, "declined", on=1, direction="in")
+        self.assertEqual(self.thread(rid, 1)["state"], "opted_out")
+        self.assertEqual(self.thread(rid, 1)["stage"], "opted_out")
+        ol.withdraw(self.conn, out["id"], reason="misheard", by="Pat Person")
+        self.assertEqual(self.thread(rid, 1)["state"], "declined")
 
     def test_contact_without_intake_url_is_suppressed_by_id(self):
         rid = self.contact()
@@ -267,7 +365,60 @@ class WithdrawTests(Base):
         self.assertEqual(row["status"], "tracked")
 
 
+    def test_two_mistaken_declines_lift_in_either_order(self):
+        clock = (f"2026-04-01T00:00:{n:02}+00:00" for n in range(60))
+        with mock.patch.object(ol, "now_iso", lambda: next(clock)):
+            for name, step in (("Oldest First", 1), ("Newest First", -1)):
+                rid = self.contact(name=name)
+                self.log(rid, on=0)
+                made = [self.log(rid, "declined", on=1, direction="in") for _ in range(2)]
+                for a in made[::step]:
+                    self.assertEqual(self.thread(rid, 2)["state"], "declined")
+                    ol.withdraw(self.conn, a["id"], reason="wrong office", by="Pat Person")
+                self.assertEqual(self.thread(rid, 2)["state"], "waiting", name)
+
+    def test_an_older_batch_decline_is_not_lifted(self):
+        rid = outreach.seed_synthetic(self.conn)[0]
+        outreach.set_response(self.conn, rid, "declined")
+        with mock.patch.object(ol, "now_iso", lambda: "2099-01-01T00:00:00+00:00"):
+            a = self.log(rid, "declined", on=0, direction="in")
+            ol.withdraw(self.conn, a["id"], reason="x", by="Pat Person")
+        self.assertEqual(self.thread(rid, 1)["state"], "declined")
+
+    def test_withdrawing_a_decline_restores_the_stage(self):
+        rid = outreach.seed_synthetic(self.conn)[0]
+        a = self.log(rid, "declined", on=0, direction="in")
+        ol.withdraw(self.conn, a["id"], reason="wrong office", by="Pat Person")
+        self.assertEqual(self.thread(rid, 1)["stage"], "shortlisted")
+        self.assertIn(rid, [t["id"] for t in ol.board(self.conn, today=D0)])
+
+
 class BoardAndReadOnlyTests(Base):
+    def test_two_first_writers_do_not_crash(self):
+        """The other program adds the columns between this one's look and its ALTER TABLE."""
+        db = store.db_path(self.d)
+        outreach._ensure(self.conn)
+        done = []
+
+        class Raced(sqlite3.Connection):
+            def execute(self, sql, *args):
+                cur = super().execute(sql, *args)
+                if "table_info(outreach_recipients)" not in sql or len(done) > 3:
+                    return cur
+                rows = cur.fetchall()
+                done.append(1)
+                if len(done) == 3:  # the log's own look, after the two in outreach._ensure
+                    rival = store.connect(os.path.dirname(os.path.dirname(db)))
+                    ol._ensure(rival)
+                    rival.close()
+                return rows
+
+        conn = sqlite3.connect(db, factory=Raced)
+        conn.row_factory = sqlite3.Row
+        self.addCleanup(conn.close)
+        ol._ensure(conn)
+        self.assertIn("phone", [r[1] for r in self.conn.execute("PRAGMA table_info(outreach_recipients)")])
+
     def test_board_lists_tracked_and_contacted_not_bare_candidates(self):
         a = self.contact()
         b = self.contact(name="Blake Example", source_url="https://example.org/blake")
