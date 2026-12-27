@@ -6,6 +6,10 @@ How it could fail:
 - a withdrawn attempt is listed -> excluded
 - the declaration says no attorney agreed when one did -> it says CHECK instead
 - an office name becomes a spreadsheet formula -> quoted
+- a reply is counted as the person's attempt, or an office that only wrote in as contacted -> counted apart
+- the declaration states more than the log shows (a follow-up, no answer, a decline) -> wording tests
+- a mailbox reply nobody has reviewed is passed over in silence -> flagged, and no declaration
+- an office name adds markup to the Markdown -> escaped
 - the export writes the store -> runs on a read-only connection
 Synthetic offices only.
 """
@@ -69,10 +73,10 @@ class EffortsTests(unittest.TestCase):
         self.assertNotIn(SECRET, text)
         self.assertNotIn("555 010 0199", text)
         self.assertNotIn("Casey", text)
-        self.assertIn("| Avery Example (Example Law) | 2026-03-02 | 2 | Declined |", text)
+        self.assertIn("| Avery Example (Example Law) | 2026-03-02 | 1 | Declined |", text)
         self.assertIn("| Blake Example | 2026-03-03 | 2 | No response after follow-up |", text)
         self.assertIn("| 2026-03-05 | Avery Example (Example Law) | Email from them | Declined | logged by you |", text)
-        self.assertIn("2 attorneys or legal organizations contacted, 4 attempts in all", text)
+        self.assertIn("2 attorneys or legal organizations contacted, 3 attempts in all", text)
         self.assertIn("I declare under penalty of perjury that the foregoing is true and correct.", text)
         self.assertIn("As of the date below, no attorney has agreed to represent me.", text)
         self.assertIn("UNSIGNED DRAFT", text)
@@ -82,6 +86,106 @@ class EffortsTests(unittest.TestCase):
         self.assertEqual(csv_text.splitlines()[0], "date,office,method,outcome,how_known")
         self.assertEqual(len(csv_text.splitlines()), 5)
         self.assertNotIn(SECRET, csv_text)
+
+    def text(self, day=30, declaration=True):
+        return oe.export(self.conn, today=D0 + timedelta(days=day), with_declaration=declaration)
+
+    def test_each_kind_of_answer_has_its_own_words(self):
+        for n, outcome in enumerate(("consult_offered", "consult_scheduled", "needs_info", "call_back",
+                                     "conflict_check", "opted_out")):
+            rid = self.add(f"Office {n}")
+            self.log(rid, "awaiting_reply", 0)
+            self.log(rid, outcome, 2, direction="in", due_on=D0 + timedelta(days=40)
+                     if outcome == "consult_scheduled" else None)
+            self.log(rid, "awaiting_reply", 3)  # writing back does not turn an answer into silence
+        self.log(self.add("Silent"), "awaiting_reply", 29)
+        self.assertIn("Of those, 1 asked me not to contact it again, 1 asked me to call or write back, 1 asked me "
+                      "for more information, 1 offered a consultation, 1 scheduled a consultation, 1 was running a "
+                      "conflict check and 1 has not yet given an answer.", self.text())
+
+    def test_an_active_retainer_blocks_the_sentence_in_any_order(self):
+        for first, second in (("declined", "retained"), ("retained", "declined")):
+            rid = self.add(f"Office {first}")
+            made = [self.log(rid, first, 0, direction="in"), self.log(rid, second, 9, direction="in")]
+            for day in (3, 30):
+                self.assertNotIn("no attorney has agreed", self.text(day))
+            for a in made:
+                ol.withdraw(self.conn, a["id"], reason="test", by="Pat Person")
+        self.log(rid, "awaiting_reply", 1)
+        self.assertIn("no attorney has agreed", self.text())
+
+    def test_follow_up_is_claimed_only_when_there_was_one(self):
+        ol.set_setting(self.conn, "max_follow_ups", 0)
+        rid = self.add("Avery Example")
+        self.log(rid, "no_answer", 0, channel="phone")
+        self.log(rid, "left_message", 0, channel="voicemail")
+        self.assertIn("Of those, 1 did not respond.", self.text())
+        self.assertIn("| Avery Example | 2026-03-02 | 2 | No response |", self.text())
+        self.log(rid, "left_message", 8, channel="voicemail")
+        self.assertIn("Of those, 1 did not respond after a follow-up.", self.text())
+
+    def test_replies_are_not_attempts_and_writing_in_is_not_being_contacted(self):
+        self.log(self.add("Avery Example"), "awaiting_reply", 0)
+        self.log(self.add("Blake Example"), "referred_elsewhere", 3, direction="in")
+        text = self.text()
+        self.assertIn("On 2026-03-02, I contacted 1 attorney or legal organization (1 attempt in all)", text)
+        self.assertNotIn("referred me elsewhere", text)
+        self.assertIn("1 more office contacted you", text)
+        attempts, replies = text.split("## Every attempt")[1].split("## Replies and contacts from them")
+        self.assertNotIn("Blake", attempts)
+        self.assertIn("| 2026-03-05 | Blake Example | Email from them | Referred elsewhere |", replies)
+
+    def test_replies_waiting_for_review_are_flagged_and_stop_the_declaration(self):
+        rid = self.add("Avery Example", email="avery@example.org")
+        self.log(rid, "awaiting_reply", 0)
+        om._ensure(self.conn)
+        with self.conn:
+            self.conn.execute("INSERT INTO outreach_mail_items (id,recipient_id,kind,adapter,message_ref,message_on,"
+                              "excerpt,review,created_by,created_at) VALUES ('om_x',?,'reply','himalaya',?,"
+                              "'2026-03-04',?,'pending','t','t')", (rid, "c" * 64, SECRET))
+        text = self.text(declaration=False)
+        self.assertIn("1 reply found in your mailbox not reviewed yet", text)
+        self.assertIn("| Avery Example | 2026-03-02 | 1 | Reply waiting for your review |", text)
+        self.assertNotIn(SECRET, text)
+        self.assertIn("2026-03-04,Avery Example,Email from them,Not reviewed yet", oe.export(self.conn, "csv"))
+        with self.assertRaisesRegex(ol.OutreachLogError, "not reviewed yet"):
+            self.text()
+        om.review(self.conn, "om_x", "dismiss", by="Pat Person")
+        self.assertIn("has not yet given an answer", self.text(3))
+
+    def test_as_of_a_past_date_leaves_out_later_attempts(self):
+        rid = self.add("Avery Example")
+        self.log(rid, "awaiting_reply", 0)
+        self.log(rid, "declined", 20, direction="in")
+        text = self.text(5)
+        self.assertNotIn("2026-03-22", text)
+        self.assertIn("Of those, as of 2026-03-07, 1 has not yet given an answer.", text)
+
+    def test_another_path_or_offices_decline_is_not_this_offices_result(self):
+        ids = outreach.seed_synthetic(self.conn)
+        outreach.set_response(self.conn, ids[0], "declined")
+        shared = dict(org="Firm", jurisdiction="", practice_area="", intake_channel="web form", match_reason="",
+                      intake_url="https://example.org/firm/contact", source_url="https://example.org/firm")
+        a = outreach.add_recipient(self.conn, name="Avery Example", **shared)
+        b = outreach.add_recipient(self.conn, name="Blake Example", **shared)
+        self.log(a, "declined", 0)
+        self.log(b, "awaiting_reply", 0)
+        self.log(ids[0], "awaiting_reply", 0)
+        self.assertIn("Of those, 1 declined and 2 have not yet given an answer.", self.text(3))
+        self.assertEqual(ol.thread(self.conn, b, today=D0)["state"], "declined")  # still never drafted to
+
+    def test_direction_is_claimed_only_when_recorded(self):
+        self.log(self.add("Avery Example"), "awaiting_reply", 0, by="agent:x")
+        self.assertNotIn("at your direction", self.text())
+        self.log(self.add("Blake Example"), "awaiting_reply", 0, by="agent:x; directed-by:Pat Person")
+        self.assertIn("logged by an assistant at your direction", self.text())
+
+    def test_names_cannot_add_markup(self):
+        self.log(self.add("A <!-- x"), "awaiting_reply", 0)
+        self.log(self.add("B ![x](https://example.org/t.png) | *y*"), "awaiting_reply", 0)
+        text = self.text()
+        self.assertIn("| A \\<!-- x |", text)
+        self.assertIn("| B !\\[x\\](https://example.org/t.png) / \\*y\\* |", text)
 
     def test_declaration_never_claims_no_lawyer_when_one_agreed(self):
         a = self.add("Avery Example")

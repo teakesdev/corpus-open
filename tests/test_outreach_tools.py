@@ -90,7 +90,7 @@ class McpTests(unittest.TestCase):
         self.assertEqual([t["id"] for t in json.loads(text(out, 3))], [rid])
         self.assertNotIn("attempts", json.loads(text(out, 3))[0])
         self.assertEqual(len(json.loads(text(out, 4))["attempts"]), 1)
-        self.assertIn("logged by an assistant at your direction", text(out, 5))
+        self.assertIn("logged by an assistant", text(out, 5))
         conn = store.connect_readonly(self.dir)
         self.addCleanup(conn.close)
         rows = conn.execute("SELECT created_by FROM outreach_attempts").fetchall()

@@ -414,15 +414,20 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
 - **Offices.** `add` needs a name and where you found the office (`--source-url`, a page that
   lists them, or `--found-via`, for example "the bar referral line"). Only a person can enter an
   email address or phone number, so a draft never goes to an address an agent guessed. Offices on
-  the RFC 0002/0003 shortlist show on the board too.
+  the RFC 0002/0003 shortlist show on the board too. A name already there with the same
+  organization or the same source is refused, with the id of the office to log to instead.
 - **Attempts.** `log` records one contact: the channel (email, phone, voicemail, web form,
   portal, letter, in person, referral service), the outcome, the date (`--on`, default today),
   `--inbound` when they reached you, and `--due` for a consultation date or a promised call-back.
   Entries are never edited or deleted. `withdraw ATTEMPT_ID --reason "..."` withdraws a mistake,
-  keeps the row, and lifts a decline it had caused.
+  keeps the row, lifts a decline it had caused and puts the office back at the stage it had.
 - **Where each office stands** is worked out from its attempts every time: not contacted,
   waiting, your move, consultation scheduled, conflict check, no response, referred elsewhere,
-  declined, asked not to be contacted, or retained. After a first contact with no answer a
+  declined, asked not to be contacted, or retained. The office's latest answer decides: an email you
+  send afterwards keeps it, moves the next reminder and never cancels a consultation reminder. A
+  lawyer who agrees after declining counts as retained. "Waiting" and "no response" are only for
+  offices that have never answered. A follow-up is a try on a later day; a call and the voicemail
+  left the same day are one. After a first contact with no answer a
   follow-up is due in 7 days, and after one follow-up with no answer the office counts as no
   response (`set follow_up_days 10`, `set max_follow_ups 2`). Consultations come up the day
   before, the day of, and afterwards until you log how it went. An office that declines or asks
@@ -444,13 +449,18 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
 - **The morning check.** Deadline Watch adds a "Lawyer outreach" section when a follow-up,
   call-back or consultation is due, or replies wait for review. It gives counts unless you turn
   on names (`set watch_names on`), because the message may go to a chat app. When the next
-  deadline is three weeks off or less and no lawyer has offered a consultation, a message that
+  deadline is three weeks off or less and no lawyer has ever offered a consultation, a message that
   goes out anyway says so too.
 - **Efforts to obtain counsel.** `efforts` writes every attempt as a dated list: date, office,
   method, outcome, and how it is known (found in your Sent folder, a reply in your mailbox, logged
-  by you, or logged by an assistant at your direction), as Markdown or `--format csv`.
+  by you, or logged by an assistant, "at your direction" when the entry names who directed it), as
+  Markdown or `--format csv`. Only contacts you made count as attempts. Replies are listed
+  separately (in the CSV their method ends "from them"), and an office that only contacted you is not
+  counted as one you contacted. Each result comes from that office's own entries, up to `--as-of`.
   `--declaration` adds an unsigned declaration shell under 28 U.S.C. § 1746 for you to check,
-  edit and sign. It leaves out notes, message text, what offices said about your case, addresses,
+  edit and sign. Replies in your mailbox that you have not reviewed are flagged in the list, and
+  the declaration is refused until you review them. It says no attorney has agreed only when no entry
+  says one did, at any date. The list leaves out notes, message text, what offices said about your case, addresses,
   phone numbers, withdrawn entries, drafts you never sent and RFC 0002 `nosend` simulations.
 - **In the browser** (`matter.py ui`, the "Finding a lawyer" tab): what is due, every office with
   what happened, and forms to add an office, log an attempt, withdraw one with a reason, confirm or
