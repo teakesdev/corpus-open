@@ -456,6 +456,8 @@ def cmd_mail(args):
     print(f"searched {r['searched']} time{'s' if r['searched'] != 1 else ''}: {r['sent_logged']} sent message"
           f"{'s' if r['sent_logged'] != 1 else ''} logged, {r['sent_linked']} matched to attempts you logged, "
           f"{r['replies']} new repl{'ies' if r['replies'] != 1 else 'y'} to review")
+    for w in r["warnings"]:
+        print(f"note: {w}")
     if r["replies"]:
         print("Review them: matter.py outreach review CASE")
 

@@ -436,16 +436,25 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
   posture, never from your evidence or your story: a first inquiry about availability and a
   conflict check, or a follow-up that names your first contact. `email OFFICE_ID` puts the next
   email in your drafts: an `.eml` file under `.matter/outreach/drafts/` by default, which you open
-  in your mail program and send yourself.
-- **Your mailbox (himalaya).** With [himalaya](https://github.com/pimalaya/himalaya) set up for your
-  account, `mail on` (typed `yes` at a terminal) lets `email` save straight to your Drafts folder
+  in your mail program and send yourself. While a reply from an office waits for your review, no
+  email is written to that office. A message that trips the safety check (evidence, exhibits, marketing) is
+  refused, and the refusal names the `posture` field to change.
+- **Your mailbox (himalaya).** You need [himalaya](https://github.com/pimalaya/himalaya) version 2
+  (`himalaya --version`; version 1 has other commands, and version 3 reads searches differently, so
+  matter-kit refuses its answers). With it set up for your account, `mail on` (typed `yes` at a terminal) lets `email` save straight to your Drafts folder
   and lets `mail check` find the emails you sent your offices and their replies. The check
-  searches only for the addresses of offices you track, logs the emails you sent (or links one you
-  already logged), and turns each reply into a proposal with a suggested outcome. A reply changes
-  nothing until you confirm it with `review ITEM_ID --confirm` (or `--dismiss`). matter-kit runs
+  searches only for the exact addresses of offices you track, so a reply from a paralegal's or any
+  other address is not found: log it yourself. It logs the emails you sent (or links one you
+  already logged within three days) and turns each reply into a proposal with a suggested outcome.
+  An email you sent after an office answered is mentioned but not logged as an attempt; one where
+  the office is only in Cc is found only when another office you track is in To and himalaya reports
+  the Cc line, which version 2 does not. A message it cannot read or date is skipped with a note, and
+  the rest goes on. A reply changes nothing until you confirm it with `review ITEM_ID --confirm` (or
+  `--dismiss`). When the suggestion is `declined` or `opted_out`, which closes the office, confirm it
+  with `--outcome`. matter-kit runs
   only three himalaya commands (`message add` into Drafts, `envelope search`, `message read`) and
   refuses anything else, including any send. Each call is recorded by size and hash in
-  `.matter/egress.jsonl`. `mail off` stops it; `mail status` says what is on.
+  `.matter/egress.jsonl`. `mail off` stops it, even during a check; `mail status` says what is on.
 - **The morning check.** Deadline Watch adds a "Lawyer outreach" section when a follow-up,
   call-back or consultation is due, or replies wait for review. It gives counts unless you turn
   on names (`set watch_names on`), because the message may go to a chat app. When the next
