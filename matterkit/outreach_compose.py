@@ -37,6 +37,16 @@ def posture(conn):
     return p
 
 
+def check_posture(values):
+    """Refuse posture text no message could carry, when it is saved instead of when one is written."""
+    for key, value in values.items():
+        try:
+            outreach.refuse_if_unsafe("", value if isinstance(value, str) else "")
+        except ValueError as e:
+            why = str(e).removeprefix("draft refused: ")
+            raise OutreachLogError(f"{key} goes into every message, and this can't: {why}") from None
+
+
 def _deadline(p):
     if not p.get("deadline"):
         return ""
@@ -124,7 +134,7 @@ def next_email(conn, recipient_id, today=None):
 def _email(t, kind, subject, body):
     if not t["email"]:
         raise OutreachLogError(f"{t['name']} has no email address on file — a person adds one with "
-                               "`matter.py outreach add` (or call, using `outreach script`)")
+                               f"`matter.py outreach contact CASE {t['id']} --email ...` (or call, using `outreach script`)")
     return {"kind": kind, "recipient_id": t["id"], "to": t["email"], "name": t["name"], "subject": subject,
             "body": body}
 

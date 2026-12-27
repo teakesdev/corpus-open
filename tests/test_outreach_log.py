@@ -298,5 +298,51 @@ class BoardAndReadOnlyTests(Base):
             conn.execute("INSERT INTO outreach_settings (key,value,set_by,set_at) VALUES ('x','1','p','t')")
 
 
+class UpdateContactTests(unittest.TestCase):
+    """Correcting an office's email, phone or organization: on the same office, by a person, recorded."""
+
+    def setUp(self):
+        self.conn = store.connect(tempfile.mkdtemp(prefix="mk-ocontact-"))
+        self.addCleanup(self.conn.close)
+        self.rid = ol.add_contact(self.conn, name="Avery Example", source_url="https://example.org/a",
+                                  by="agent:test")["id"]
+
+    def test_adds_corrects_and_clears_on_the_same_office(self):
+        r = ol.update_contact(self.conn, self.rid, email="avery@example.org", org="Example Law", by="human:Sam")
+        self.assertEqual((r["email"], r["org"], r["phone"], r["changed"]),
+                         ("avery@example.org", "Example Law", None, ["email", "org"]))
+        t = ol.thread(self.conn, self.rid)
+        self.assertEqual((t["email"], t["org"], t["destination_type"]), ("avery@example.org", "Example Law", "email"))
+        self.assertIn("entered-by-person", t["flags"])
+        ol.update_contact(self.conn, self.rid, email="", phone="555 010 0100", by="human:Sam")
+        t = ol.thread(self.conn, self.rid)
+        self.assertEqual((t["email"], t["phone"], t["org"]), (None, "555 010 0100", "Example Law"))
+        self.assertEqual(len(ol.board(self.conn)), 1)
+
+    def test_records_who_and_which_fields_but_not_the_details(self):
+        ol.update_contact(self.conn, self.rid, email="avery@example.org", phone="555 010 0100", by="human:Sam")
+        (e,) = self.conn.execute("SELECT text, actors, occurred_on FROM events").fetchall()
+        self.assertEqual((e["actors"], e["occurred_on"]), ("human:Sam", date.today().isoformat()))
+        self.assertIn("email, phone", e["text"])
+        self.assertIn(self.rid, e["text"])
+        self.assertNotIn("avery@example.org", e["text"])
+        self.assertNotIn("555", e["text"])
+
+    def test_refusals_write_nothing(self):
+        ol.add_contact(self.conn, name="Blake Example", found_via="a friend", email="blake@example.org")
+        for kw, words in (({"email": "guess@example.org", "by": "agent:test"}, "person's decision"),
+                          ({"email": "guess@example.org", "by": "agent"}, "person's decision"),
+                          ({"email": "not an address"}, "not an email"), ({"phone": "12"}, "not a phone"),
+                          ({"email": "BLAKE@example.org"}, "already on"), ({}, "nothing to change"),
+                          ({"org": ""}, "nothing to change")):
+            with self.subTest(kw), self.assertRaisesRegex(ol.OutreachLogError, words):
+                ol.update_contact(self.conn, self.rid, **{"by": "human", **kw})
+        with self.assertRaises(ol.OutreachLogError) as caught:
+            ol.update_contact(self.conn, "or_missing", email="x@example.org", by="human")
+        self.assertEqual(caught.exception.kind, "not-found")
+        self.assertIsNone(ol.thread(self.conn, self.rid)["email"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

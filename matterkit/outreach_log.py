@@ -407,7 +407,7 @@ def add_contact(conn, *, name, org=None, email=None, phone=None, intake_url=None
     email, phone = _email(email), _phone(phone)
     if is_agent(by) and (email or phone):
         raise OutreachLogError("an agent cannot record an email address or phone number — a person enters those "
-                               "(`matter.py outreach add` or the browser UI)")
+                               "(`matter.py outreach contact` or the browser UI)")
     intake = _http(intake_url, "intake_url")
     if intake:
         try:
@@ -438,6 +438,42 @@ def add_contact(conn, *, name, org=None, email=None, phone=None, intake_url=None
              intake or "", found_via or "added to track contact", source_url or "", MANUAL_STAGE, now_iso(),
              json.dumps(flags), email, phone, "email" if email else "unknown", by))
     return {"id": rid, "name": name, "status": MANUAL_STAGE, "flags": flags, "created_by": by}
+
+
+def update_contact(conn, recipient_id, *, email=None, phone=None, org=None, by):
+    """Add, correct or clear an office's email, phone or organization. A person's decision. None
+    leaves a field alone, "" clears it. Refuses an email that is on another office and a change that
+    changes nothing. One `events` row records who, when and which fields, never the details
+    themselves. Returns {"id", "name", "org", "email", "phone", "changed"}."""
+    by = _person_only(by, "changing an office's contact details")
+    clean = {k: check(v) for k, v, check in (("email", email, _email), ("phone", phone, _phone),
+                                             ("org", org, lambda v: _line(v, "org"))) if v is not None}
+    _ensure(conn)
+    with conn:
+        _begin(conn)
+        row = _recipient(conn, recipient_id)
+        if row is None:
+            raise OutreachLogError(f"no office with id '{recipient_id}' in this case", kind="not-found")
+        clean = {k: v for k, v in clean.items() if v != (row[k] or None)}
+        if not clean:
+            raise OutreachLogError("nothing to change: give a new email, phone or organization")
+        if clean.get("email"):
+            dup = conn.execute("SELECT id FROM outreach_recipients WHERE lower(email)=? AND id<>?",
+                               (clean["email"].lower(), row["id"])).fetchall()
+            if dup:
+                raise OutreachLogError(f"{clean['email']} is already on office {dup[0][0]} — log attempts there")
+        sets, flags = dict(clean), _flags(row)
+        if (clean.get("email") or clean.get("phone")) and "entered-by-person" not in flags:
+            sets["flags_json"] = json.dumps(flags + ["entered-by-person"])
+        if "email" in clean and "manual-entry" in flags:  # an imported office keeps what its source said
+            sets["destination_type"] = "email" if clean["email"] else "unknown"
+        conn.execute(f"UPDATE outreach_recipients SET {', '.join(k + '=?' for k in sets)} WHERE id=?",
+                     (*sets.values(), row["id"]))
+        conn.execute("INSERT INTO events (id,occurred_on,text,actors,sources) VALUES (?,?,?,?,?)",
+                     (new_id("ev_"), date.today().isoformat(),
+                      f"Outreach office {row['id']}: contact details changed ({', '.join(clean)})", by, "[]"))
+        row = _recipient(conn, row["id"])
+    return {k: row[k] for k in ("id", "name", "org", "email", "phone")} | {"changed": list(clean)}
 
 
 # -- logging and withdrawing attempts --

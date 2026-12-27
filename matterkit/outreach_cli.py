@@ -2,7 +2,7 @@
 
 The RFC 0002/0003 subcommands (seed-demo, draft, manifest, send, respond, ledger, import, shortlist,
 candidates) keep every flag they had and still run matter.py's cmd_outreach. The attempt-log
-subcommands (add, log, withdraw, board, due, thread, script, posture, set) run here and call
+subcommands (add, contact, log, withdraw, board, due, thread, script, posture, set) run here and call
 outreach_log / outreach_compose, the same functions the MCP server and the web UI call.
 """
 import os
@@ -81,6 +81,16 @@ def register(sub, legacy_fn):
     c.add_argument("--jurisdiction")
     _author_flags(c)
     c.set_defaults(fn=cmd_add)
+
+    c = commands.add_parser("contact", help="Add or correct an office's email, phone or organization (a person's "
+                                            "step; agents cannot)")
+    c.add_argument("case_dir")
+    c.add_argument("recipient_id", help="the or_... id from `outreach board`")
+    c.add_argument("--email", help="the address you have for them ('' clears it)")
+    c.add_argument("--phone", help="the number you have for them ('' clears it)")
+    c.add_argument("--org", help="firm or organization ('' clears it)")
+    _author_flags(c)
+    c.set_defaults(fn=cmd_contact)
 
     c = commands.add_parser("log", help="Record one attempt to reach an office, or their answer")
     c.add_argument("case_dir")
@@ -186,6 +196,7 @@ def register(sub, legacy_fn):
     c.add_argument("--format", default="md", choices=("md", "csv"))
     c.add_argument("--declaration", action="store_true", help="add an unsigned declaration shell (28 U.S.C. § 1746)")
     c.add_argument("--out", help="write to this file instead of printing")
+    c.add_argument("--force", action="store_true", help="with --out: replace an existing file")
     _as_of(c)
     c.set_defaults(fn=cmd_efforts)
     return p
@@ -303,6 +314,15 @@ def cmd_add(args):
     print(f"{r['id']}  {r['name']} added ({', '.join(r['flags'])})")
 
 
+def cmd_contact(args):
+    conn = _rw(args)
+    try:
+        r = ol.update_contact(conn, args.recipient_id, email=args.email, phone=args.phone, org=args.org, by=_by(args))
+    except ol.OutreachLogError as e:
+        sys.exit(f"refused: {e}")
+    print(f"{r['id']}  {r['name']}: " + ", ".join(f"{k} {r[k] or 'cleared'}" for k in r["changed"]))
+
+
 def cmd_log(args):
     conn = _rw(args)
     try:
@@ -373,6 +393,7 @@ def cmd_posture(args):
     conn = _rw(args)
     p = {k: v for k, v in ol.settings(conn)["posture"].items() if k not in args.clear} | changes
     try:
+        oc.check_posture(changes)
         p = ol.set_setting(conn, "posture", p, by=_by(args))["posture"]
     except ol.OutreachLogError as e:
         sys.exit(f"refused: {e}")
@@ -493,6 +514,11 @@ def cmd_efforts(args):
     if not args.out:
         sys.stdout.write(text)
         return
-    with open(args.out, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
+    try:
+        with open(args.out, "w" if args.force else "x", encoding="utf-8", newline="") as f:
+            f.write(text)
+    except FileExistsError:
+        sys.exit(f"{args.out} already exists; pass --force to replace it")
+    except OSError as e:
+        sys.exit(f"refused: can't write {args.out}: {e.strerror or e}")
     print(f"wrote {os.path.abspath(args.out)} — check every row before you file it")
