@@ -60,7 +60,7 @@ class TestToolsAgree(unittest.TestCase):
             self.assertIn(name, ref)
 
     def test_counts_in_words_match(self):
-        words = {12: "twelve", 13: "thirteen", 14: "fourteen", 15: "fifteen", 16: "sixteen"}
+        words = {15: "fifteen", 16: "sixteen", 17: "seventeen", 18: "eighteen", 19: "nineteen", 20: "twenty"}
         n = words[len(self.schemas)]
         self.assertIn(n + " tools", _read("README.md").lower())
         self.assertIn(n + " tools", " ".join(_read("plugin.yaml").lower().split()))
