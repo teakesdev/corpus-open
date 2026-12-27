@@ -328,7 +328,7 @@ def h_status(app, req, case):
         data = pk.status_data(conn, pin.path)
         data["amendments_open"] = amendments.counts(conn)["open"]  # 0 on a store that predates the tables
         data["witnesses_open"] = witnesses.counts(conn)["open"]  # likewise
-        data["outreach_due"] = len(ol.due(conn))  # likewise
+        data["outreach_due"] = sum(d["action"] != ol.REVIEW_REPLY for d in ol.due(conn))  # likewise
         data["outreach_replies"] = len(om.findings(conn))  # replies the mail check found, not yet reviewed
     for k in ("matter_dir", "parent_line", "children_lines"):  # paths, and other cases' summaries
         data.pop(k, None)
@@ -817,7 +817,7 @@ OUTREACH_LABEL = {  # a refusal's field name -> the page's label for it
 
 def _outreach_error(e, conn=None):
     """The refusal in the page's words: its field labels, and names instead of ids."""
-    msg = str(e)
+    msg = re.sub(r"^no (office|attempt|reply) with id '.*?'(?: in this case)?$", r"No such \1 in this case.", str(e))
     field, _, rest = msg.partition(" ")
     if field in OUTREACH_LABEL:
         msg = f"{OUTREACH_LABEL[field]} {rest}"
@@ -920,6 +920,9 @@ def h_outreach_script(app, req, case):
             raise HttpError(400, f"A voicemail needs your call-back number. Add it under {ABOUT}.")
         if kind == "email" and not t["email"]:
             raise HttpError(400, f"{t['name']} has no email address yet. Add one under Edit contact details.")
+        if kind == "email" and t["reply_waiting"]:
+            raise HttpError(400, f"{t['name']} sent a reply that waits for your review. Confirm or dismiss it under "
+                                 "Replies to review before you write again.")
         try:
             if kind == "email":
                 made = oc.next_email(conn, office)

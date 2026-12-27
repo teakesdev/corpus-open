@@ -115,6 +115,12 @@ test("closed offices are kept apart: open ones first, closed ones on their own, 
   assert.equal(boardReads(env), 1, "switching the filter asks the server nothing");
 });
 
+test("no email is offered while a reply waits for review", async () => {
+  const env = await open({ board: [office({ reply_waiting: true, action: "review the reply they sent" })] });
+  await env.go(tab(A));
+  assert.deepEqual(actions(card(env, "Avery Example")), ["Call script", "Voicemail script"]);
+});
+
 test("an email is offered only when one can be written: an address, and not contacted or a follow-up left", async () => {
   const env = await open({ board: [
     office(),

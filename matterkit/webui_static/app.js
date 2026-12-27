@@ -1471,7 +1471,7 @@ function outreachOffice(c, t, choices, reload, alive) {
   };
   const logForm = outreachLogForm(c, t, choices, nameId, reload, alive);
   const buttons = [];
-  if (t.email && (t.state === "not_contacted" || (t.state === "waiting" && t.follow_ups_left))) {
+  if (t.email && !t.reply_waiting && (t.state === "not_contacted" || (t.state === "waiting" && t.follow_ups_left))) {
     buttons.push(action(t.state === "not_contacted" ? "Write the first email" : "Write a follow-up", "email"));
   }
   if (!t.closed) buttons.push(action("Call script", "call"), action("Voicemail script", "voicemail"));

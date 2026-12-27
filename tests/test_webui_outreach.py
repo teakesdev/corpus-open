@@ -101,9 +101,11 @@ class OutreachRoutes(ServerCase):
                                                                 "occurred_on": "2999-01-01"}))
         self.refused("POST", attempts, {"channel": "pigeon", "outcome": "no_answer"})
         self.refused("POST", attempts, {"channel": "phone", "outcome": "no_answer", "direction": "sideways"})
-        self.refused("POST", self.base + "/offices/or_000000000000/attempts", {"channel": "phone", "outcome": "no_answer"},
-                     status=404)
-        self.refused("POST", self.base + "/attempts/oa_000000000000/withdraw", {"reason": "x"}, status=404)
+        self.assertEqual(self.refused("POST", self.base + "/offices/or_000000000000/attempts",
+                                      {"channel": "phone", "outcome": "no_answer"}, status=404),
+                         "No such office in this case.")
+        self.assertEqual(self.refused("POST", self.base + "/attempts/oa_000000000000/withdraw", {"reason": "x"}, status=404),
+                         "No such attempt in this case.")
 
     def test_withdraw_needs_a_reason_and_lifts_a_mistaken_decline(self):
         office = self.add()
@@ -203,6 +205,13 @@ class OutreachRoutes(ServerCase):
                          (iid, office["id"], hashlib.sha256(iid.encode()).hexdigest(), date.today().isoformat(), guess))
         conn.commit()
         conn.close()
+        board = self.ok("GET", self.base)
+        self.assertEqual((board["board"][0]["reply_waiting"], board["due"][0]["action"]), (True, "review the reply they sent"))
+        self.assertEqual(self.ok("GET", self.case_path(self.A, "/status"))["status"]["outreach_due"], 0)  # counted as replies
+        self.ok("POST", self.base + "/settings", {"posture": POSTURE})
+        said = self.refused("GET", self.base + f"/offices/{office['id']}/script?kind=email")
+        self.assertIn("Replies to review", said)
+        self.assertNotIn("matter.py", said)
         self.assertIn("2 replies wait for your review", self.refused("GET", self.base + "/efforts?declaration=1"))
         self.ok("GET", self.base + "/efforts")  # the plain list is still there
         replies = self.ok("GET", self.base)["replies"]
