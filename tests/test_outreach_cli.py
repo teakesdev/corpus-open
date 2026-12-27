@@ -7,6 +7,8 @@ How it could fail:
 - a message goes out with the synthetic placeholder court, or before the posture is set -> refused
 - a message carries evidence language or Corpus marketing -> refuse_if_unsafe runs on every text
 - a follow-up is written to an office that declined, or past the cadence -> refused
+- a wrong address can only be fixed by adding a second office -> `contact` changes the same office
+- the efforts list replaces an edited file, or tracebacks on a bad path -> refused
 - a voicemail leaves no call-back number -> refused
 Synthetic offices on example.org only.
 """
@@ -82,6 +84,43 @@ class CliTests(unittest.TestCase):
                      "--author", "agent:test")
         self.assertIn("no matter store", self.refused("add", self.case + "-typo", "--name", "X", "--found-via", "y"))
         self.assertFalse(os.path.exists(self.case + "-typo"))
+
+    def test_contact_corrects_the_same_office(self):
+        rid = self.ok("add", self.case, "--name", "Avery Example", "--source-url", "https://example.org/a").split()[0]
+        self.ok("posture", self.case, "--court", POSTURE["court"], "--role", POSTURE["role"],
+                "--issue", POSTURE["issue_general"], "--sender-name", POSTURE["sender_name"])
+        err = self.refused("script", self.case, rid)
+        self.assertIn("matter.py outreach contact", err)
+        self.assertNotIn("outreach add", err)
+        self.assertIn("avery@example.org", self.ok("contact", self.case, rid, "--email", "avery@example.org",
+                                                    "--phone", "555 010 0100", "--org", "Example Law"))
+        self.assertIn("<avery@example.org>", self.ok("script", self.case, rid))
+        self.assertEqual(self.ok("board", self.case).count("or_"), 1)
+        self.assertIn("person's decision", self.refused("contact", self.case, rid, "--email", "guess@example.org",
+                                                        "--author", "agent:test"))
+        self.assertIn("nothing to change", self.refused("contact", self.case, rid))
+        self.ok("contact", self.case, rid, "--phone", "")
+        self.assertNotIn("phone:", self.ok("thread", self.case, rid))
+
+    def test_unsafe_posture_text_is_refused_when_it_is_saved(self):
+        err = self.refused("posture", self.case, "--issue", "see Exhibit 4", "--court", POSTURE["court"])
+        self.assertIn("issue_general", err)
+        self.assertNotIn("Traceback", err)
+        self.assertIn("No posture set", self.ok("posture", self.case))
+
+    def test_efforts_out_never_replaces_a_file_or_tracebacks(self):
+        out = os.path.join(os.path.dirname(self.case), "efforts.md")
+        self.ok("efforts", self.case, "--out", out)
+        with open(out, "w", encoding="utf-8") as f:
+            f.write("my edited list")
+        self.assertIn("--force", self.refused("efforts", self.case, "--out", out))
+        self.assertEqual(Path(out).read_text(encoding="utf-8"), "my edited list")
+        self.ok("efforts", self.case, "--out", out, "--force")
+        self.assertIn("Efforts to obtain counsel", Path(out).read_text(encoding="utf-8"))
+        for bad in (os.path.join(self.case, "no-such-folder", "x.md"), self.case):
+            err = self.refused("efforts", self.case, "--out", bad, "--force")
+            self.assertIn("refused: can't write", err)
+            self.assertNotIn("Traceback", err)
 
     def test_read_commands_on_a_case_that_never_used_outreach(self):
         self.assertIn("No offices tracked yet", self.ok("board", self.case))

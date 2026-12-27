@@ -306,6 +306,16 @@ class DraftTests(MailBase):
         om.review(self.conn, om.findings(self.conn)[0]["id"], "dismiss", by="Pat Person")
         om.save_draft(self.conn, self.d, self.firm, by="Pat Person")
 
+    def test_a_waiting_reply_replaces_the_follow_up(self):
+        ol.log_attempt(self.conn, self.firm, channel="email", outcome="awaiting_reply", occurred_on="2026-03-02", by="Pat Person")
+        due = lambda: [d["action"] for d in ol.due(self.conn, "2026-03-20") if d["recipient_id"] == self.firm]
+        self.assertIn("send a follow-up", due()[0])
+        self.turn_on()
+        self.set_data({"inbox": [env("r1", "r1", "avery@firm.example", "sam@example.net", 1)],
+                       "raw": {"r1": raw("avery@firm.example", "Please do not contact us again.")}})
+        om.check(self.conn, self.d, by="Pat Person")
+        self.assertEqual(due(), ["review the reply they sent"])
+
     def test_himalayas_reason_is_shown(self):
         clap = b"error: unexpected argument '--json' found\n\nUsage: himalaya\n\nFor more information, try '--help'.\n"
         self.assertIn("unexpected argument", om._why(b"", clap))

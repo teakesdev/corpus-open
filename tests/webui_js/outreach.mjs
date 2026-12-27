@@ -7,7 +7,10 @@
 // follow-up left, a closed office); it links to anything but a mailto: address; an older script answer
 // replaces a newer one; a form sends twice, loses an error, or writes into another case's page after the
 // user moved on; a withdrawal or a reply is saved without the reason or outcome it needs; the settings
-// form drops a cleared field instead of clearing it; the efforts list downloads after the user left.
+// form drops a cleared field instead of clearing it; the efforts list downloads after the user left;
+// saving one form loses what was typed in another; an emptied number box saves 0; the board keeps an old
+// follow-up schedule; a page left open past midnight logs yesterday's date; a long address is cut short;
+// a decline is picked for the person.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { A, B, Ev, boot, byText, caseHash, fixtureHandler, ok } from "./dom.mjs";
@@ -280,7 +283,8 @@ test("a reply is logged only once a person says what it says; dismissing sends n
   assert.match(env.main().textContent, /Happy to talk next week\./);
   const items = env.main().querySelectorAll(".outreach-reply");
   assert.equal($(env, `reply-outcome-${OM1}`).value, "", "an unclear guess is not picked for the person");
-  assert.equal($(env, `reply-outcome-${OM2}`).value, "declined", "a clear guess is offered");
+  assert.equal($(env, `reply-outcome-${OM2}`).value, "", "a guess that would close the office is never picked for the person");
+  assert.match(items[1].textContent, /thinks this says: Declined/);
   assert.ok(!$(env, `reply-outcome-${OM1}`).querySelectorAll("option").some((o) => o.value === "awaiting_reply"), "a reply is never 'still waiting'");
 
   byText(items[0], "button", "Confirm and log it").click();
@@ -382,4 +386,115 @@ test("a list that arrives after the user moved on is not downloaded, and the toa
   await env.flush();
   assert.equal(env.downloads.length, 0);
   assert.match(env.toast(), /Alpha v\. City/);
+});
+
+// --- typed work survives a save elsewhere on the tab ---
+
+test("saving one form keeps what was typed in the others, and empties the one that was saved", async () => {
+  const env = await open({ board: [office(), office({ id: OR2, name: "Blake Example", email: null, attempts: [] })], replies: [reply()] });
+  await env.go(tab(A));
+  $(env, `log-${OR2}-note`).value = "half-written";
+  $(env, `log-${OR2}-outcome`).value = "call_back";
+  $(env, `withdraw-${OA1}`).value = "typed reason";
+  $(env, `reply-due-${OM1}`).value = "2026-12-20";
+  $(env, "about-court").value = "unsaved court";
+  $(env, "outreach-add-name").value = "Casey Example";
+  $(env, "outreach-add-found").value = "a friend";
+  $(env, `log-${OR1}-note`).value = "saved note";
+  byText(card(env, "Avery Example"), "button", "Log it").click();
+  await env.flush();
+  env.only("POST", /or_1{12}\/attempts$/).respond({ attempt: attempt(), warning: null, office: office() });
+  await env.flush();
+  const kept = () => {
+    assert.equal($(env, `log-${OR2}-note`).value, "half-written");
+    assert.equal($(env, `log-${OR2}-outcome`).value, "call_back");
+    assert.equal($(env, `reply-due-${OM1}`).value, "2026-12-20");
+    assert.equal($(env, "about-court").value, "unsaved court");
+  };
+  kept();
+  assert.equal($(env, `withdraw-${OA1}`).value, "typed reason");
+  assert.equal($(env, "outreach-add-name").value, "Casey Example");
+  assert.equal($(env, `log-${OR1}-note`).value, "", "the saved form starts again");
+  assert.ok($(env, `log-${OR2}-note`).closest("details").hasAttribute("open"), "a half-filled form stays open");
+
+  byText(env.main(), "button", "Add the office").click();
+  await env.flush();
+  env.only("POST", /offices$/).respond({ office: office({ id: OR3 }) });
+  await env.flush();
+  kept();
+  assert.equal($(env, "outreach-add-name").value, "");
+  byText(env.main(), "button", "Closed").click();
+  byText(env.main(), "button", "Still open").click();
+  await env.flush();
+  kept();
+});
+
+test("changing the follow-up schedule redraws the board; an emptied number box is refused, not saved as 0", async () => {
+  const env = await open();
+  await env.go(tab(A));
+  const form = $(env, "about-court").closest("form");
+  for (const [id, back] of [["about-max-follow-ups", "1"], ["about-follow-up-days", "7"]]) {
+    $(env, id).value = "";
+    byText(form, "button", "Save").click();
+    await env.flush();
+    assert.equal(env.find("POST", /settings$/).length, 0);
+    assert.match(form.querySelector(".error").textContent, /^Say how many/);
+    $(env, id).value = back;
+  }
+  env.cfg.board = [office({ action: "send a follow-up (1 of 2)" })];
+  $(env, "about-max-follow-ups").value = "2";
+  byText(form, "button", "Save").click();
+  await env.flush();
+  env.only("POST", /settings$/).respond({ settings: {} });
+  await env.flush();
+  assert.equal(boardReads(env), 2);
+  assert.match(card(env, "Avery Example").textContent, /1 of 2/);
+});
+
+test("contact details are corrected on the office's own card, sending only what changed", async () => {
+  const env = await open({ board: [office({ phone: "555 010 0100" })] });
+  await env.go(tab(A));
+  const form = card(env, "Avery Example").querySelector(".outreach-contact");
+  assert.equal($(env, `contact-${OR1}-email`).value, "avery@example.org");
+  byText(form, "button", "Save contact details").click();
+  await env.flush();
+  assert.equal(env.find("POST", /contact$/).length, 0);
+  assert.match(form.querySelector(".error").textContent, /Nothing has changed/);
+  $(env, `contact-${OR1}-email`).value = " new@example.org ";
+  $(env, `contact-${OR1}-phone`).value = "";
+  byText(form, "button", "Save contact details").click();
+  await env.flush();
+  const post = env.only("POST", /\/outreach\/offices\/or_1{12}\/contact$/);
+  assert.deepEqual(post.json(), { email: "new@example.org", phone: "" });
+  env.cfg.board = [office({ email: "new@example.org" })];
+  post.respond({ office: env.cfg.board[0] });
+  await env.flush();
+  assert.equal(env.toast(), "Contact details saved for Avery Example in Alpha v. City.");
+  assert.equal($(env, `contact-${OR1}-email`).value, "new@example.org");
+});
+
+test("a page left open past midnight moves to the new day, and says so before logging", async () => {
+  const env = await open();
+  await env.go(tab(A));
+  const date = $(env, `log-${OR1}-date`), li = card(env, "Avery Example");
+  const later = Date.now() + 86400000;
+  env.run(`globalThis.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [${later}])); } }`);
+  const d = new Date(later), want = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  byText(li, "button", "Log it").click();
+  await env.flush();
+  assert.equal(env.find("POST", /attempts$/).length, 0);
+  assert.match(li.querySelector(".outreach-log").querySelector(".error").textContent, /new day/);
+  assert.equal(date.value, want);
+  assert.equal(date.getAttribute("max"), want);
+  byText(li, "button", "Log it").click();
+  await env.flush();
+  assert.equal(env.only("POST", /attempts$/).json().occurred_on, want);
+});
+
+test("page addresses are not cut short by the browser", async () => {
+  const env = await open();
+  await env.go(tab(A));
+  assert.equal($(env, "outreach-add-source").getAttribute("maxlength"), null);
+  assert.equal($(env, "outreach-add-intake").getAttribute("maxlength"), null);
+  assert.equal($(env, "outreach-add-name").getAttribute("maxlength"), "200");
 });

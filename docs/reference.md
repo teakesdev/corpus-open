@@ -404,6 +404,7 @@ python3 matter.py outreach posture ~/cases/my-case --court "U.S. District Court 
   --role "a self-represented plaintiff" --issue "a home-repair contract dispute" --sender-name "Sam Example"
 python3 matter.py outreach add ~/cases/my-case --name "Avery Example" --org "Example Law" \
   --email avery@example.org --source-url https://example.org/attorneys/avery
+python3 matter.py outreach contact ~/cases/my-case OFFICE_ID --phone "555 010 0100"
 python3 matter.py outreach log ~/cases/my-case OFFICE_ID --channel phone --outcome left_message
 python3 matter.py outreach due ~/cases/my-case
 python3 matter.py outreach board ~/cases/my-case
@@ -411,11 +412,13 @@ python3 matter.py outreach script ~/cases/my-case OFFICE_ID --kind call
 python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.md
 ```
 
-- **Offices.** `add` needs a name and where you found the office (`--source-url`, a page that
-  lists them, or `--found-via`, for example "the bar referral line"). Only a person can enter an
-  email address or phone number, so a draft never goes to an address an agent guessed. Offices on
-  the RFC 0002/0003 shortlist show on the board too. A name already there with the same
-  organization or the same source is refused, with the id of the office to log to instead.
+- **Offices.** `add` needs a name and where you found the office (`--source-url`, a page that lists
+  them, or `--found-via`, for example "the bar referral line"). Only a person can enter an email
+  address or phone number, so a draft never goes to an address an agent guessed. `contact OFFICE_ID
+  --email/--phone/--org` adds or corrects those on the same office (`""` clears one) and records who
+  changed which field, and when, without the details. Offices on the RFC 0002/0003 shortlist show on
+  the board too. A name already there with the same organization or the same source is refused, with
+  the id of the office to log to instead.
 - **Attempts.** `log` records one contact: the channel (email, phone, voicemail, web form,
   portal, letter, in person, referral service), the outcome, the date (`--on`, default today),
   `--inbound` when they reached you, and `--due` for a consultation date or a promised call-back.
@@ -433,7 +436,8 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
   before, the day of, and afterwards until you log how it went. An office that declines or asks
   not to be contacted gets no more drafts.
 - **What to send.** `script --kind email|call|voicemail` writes the next message from the case
-  posture, never from your evidence or your story: a first inquiry about availability and a
+  posture (which refuses exhibit references and evidence wording when you save it), never from your
+  evidence or your story: a first inquiry about availability and a
   conflict check, or a follow-up that names your first contact. `email OFFICE_ID` puts the next
   email in your drafts: an `.eml` file under `.matter/outreach/drafts/` by default, which you open
   in your mail program and send yourself. While a reply from an office waits for your review, no
@@ -463,7 +467,7 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
 - **Efforts to obtain counsel.** `efforts` writes every attempt as a dated list: date, office,
   method, outcome, and how it is known (found in your Sent folder, a reply in your mailbox, logged
   by you, or logged by an assistant, "at your direction" when the entry names who directed it), as
-  Markdown or `--format csv`. Only contacts you made count as attempts. Replies are listed
+  Markdown or `--format csv`. `--out FILE` never replaces a file unless you add `--force`. Only contacts you made count as attempts. Replies are listed
   separately (in the CSV their method ends "from them"), and an office that only contacted you is not
   counted as one you contacted. Each result comes from that office's own entries, up to `--as-of`.
   `--declaration` adds an unsigned declaration shell under 28 U.S.C. § 1746 for you to check,
@@ -472,17 +476,18 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
   says one did, at any date. The list leaves out notes, message text, what offices said about your case, addresses,
   phone numbers, withdrawn entries, drafts you never sent and RFC 0002 `nosend` simulations.
 - **In the browser** (`matter.py ui`, the "Finding a lawyer" tab): what is due, every office with
-  what happened, and forms to add an office, log an attempt, withdraw one with a reason, confirm or
-  dismiss a reply, and set what every message says about the case ("About you and the case") and
-  how long to wait for an answer. **Write the first email** or **Write a follow-up** shows the next
-  email with an **Open in my mail program** button (a `mailto:` link) and copy buttons; the call
-  script and voicemail come with a copy button. The page sends nothing. It also downloads the list
-  of efforts, with or without the declaration draft. Saving drafts to your mailbox, `mail on` and
-  `mail check` stay in the terminal.
+  what happened, and forms to add an office, correct its contact details, log an attempt, withdraw
+  one with a reason, confirm or dismiss a reply, and set what every message says about the case
+  ("About you and the case") and how long to wait for an answer. **Write the first email** or
+  **Write a follow-up** shows the next email with an **Open in my mail program** button (a `mailto:`
+  link) and copy buttons; the call script and voicemail come with a copy button. The page sends
+  nothing. It also downloads the list of efforts, with or without the declaration draft. Saving
+  drafts to your mailbox, `mail on` and `mail check` stay in the terminal.
 - **Agents** (the `matter.outreach_*` MCP tools and the `matter_outreach_*` Hermes tools) can read
-  the board, add an office they can name a source for, log an attempt you report and produce the
-  efforts list. Their entries are labelled as an agent's. Withdrawing, settings, drafts, turning
-  mail on and confirming replies are yours.
+  the board (without email addresses, phone numbers or notes; asking for one office returns those
+  too), add an office they can name a source for, log an attempt you report and produce the efforts
+  list. Their entries are labelled as an agent's. Contact details, withdrawing, settings, drafts,
+  turning mail on and confirming replies are yours.
 
 ## MCP (Hermes / Claude Desktop / Codex / anything)
 
@@ -508,7 +513,7 @@ Tools: `matter.status` · `matter.fact_add` · `matter.fact_list` ·
 `matter.outreach_log` · `matter.outreach_efforts`.
 The `matter.outreach_*` tools read the lawyer-outreach log, add an office the agent can name a
 source for, record an attempt the person reports (stored as the agent's entry) and produce the
-efforts list; they send nothing and cannot enter an email address or phone number, withdraw an
+efforts list; they send nothing and cannot enter or change an email address or phone number, withdraw an
 entry, save a draft or confirm a reply. See [Finding a lawyer](#finding-a-lawyer-outreach-log).
 `matter.fact_date` and `matter.timeline` date facts and show the case timeline with each quote
 checked; see [Case timeline](#case-timeline-dated-facts).
@@ -1397,7 +1402,7 @@ explained. `matter.py <command> -h` prints its options.
 | `matter.py search` | search CourtListener's case law, or with `--dockets` its docket entries (RECAP), unless a person turned search off for the case | `python3 matter.py search ~/cases/my-case "inherent authority docket" --limit 5` · [Searching docket entries](#searching-docket-entries-recap) |
 | `matter.py research log` · `list` · `save` · `leads` · `due` · `set` · `where` | the case law research log and saved leads | [Case law research log](#case-law-research-log) |
 | `matter.py consent propose` · `activate` · `decline` | network grants: an agent can only propose (inert); a person activates or declines | `python3 matter.py consent decline ~/cases/my-case --scope statute-lookup`; [Hermes plugin](#hermes-plugin-citation-guard-source-guard-deadline-brief-deadline-watch-matter) |
-| `matter.py outreach add` · `log` · `withdraw` · `board` · `due` · `thread` · `script` · `posture` · `set` · `email` · `mail` · `review` · `efforts` | lawyer outreach: every attempt, what is next, drafts you send yourself, replies from your mailbox, the efforts list for a motion to appoint counsel | [Finding a lawyer](#finding-a-lawyer-outreach-log) |
+| `matter.py outreach add` · `contact` · `log` · `withdraw` · `board` · `due` · `thread` · `script` · `posture` · `set` · `email` · `mail` · `review` · `efforts` | lawyer outreach: every attempt, what is next, drafts you send yourself, replies from your mailbox, the efforts list for a motion to appoint counsel | [Finding a lawyer](#finding-a-lawyer-outreach-log) |
 | `matter.py outreach draft` · `manifest` · `send` · `respond` · `ledger` · `import` · `shortlist` · `candidates` | the earlier batch flow (shortlist, approval manifest, `nosend` outbox) | [RFC 0002](../rfcs/0002-counsel-outreach.md) |
 | `matter.py ui` | the browser screen, on this computer only | [Using the kit without a terminal](#using-the-kit-without-a-terminal) |
 | `/matter` · `/matter status` · `/matter deadlines` | status and deadlines in Hermes | [Hermes plugin](#hermes-plugin-citation-guard-source-guard-deadline-brief-deadline-watch-matter) |
