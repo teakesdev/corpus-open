@@ -148,6 +148,8 @@ class TestUiUnderHarness(unittest.TestCase):
                  ("POST", page + "/dates", {"date": "2027-01-08", "instruction": "Respond",
                                             "actor": "Both parties", "confirmed": True}, None),
                  ("GET", c + "/deadlines?all=1", None, None), ("GET", c + "/facts", None, None),
+                 ("GET", c + "/issues", None, None),
+                 ("POST", c + "/issues", {"action": "add", "label": "Notice", "elements": ["Delivery"]}, None),
                  ("POST", c + "/facts", {"text": "Synthetic fact", "status": "UNKNOWN"}, None),
                  ("GET", c + "/drafts", None, None),
                  ("POST", c + "/brief-check", {"path": "Filings/drafts/response_v1.md"}, None),
