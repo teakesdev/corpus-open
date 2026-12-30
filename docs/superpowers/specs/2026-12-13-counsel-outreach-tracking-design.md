@@ -20,7 +20,7 @@ Add an **attempt log** to outreach, with a **mail adapter** that can save drafts
 - **Mail adapter** (`outreach_mail.py`): `save_draft`, `search`, `read`, and no send method.
   - `himalaya` runs with `--json` and an allow-list of exactly `message add --mailbox <drafts> --flag draft`, `envelope search` and `message read`. Any argv with `send`/`--send` is refused before exec. Himalaya keeps the credentials, and matter-kit never reads its config.
   - `eml` writes a `.eml` file for any mail app. The web UI also offers `mailto:`.
-- **Reading mail** (`outreach mail check`) searches only for what this case contacted: Sent for `to <address> and after <draft date>`, and the inbox for `from <address or office domain> and after <first contact>`. Free-mail domains match the exact address only.
+- **Reading mail** (`outreach mail check`) searches only for what this case contacted: Sent for `to <address> and after <draft date>`, and the inbox for `from <address> and after <first contact>` (exact addresses only since the code review of 2026-12: a domain search read strangers' mail).
   - A Sent match becomes a `mail_sent` attempt automatically.
   - A reply becomes a pending finding with an offline keyword guess at the outcome. A person confirms or dismisses it.
   - Message-ID hashes dedupe.
@@ -54,7 +54,7 @@ No existing table or column changes meaning.
 | matter-kit sends mail | A fake `himalaya` on `PATH` records argv, and `send`/`--send` is refused before exec. |
 | A simulated batch or unsent draft counts as an attempt | The export has zero rows after `nosend` and after a draft with no Sent match. |
 | The export leaks an office's view of the merits, or case facts | A sentinel in a note or reply never appears in md, csv or the declaration. |
-| The check reads unrelated mail | The search uses only contacted addresses or domains, and free-mail matches the exact address. |
+| The check reads unrelated mail | The search uses only exact office addresses. |
 | A misread reply changes a state | The state is unchanged after `check` until a person confirms. |
 | Nagging a declined office, or too many follow-ups | `due` and `draft --follow-up` refuse suppressed recipients, and the cap holds. |
 | The morning check goes online or writes | It runs on a read-only connection with no `himalaya` on `PATH`. |
@@ -116,6 +116,17 @@ Contracts added: tables `outreach_contact_changes`; columns `email_source_url` a
 
 Found while amending: an HTML reply with many unclosed tags could stall the check for minutes, so the HTML handling now runs in one pass.
 
-Known limits: one sent message addressed to two tracked offices is logged for the first only. How himalaya answers a page past the last one has not been seen live; an "out of bounds" or "out of range" error there is read as the end.
+Known limits: how himalaya answers a page past the last one has not been seen live; an "out of bounds" or "out of range" error there is read as the end.
 
 Revision 2 has not been re-reviewed.
+
+## 8. Revision 3 (2026-12-30): two sets of fixes merged
+
+A second, independent review of the same code was fixed on another branch while revision 2 was written. The two were merged with revision 2's names and storage. Where they differed, the choice was the one under which a signed declaration can't state what the log contradicts, and no mail is read beyond an office's exact address.
+
+- Mail: matching is by the exact address on file, never by a firm's domain. Sent is also searched for an address a draft went to before it was corrected; the inbox is not. One message to several offices counts for each. A message with no readable date is left out with a warning, not dated today. A reply that can't be read is still proposed. A check still records nothing unless all its searches work.
+- Review: a guessed decline or opt-out needs its outcome typed. Nothing is drafted to an office while its reply waits for review.
+- State: the office's latest answer decides. A later email of yours doesn't undo it, a call and its voicemail are one try, and `--as-of` leaves later entries out.
+- Declaration: "contacted or tried to contact", in attempts, not contacts. It is refused while a mailbox reply waits for review or for a future date. An office with a reply on record is never said not to have responded.
+- Contact details: `outreach edit` also takes `--org`; `outreach_contact_changes.field` accepts `org`, and a table made before is rebuilt with its rows.
+- Posture text that no message could carry is refused when it is saved.

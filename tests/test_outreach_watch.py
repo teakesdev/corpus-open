@@ -69,6 +69,17 @@ class WatchOutreachTests(unittest.TestCase):
         ol.log_attempt(self.conn, rid, channel="phone", direction="in", outcome="consult_scheduled", due_on=day(5))
         self.assertNotIn("no lawyer has offered", self.text())
 
+    def test_an_offer_followed_by_your_email_still_counts(self):
+        rid = self.office()
+        ol.log_attempt(self.conn, rid, channel="phone", direction="in", outcome="consult_offered", occurred_on=day(-8))
+        ol.log_attempt(self.conn, rid, channel="email", outcome="awaiting_reply", occurred_on=day(-8))
+        ol.log_attempt(self.conn, self.office("Blake Example"), channel="email", outcome="awaiting_reply",
+                       occurred_on=day(-8))
+        dl.add(self.conn, "Initial disclosures", day(3), "human")
+        text = self.text()
+        self.assertIn("Lawyer outreach:", text)
+        self.assertNotIn("no lawyer has offered", text)
+
     def test_replies_waiting_for_review(self):
         rid = ol.add_contact(self.conn, name="Avery Example", source_url="https://example.org/a",
                              email="avery@example.org")["id"]
@@ -77,6 +88,8 @@ class WatchOutreachTests(unittest.TestCase):
                           "created_by,created_at) VALUES ('om_x',?,'reply','himalaya',?,'pending','t','t')",
                           (rid, "c" * 64))
         self.assertIn("1 reply from offices to review", self.text())
+        self.conn.execute("UPDATE outreach_mail_items SET message_on=?", (day(0),))
+        self.assertNotIn("a next step", self.text())  # the reply is not counted twice
 
     def test_report_is_read_only_and_offline(self):
         rid = self.office()

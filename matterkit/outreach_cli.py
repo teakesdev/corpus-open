@@ -84,14 +84,16 @@ def register(sub, legacy_fn):
     _author_flags(c)
     c.set_defaults(fn=cmd_add)
 
-    c = commands.add_parser("edit", help="Set, correct or clear an office's email address or phone number")
+    c = commands.add_parser("edit", help="Add, correct or clear an office's email, phone or organization (a person's "
+                                         "step; agents cannot)")
     c.add_argument("case_dir")
     c.add_argument("recipient_id", help="the or_... id from `outreach board`")
-    c.add_argument("--email", help="their address (a person enters this; agents cannot)")
-    c.add_argument("--phone", help="their phone number (a person enters this; agents cannot)")
-    c.add_argument("--source-url", dest="source_url", help="the page that publishes it (http...); alone, the page for "
-                                                           "what is already on file. A draft needs it")
-    c.add_argument("--clear", action="append", default=[], choices=("email", "phone"), help="remove one")
+    c.add_argument("--email", help="the address you have for them ('' clears it)")
+    c.add_argument("--phone", help="the number you have for them ('' clears it)")
+    c.add_argument("--org", help="firm or organization ('' clears it)")
+    c.add_argument("--source-url", dest="source_url", help="the page that publishes the address or number (http...); "
+                                                           "alone, the page for what is already on file. A draft needs it")
+    c.add_argument("--clear", action="append", default=[], choices=ol.CONTACT_FIELDS, help="remove one")
     _author_flags(c)
     c.set_defaults(fn=cmd_edit)
 
@@ -201,6 +203,7 @@ def register(sub, legacy_fn):
     c.add_argument("--format", default="md", choices=("md", "csv"))
     c.add_argument("--declaration", action="store_true", help="add an unsigned declaration shell (28 U.S.C. § 1746)")
     c.add_argument("--out", help="write to this file instead of printing")
+    c.add_argument("--force", action="store_true", help="with --out: replace an existing file")
     _as_of(c)
     c.set_defaults(fn=cmd_efforts)
     return p
@@ -263,7 +266,8 @@ def board_text(rows, today):
         return "No offices tracked yet. Add one with `matter.py outreach add CASE --name ... --source-url ...`."
     groups = (("DUE", lambda t: t["due"]), ("OPEN", lambda t: not t["due"] and not t["closed"]
                                             and t["state"] != "not_contacted"),
-              ("NOT CONTACTED", lambda t: t["state"] == "not_contacted"), ("CLOSED", lambda t: t["closed"]))
+              ("NOT CONTACTED", lambda t: not t["due"] and t["state"] == "not_contacted"),
+              ("CLOSED", lambda t: t["closed"]))
     out = [f"Counsel outreach, as of {today.isoformat()}"]
     for title, keep in groups:
         part = [t for t in rows if keep(t)]
@@ -323,8 +327,8 @@ def cmd_add(args):
 def cmd_edit(args):
     conn = _rw(args)
     try:
-        t = ol.update_contact(conn, args.recipient_id, email=args.email, phone=args.phone, source_url=args.source_url,
-                              clear=args.clear, by=_by(args))
+        t = ol.update_contact(conn, args.recipient_id, email=args.email, phone=args.phone, org=args.org,
+                              source_url=args.source_url, clear=args.clear, by=_by(args))
     except ol.OutreachLogError as e:
         sys.exit(f"refused: {e}")
     print(f"{t['id']}  {_who(t)}")
@@ -405,6 +409,7 @@ def cmd_posture(args):
     conn = _rw(args)
     p = {k: v for k, v in ol.settings(conn)["posture"].items() if k not in args.clear} | changes
     try:
+        oc.check_posture(changes)
         p = ol.set_setting(conn, "posture", p, by=_by(args))["posture"]
     except ol.OutreachLogError as e:
         sys.exit(f"refused: {e}")
@@ -488,9 +493,8 @@ def cmd_mail(args):
     print(f"searched {r['searched']} time{'s' if r['searched'] != 1 else ''}: {r['sent_logged']} sent message"
           f"{'s' if r['sent_logged'] != 1 else ''} logged, {r['sent_linked']} matched to attempts you logged, "
           f"{r['replies']} new repl{'ies' if r['replies'] != 1 else 'y'} to review")
-    if r["incomplete"]:
-        print(f"INCOMPLETE: {r['incomplete']} search{'es' if r['incomplete'] != 1 else ''} had more messages than one "
-              "check reads, so some may be missing. Log those yourself.")
+    for w in r["warnings"]:
+        print(f"note: {w}")
     if r["replies"]:
         print("Review them: matter.py outreach review CASE")
 
@@ -528,6 +532,11 @@ def cmd_efforts(args):
     if not args.out:
         sys.stdout.write(text)
         return
-    with open(args.out, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
+    try:
+        with open(args.out, "w" if args.force else "x", encoding="utf-8", newline="") as f:
+            f.write(text)
+    except FileExistsError:
+        sys.exit(f"{args.out} already exists; pass --force to replace it")
+    except OSError as e:
+        sys.exit(f"refused: can't write {args.out}: {e.strerror or e}")
     print(f"wrote {os.path.abspath(args.out)} — check every row before you file it")

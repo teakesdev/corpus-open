@@ -7,6 +7,8 @@ How it could fail:
 - a message goes out with the synthetic placeholder court, or before the posture is set -> refused
 - a message carries evidence language or Corpus marketing -> refuse_if_unsafe runs on every text
 - a follow-up is written to an office that declined, or past the cadence -> refused
+- a wrong address can only be fixed by adding a second office -> `contact` changes the same office
+- the efforts list replaces an edited file, or tracebacks on a bad path -> refused
 - a voicemail leaves no call-back number -> refused
 Synthetic offices on example.org only.
 """
@@ -18,7 +20,7 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
-from matterkit import outreach, outreach_compose as oc, outreach_log as ol, store
+from matterkit import outreach, outreach_compose as oc, outreach_log as ol, outreach_mail as om, store
 
 KIT = Path(__file__).resolve().parent.parent
 D0 = date(2026, 3, 2)
@@ -67,6 +69,23 @@ class CliTests(unittest.TestCase):
         self.assertIn("Not contacted yet", self.ok("thread", self.case, rid))
         self.assertIn("withdrawn: wrong office", self.ok("thread", self.case, rid, "--withdrawn"))
 
+    def test_a_waiting_reply_shows_everywhere_instead_of_the_follow_up(self):
+        rid = self.ok("add", self.case, "--name", "Avery Example", "--found-via", "a friend").split()[0]
+        conn = store.connect(self.case)
+        om._ensure(conn)
+        conn.execute("INSERT INTO outreach_mail_items (id,recipient_id,kind,adapter,message_ref,message_on,review,"
+                     "created_by,created_at) VALUES ('om_x',?,'reply','himalaya','r','2026-03-04','pending','t','t')", (rid,))
+        conn.commit()
+        conn.close()
+        out = self.ok("board", self.case)
+        self.assertIn("review the reply they sent", out)
+        self.assertEqual(out.count(rid), 1)  # in one group only
+        self.assertIn("review the reply they sent", self.ok("log", self.case, rid, "--channel", "email", "--outcome",
+                                                              "awaiting_reply", "--on", D0.isoformat()))
+        self.assertIn("review the reply they sent", self.ok("thread", self.case, rid))
+        self.assertIn("review the reply they sent", self.ok("due", self.case))
+        self.assertIn("send a follow-up", self.ok("board", self.case, "--as-of", "2026-03-03"))  # before it came
+
     def test_agent_log_is_labelled(self):
         rid = self.ok("add", self.case, "--name", "Blake Example", "--found-via", "a friend's referral").split()[0]
         self.ok("log", self.case, rid, "--channel", "phone", "--outcome", "no_answer",
@@ -103,11 +122,50 @@ class CliTests(unittest.TestCase):
     def test_a_safety_refusal_is_not_a_traceback(self):
         rid = self.ok("add", self.case, "--name", "Avery Example", "--source-url", "https://example.org/a",
                       "--email", "intake@example.org").split()[0]
-        self.ok("posture", self.case, "--court", POSTURE["court"], "--role", POSTURE["role"],
-                "--issue", "see attached exhibit 4", "--sender-name", "Sam Example")
+        conn = store.connect(self.case)  # saved by an older version: `posture` refuses this text now
+        ol.set_setting(conn, "posture", POSTURE | {"issue_general": "see attached exhibit 4"})
+        conn.close()
         for args in (("script", self.case, rid), ("script", self.case, rid, "--kind", "call"), ("email", self.case, rid)):
             err = self.refused(*args)
             self.assertIn("refused: draft refused", err)
+            self.assertNotIn("Traceback", err)
+
+    def test_edit_corrects_the_same_office(self):
+        rid = self.ok("add", self.case, "--name", "Avery Example", "--source-url", "https://example.org/a").split()[0]
+        self.ok("posture", self.case, "--court", POSTURE["court"], "--role", POSTURE["role"],
+                "--issue", POSTURE["issue_general"], "--sender-name", POSTURE["sender_name"])
+        err = self.refused("script", self.case, rid)
+        self.assertIn("matter.py outreach edit", err)
+        self.assertNotIn("outreach add", err)
+        self.assertIn("avery@example.org", self.ok("edit", self.case, rid, "--email", "avery@example.org",
+                                                    "--phone", "555 010 0100", "--org", "Example Law",
+                                                 "--source-url", "https://example.org/a"))
+        self.assertIn("<avery@example.org>", self.ok("script", self.case, rid))
+        self.assertEqual(self.ok("board", self.case).count("or_"), 1)
+        self.assertIn("person's decision", self.refused("edit", self.case, rid, "--email", "guess@example.org",
+                                                        "--author", "agent:test"))
+        self.assertIn("nothing to change", self.refused("edit", self.case, rid))
+        self.ok("edit", self.case, rid, "--clear", "phone")
+        self.assertNotIn("phone:", self.ok("thread", self.case, rid))
+
+    def test_unsafe_posture_text_is_refused_when_it_is_saved(self):
+        err = self.refused("posture", self.case, "--issue", "see Exhibit 4", "--court", POSTURE["court"])
+        self.assertIn("issue_general", err)
+        self.assertNotIn("Traceback", err)
+        self.assertIn("No posture set", self.ok("posture", self.case))
+
+    def test_efforts_out_never_replaces_a_file_or_tracebacks(self):
+        out = os.path.join(os.path.dirname(self.case), "efforts.md")
+        self.ok("efforts", self.case, "--out", out)
+        with open(out, "w", encoding="utf-8") as f:
+            f.write("my edited list")
+        self.assertIn("--force", self.refused("efforts", self.case, "--out", out))
+        self.assertEqual(Path(out).read_text(encoding="utf-8"), "my edited list")
+        self.ok("efforts", self.case, "--out", out, "--force")
+        self.assertIn("Efforts to obtain counsel", Path(out).read_text(encoding="utf-8"))
+        for bad in (os.path.join(self.case, "no-such-folder", "x.md"), self.case):
+            err = self.refused("efforts", self.case, "--out", bad, "--force")
+            self.assertIn("refused: can't write", err)
             self.assertNotIn("Traceback", err)
 
     def test_read_commands_on_a_case_that_never_used_outreach(self):
@@ -194,6 +252,24 @@ class ComposeTests(unittest.TestCase):
         ol.set_setting(self.conn, "posture", POSTURE | {"issue_general": "something Corpus Open found"})
         with self.assertRaises(ValueError):
             oc.call_script(self.conn, self.rid, today=D0)
+
+    def test_a_refusal_names_the_field_to_change(self):
+        ol.set_setting(self.conn, "posture", POSTURE | {"fee": "see attached"})
+        for fn in (oc.first_email, oc.call_script):
+            try:
+                fn(self.conn, self.rid, today=D0)
+            except ol.OutreachLogError as e:
+                self.assertIn("--fee", str(e))
+            else:
+                self.assertIs(fn, oc.call_script)  # a call script does not mention the fee
+        ol.set_setting(self.conn, "posture", POSTURE | {"issue_general": "a museum exhibit agreement"})
+        oc.first_email(self.conn, self.rid, today=D0)
+
+    def test_a_follow_up_claims_only_a_contact_that_reached_them(self):
+        ol.log_attempt(self.conn, self.rid, channel="phone", outcome="no_answer", occurred_on=D0, today=D0)
+        body = oc.next_email(self.conn, self.rid, today=D0)["body"]
+        self.assertIn(f"I tried to reach your office by phone on {D0.isoformat()} without an answer", body)
+        self.assertNotIn("following up on my", body)
 
     def test_voicemail_leaves_the_number_twice(self):
         ol.set_setting(self.conn, "posture", POSTURE | {"callback_phone": "555 010 0100"})

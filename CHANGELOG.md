@@ -31,14 +31,17 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   writes the next email, call script or voicemail from the case posture, never from the evidence.
   `email` puts the next email in your drafts, as an `.eml` file or, with `mail on`, in your
   himalaya Drafts folder; matter-kit never sends mail and refuses any himalaya send. `mail check`
-  finds the emails you sent offices you contacted and their replies, and a reply changes nothing until you
-  confirm it with `review`. `efforts` writes the dated list of attempts for a motion to appoint
+  (himalaya 2) finds the emails you sent offices you contacted and their replies, by exact address
+  only, and a reply changes nothing until you confirm it with `review`. `efforts` writes the dated list of attempts for a motion to appoint
   counsel, with an optional unsigned declaration shell (28 U.S.C. § 1746). Deadline Watch adds a
   lawyer-outreach section, and agents get five tools (MCP `matter.outreach_*`, Hermes
   `matter_outreach_*`; the plugin now has twenty). The browser has a "Finding a lawyer" tab for
   all of it except mail: what is due, logging attempts and replies, each message with an **Open in
   my mail program** (`mailto:`) button, and the efforts list. See "Finding a lawyer" in the
   reference.
+- **Correct an office's contact details.** `matter.py outreach edit CASE OFFICE --email/--phone/--org`
+  (with `--source-url`, the page that publishes them), or **Edit contact details** on the office's card,
+  changes the same office and keeps the old value, who and when. Agents cannot.
 - **formbook export.** `matter.py formbook export` writes a Markdown draft that passed brief
   check as the input file of a [formbook](https://github.com/davidawad/formbook) court template
   (David Awad and contributors, GPL-3.0), and `matter.py formbook caption` writes the caption
@@ -105,6 +108,25 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Fixed
 
+- **Efforts to obtain counsel says only what the log shows.** Replies no longer count as your
+  attempts, and an office that only wrote to you is not one you contacted. Each kind of answer has
+  its own wording, "after a follow-up" needs one on a later day, and a logged retainer always blocks
+  "no attorney has agreed". The declaration is refused while mailbox replies wait for review and for a
+  future `--as-of`, and never says that an office did not respond when a reply from it was dismissed or
+  withdrawn. A past `--as-of` leaves out later entries and says so, and names cannot add markup.
+- **Lawyer outreach: a reply waiting for review comes before a follow-up** in `board`, `due`, `thread`,
+  after `log` and in the browser, also for an office already counted as no response.
+- **Lawyer outreach: `mail check` logs an email you sent after an office answered**, so a reminder to
+  send what they asked for ends. It suggests "declined" or "asked not to be contacted" for more wordings.
+- **Outreach log: an email you send after an office answers keeps the answer** and the consultation
+  reminder. A lawyer who agrees after declining counts as retained.
+- **Outreach log: withdrawing a mistaken decline** works in any order and puts the office back at the
+  stage it had. An office asked not to be contacted stays so after a later decline.
+- **Outreach log:** adding the same office twice, or changing its organization to make a duplicate, is
+  refused with its id. A reply recorded with `outreach respond` shows on the board until you log an
+  attempt there, and after that only when the batch was really sent, not simulated (`nosend`). The morning message no longer says no lawyer offered a
+  consultation after one did, and two programs opening an older case at once no longer crash.
+
 - **Verification.** PDF indexes preserve blank pages and ignore incomplete or older
   indexes. Run `matter.py pages` with Poppler to rebuild them. Changed sources are
   refused before indexing. Formbook checks the draft fingerprint again before export.
@@ -121,6 +143,19 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
   number), a timeout or a 502/503/504 is tried once more, and a search that still gets no answer
   ends with `no answer:` and a sentence saying that this tells you nothing about whether cases
   exist. A redirect, a refused key and a throttle are never tried again.
+- **Lawyer outreach: refusals and forms.** `outreach efforts --out` no longer replaces a file without
+  `--force`. Text no message may carry is refused when the case details are saved. In the browser, saving
+  one form keeps what you typed in the others, an emptied follow-up box is refused instead of saving 0,
+  a new schedule shows at once, long page addresses are not cut short, and a page left open overnight
+  moves to the new date. A reply that looks like a decline is no longer picked for you.
+- **Lawyer outreach: agents.** The board an agent reads leaves out email addresses, phone numbers and
+  notes, and says that asking for one office returns them. An agent cannot put an address or phone
+  number in a name, organization or source.
+
+### Changed
+
+- **The earlier `matter.py outreach` batch commands take their flags after the subcommand**:
+  `outreach draft CASE --court X`, not `outreach --court X draft CASE`.
 
 ## [0.9.0] (2026-12-07)
 

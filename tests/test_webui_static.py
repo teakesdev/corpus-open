@@ -53,6 +53,13 @@ class TestShippedFiles(unittest.TestCase):
         self.assertIn("Not legal advice", shipped()["index.html"])
         self.assertIn("sends nothing unless you turn on case law lookups", shipped()["index.html"])
 
+    def test_every_kind_of_text_box_is_styled_and_outreach_cards_wrap(self):
+        css = shipped()["app.css"]
+        boxes = next(ln for ln in css.splitlines() if ln.startswith('input') and "textarea" in ln)
+        for kind in ("text", "email", "tel", "url"):
+            self.assertIn(f'[type="{kind}"]', boxes)
+        self.assertRegex(css, r"\.outreach, \.outreach-reply, \.outreach-next \{ overflow-wrap: anywhere; \}")
+
     def test_the_five_labels_match_the_store(self):
         from matterkit import store
         js = shipped()["app.js"]
@@ -126,7 +133,7 @@ class TestContrast(unittest.TestCase):
         self.assertRegex(self.css, r":focus-visible\s*\{\s*outline:\s*3px solid var\(--action\)")
 
     def test_essential_control_boundaries_use_the_edge_token(self):
-        for selector in ('input[type="text"], select, textarea', ".segmented button", ".drop"):
+        for selector in ('input:is([type="text"], [type="email"], [type="tel"], [type="url"]), select, textarea', ".segmented button", ".drop"):
             with self.subTest(selector=selector):
                 m = re.search(r"(?m)^" + re.escape(selector) + r"\s*\{([^}]*)\}", self.css)
                 self.assertIsNotNone(m, f"no rule for {selector}")

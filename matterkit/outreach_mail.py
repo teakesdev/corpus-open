@@ -2,36 +2,47 @@
 
 matter-kit never sends mail. A person presses send in their own mail program. There is no send
 method on any adapter, and the himalaya adapter refuses before it runs anything any command line
-other than exactly these three: `message add --mailbox <drafts> --flag draft` (save a draft),
-`envelope search` (find messages) and `message read --raw` (read one). A command line containing
-`send` or `--send` anywhere is refused, and so is a draft that himalaya reports as sent.
+that is not exactly one of these three: `message add --mailbox <drafts> --flag draft` (save a draft),
+`envelope search` (find messages) and `message read --raw` (read one). A draft that himalaya reports
+as sent, or does not confirm as unsent, is refused.
 
 Adapters:
   eml       writes `.matter/outreach/drafts/<id>.eml` in the case folder for any mail app. Local
             only: no consent needed, nothing leaves the computer, and it cannot read mail.
   himalaya  saves to your Drafts folder and searches your Sent folder and inbox through the
-            himalaya CLI (https://github.com/pimalaya/himalaya). Himalaya keeps your login; matter-kit
+            himalaya CLI, version 2 (https://github.com/pimalaya/himalaya; version 1 has other
+            commands and version 3 another search language). Himalaya keeps your login; matter-kit
             never reads its config. Needs a person to run `matter.py outreach mail CASE on`, which
             writes a human grant for provider "himalaya" in .matter/consent.json. The grant is checked
             again before every single call, and the call's hash-only line is in .matter/egress.jsonl
             before it runs, so a call that fails is on record too.
 
-The mail check (`check`) searches only for offices this case contacted: the Sent folder for messages
-to an office's address, from the day before its first draft or contact, and the inbox for messages
-from that address (or, for a firm's own domain, from that domain; a free-mail domain is matched by
-exact address only), from the day before its first contact. An office with neither a draft nor a
-contact is never searched for, and it never lists a mailbox. Nothing it finds is recorded until every
-search and read has worked; then it is all recorded together. A sent message it finds becomes an
-attempt (source mail_sent), since it is evidence you sent it; a same-day email attempt you logged
-yourself is linked instead of doubled. A reply becomes a pending finding with an offline keyword guess at the outcome; nothing
-changes until a person confirms or dismisses it (`review`). Message-ID hashes keep a message from
-being counted twice.
+The mail check (`check`) searches only for offices this case contacted, by exact address: the Sent
+folder for messages to the address on file (or one an earlier draft went to, before it was corrected),
+from the day before the office's first draft or contact, and the inbox for messages from the address on
+file, from the day before its first contact. An office with neither a draft nor a contact is never searched for. It never lists a mailbox,
+and never reads mail from anyone else, a colleague at the same firm included.
+
+Nothing it finds is recorded until every search has worked; then it is all recorded together, so a
+check that fails, or that `mail off` stops, leaves the log as it was. One message is never a reason to
+fail: a sent message or reply with no readable date is left out, a reply whose text can't be read is
+proposed without its text, and both are named in the summary's "warnings".
+
+A sent message it finds becomes an attempt (source mail_sent), since it is evidence you sent it,
+unless you logged an email within LINK_DAYS of it yourself: then it is linked to that entry instead.
+One sent after the office answered is logged too; the answer still decides where the office stands
+(outreach_log). A reply becomes a pending finding with an offline keyword guess at the outcome; nothing
+changes until a person confirms or dismisses it (`review`), and a guess that they declined or want no
+contact must be typed, not just confirmed. A hash of the Message-ID and the office keeps a message from
+being counted twice for one office.
 
 Saving a draft and confirming a finding are a person's acts. An agent may run the check: it only
 records what is already in the mailbox and proposes the rest.
 """
+import codecs
 import email
 import email.policy
+import email.utils
 import hashlib
 import json
 import os
@@ -42,6 +53,7 @@ import tempfile
 import threading
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
+from html.parser import HTMLParser
 
 from . import consent
 from . import outreach_compose as oc
@@ -56,29 +68,35 @@ DAILY_BUDGET = 1000
 TIMEOUT = 90
 PAGE_SIZE = 50
 MAX_PAGES = 40  # per search; a longer one is reported as incomplete, never passed off as everything
+MAX_FAILURES = 3  # replies in a row that himalaya can't read before a check gives up
 MAX_MESSAGE = 2_000_000  # bytes read of one reply; its text comes before any attachment
 CLAIM_SECONDS = TIMEOUT + 60  # a draft still unfinished after this is not being saved any more
 UNREADABLE = "(matter-kit could not read this reply's text. Open it in your mail program.)"
+ODD_CHARSET = ("(matter-kit could not read this reply's character set, so some letters below may be wrong. Open it in "
+               "your mail program to be sure.)")
+LINK_DAYS = 3  # how far apart a message and the entry you logged for it may be dated
 ALLOWED = (("message", "add"), ("envelope", "search"), ("message", "read"))
 FORBIDDEN_TOKENS = ("send",)
-FREE_MAIL = frozenset({
-    "gmail.com", "googlemail.com", "yahoo.com", "ymail.com", "outlook.com", "hotmail.com", "live.com", "msn.com",
-    "aol.com", "icloud.com", "me.com", "mac.com", "proton.me", "protonmail.com", "pm.me", "gmx.com", "gmx.net",
-    "mail.com", "yandex.com", "zoho.com", "comcast.net", "att.net", "verizon.net", "sbcglobal.net",
-    "bellsouth.net", "cox.net", "charter.net", "earthlink.net", "fastmail.com",
-})
 EXCERPT = 1500
+MAX_TEXT = 200_000  # characters of its text looked at
 SUGGESTIONS = tuple(o for o in ol.OUTCOMES if o not in ol.NO_RESPONSE) + ("auto_reply", "unclear")
-# Offline guess at what a reply says, first match wins. A guess only: a person confirms every one.
+AUTO_SUBJECT = re.compile(r"^\s*(automatic reply|auto[- ]?reply|out of (the )?office)\b", re.I)
+AUTO_HEADERS = ("X-Autoreply", "X-Autorespond")
+# Offline guess at what a reply says, first match wins (regular expressions, matched in lower case with
+# straight apostrophes). A guess only: a person confirms every one.
 GUESSES = (
-    ("auto_reply", ("out of the office", "out of office", "automatic reply", "auto-reply", "autoreply",
-                    "away from the office", "limited access to email")),
-    ("opted_out", ("do not contact", "don't contact", "remove me", "unsubscribe", "stop emailing",
-                   "stop contacting")),
+    ("auto_reply", ("(?<!was )(?<!were )(?<!been )out of (the )?office", "automatic reply", "auto-reply", "autoreply",
+                    "(?<!was )(?<!were )(?<!been )away from the office", "limited access to email")),
+    ("opted_out", ("(?<!if you )do not contact", "(?<!if you )don't contact", "remove me", "unsubscribe me",
+                   "stop emailing", "stop contacting",
+                   r"send (me |us )?no (further|more) (messages?|emails?|mail)\b",
+                   r"(do not|don't) send (me |us )?(any )?(further|more) (messages?|emails?|mail)\b")),
     ("declined", ("unable to assist", "unable to help", "not able to assist", "not able to help", "unable to take",
                   "not able to take", "cannot take", "can't take", "can not take", "not taking new",
                   "not accepting new", "must decline", "have to decline", "will have to pass", "not in a position to",
-                  "we do not handle", "we don't handle", "outside our practice", "outside the scope of our")),
+                  "(will not|won't) be (representing|able to represent)", "(unable|not able) to represent",
+                  r"must pass(?= on (this|your (case|matter)|the (case|matter))\b| at this time|\s*[.,;!]|$)",
+                  "(do not|don't) handle", "outside our practice", "outside the scope of our")),
     ("consult_scheduled", ("consultation is scheduled", "consultation is confirmed", "appointment is confirmed",
                            "you are confirmed for", "you're confirmed for", "see you on")),
     ("conflict_check", ("conflict check", "conflicts check", "run a conflict", "check for conflicts")),
@@ -175,7 +193,8 @@ def _authorize(matter_dir, endpoint, payload_type, caller):
         consent.authorize(matter_dir, PROVIDER, endpoint, payload_type, caller)
     except consent.ConsentError as e:
         if "daily budget" in str(e):
-            raise MailError("today's limit on mail calls for this case is used up; try again tomorrow") from None
+            raise MailError(f"today's limit on mail calls for this case is used up ({DAILY_BUDGET} unless the "
+                            "grant says otherwise); try again tomorrow") from None
         raise MailError(f"mail is not on for this case — a person runs `matter.py outreach mail CASE on` "
                         f"({str(e).split(' — ')[0]})") from None
 
@@ -191,7 +210,7 @@ def _allow(matter_dir, endpoint, payload_type, text, caller):
 # -- the himalaya adapter --
 
 class Himalaya:
-    """The himalaya CLI, through an allow-list. No method sends."""
+    """The himalaya CLI (version 2), through an allow-list. No method sends."""
 
     def __init__(self, account=None, binary=None):
         self.account = account
@@ -215,7 +234,7 @@ class Himalaya:
             raise MailUncertain(f"himalaya did not answer within {TIMEOUT} seconds") from None
         except OSError as e:
             raise MailError(f"could not run himalaya: {e}") from None
-        _check_exit(p.returncode, p.stderr)
+        _check_exit(p.returncode, p.stdout, p.stderr)
         return p.stdout
 
     def _run_capped(self, argv, limit):
@@ -243,17 +262,16 @@ class Himalaya:
             if late.is_set():
                 raise MailError(f"himalaya did not answer within {TIMEOUT} seconds")
             err.seek(0)
-            _check_exit(code, err.read(10_000))
+            _check_exit(code, out, err.read(10_000))
             return out
 
     def save_draft(self, raw, mailbox):
         """Save one draft; returns himalaya's id for it."""
-        out = self._run(self._argv(("message", "add"), ["--mailbox", mailbox, "--flag", "draft"]), stdin=raw)
-        data = _json(out)
+        data = _json(self._run(self._argv(("message", "add"), ["--mailbox", mailbox, "--flag", "draft"]), stdin=raw))
         if isinstance(data, dict) and data.get("sent") is True:
             raise MailUncertain("himalaya reported the draft as sent — matter-kit never sends; check your Sent folder")
         if not isinstance(data, dict) or data.get("sent") is not False or not _text(data.get("id")):
-            raise MailUncertain("himalaya's answer to saving the draft was not in the form matter-kit knows")
+            raise MailUncertain("himalaya did not confirm that the draft was only saved")
         return data["id"]
 
     def search(self, mailbox, query, page=1):
@@ -266,9 +284,12 @@ class Himalaya:
                 return [], True  # the page before was full and the last one
             raise
         data = _json(out)
+        if isinstance(data, dict) and "nextPage" in data:
+            raise MailError("this looks like himalaya 3, which reads searches differently — matter-kit needs "
+                            "himalaya 2")
         envs = data.get("envelopes") if isinstance(data, dict) else None
         if not isinstance(envs, list) or not all(_envelope_ok(e) for e in envs):
-            raise MailError("himalaya's search answer was not in the form matter-kit knows, so the check stopped "
+            raise MailError("himalaya's search answer was not in the form himalaya 2 gives, so the check stopped "
                             "rather than report no mail")
         return envs, len(envs) < PAGE_SIZE
 
@@ -277,10 +298,9 @@ class Himalaya:
                                            json_out=False), MAX_MESSAGE)
 
 
-def _check_exit(code, stderr):
+def _check_exit(code, stdout, stderr):
     if code != 0:
-        err = (stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        raise MailError(f"himalaya failed (exit {code}): {err[-1] if err else 'no message'}")
+        raise MailError(f"himalaya failed (exit {code}): {_why(stdout, stderr)}")
 
 
 def _json(out):
@@ -298,23 +318,49 @@ def _envelope_ok(env):
     """The fields the check uses, as himalaya's own schema has them (`himalaya json-schema`, v2.0.0):
     `id` is required, the rest may be missing."""
     return (isinstance(env, dict) and _text(env.get("id"))
-            and all(isinstance(env.get(k) or [], list) for k in ("from", "to"))
+            and all(isinstance(env.get(k) or [], list) for k in ("from", "to", "cc"))
             and all(env.get(k) is None or isinstance(env[k], str) for k in ("message-id", "date", "subject")))
 
 
+def _why(stdout, stderr):
+    """Himalaya's reason for failing: its JSON answer's error, its `error:` line, or its last line."""
+    try:
+        data = json.loads((stdout or b"").decode("utf-8", "replace"))
+        if isinstance(data, dict) and isinstance(data.get("error") or data.get("message"), str):
+            return _clean(data.get("error") or data["message"])[:300]
+    except ValueError:
+        pass
+    lines = [ln.strip() for ln in _clean((stderr or b"").decode("utf-8", "replace")).splitlines() if ln.strip()]
+    return next((ln for ln in lines if ln.lower().startswith("error:")), lines[-1] if lines else "no message")[:300]
+
+
 def guard(argv, command):
-    """Refuse any himalaya command line but the three allowed ones, and anything that could send."""
-    if tuple(command) not in ALLOWED:
+    """Refuse any himalaya command line that is not exactly one of the three this module builds."""
+    command, rest = tuple(command), [str(tok) for tok in argv[1:]]
+    if command not in ALLOWED:
         raise MailError(f"refused: matter-kit does not run `himalaya {' '.join(command)}`")
-    for tok in argv[1:]:
-        low = str(tok).strip().lower()
+    for tok in rest:
+        low = tok.strip().lower()
         if low in FORBIDDEN_TOKENS or low.startswith("--send"):
             raise MailError("refused: matter-kit never sends mail (a command line contained 'send')")
-    head = argv[1:argv.index("--")] if "--" in argv else argv[1:]
-    values_ok = {"--json", "-a", "--mailbox", "--flag", "--page", "--page-size", "--raw"}
-    for i, tok in enumerate(head):
-        if tok.startswith("-") and tok not in values_ok:
-            raise MailError(f"refused: unexpected option {tok!r} on a himalaya command line")
+    json_out = rest[:1] == ["--json"]
+    rest = rest[json_out:]
+    if rest[:1] == ["-a"] and len(rest) > 1 and not rest[1].startswith("-"):
+        rest = rest[2:]
+    args = rest[2:]
+    ok = (tuple(rest[:2]) == command and json_out == (command != ("message", "read"))
+          and args[:1] == ["--mailbox"] and len(args) > 1 and args[1] != "" and not args[1].startswith("-"))
+    args = args[2:]
+    if command == ("message", "add"):
+        ok = ok and args == ["--flag", "draft"]
+    elif command == ("message", "read"):
+        ok = ok and args[:2] == ["--raw", "--"] and len(args) == 3 and args[2] != ""
+    else:
+        ok = ok and args[:1] == ["--page"] and args[1:2] != [] and args[1].isdigit()
+        ok, args = ok and args[2:4] == ["--page-size", str(PAGE_SIZE)], args[4:]
+        ok = ok and args[:1] == ["--"] and args[1:2] in (["to"], ["from"]) and len(args) > 2
+    if not ok:
+        raise MailError(f"refused: not a himalaya command line matter-kit uses: {' '.join(rest)[:200]}")
 
 
 def adapter_for(conn):
@@ -327,38 +373,56 @@ def adapter_for(conn):
 # -- drafts --
 
 def build_message(m, from_address=None):
+    """The email as bytes. Refused unless its To line reads back as exactly the office's address."""
     msg = EmailMessage(policy=email.policy.SMTP)
-    msg["To"] = email.utils.formataddr((m["name"], m["to"]))
-    if from_address:
-        msg["From"] = from_address
-    msg["Subject"] = m["subject"]
-    msg.set_content(m["body"])
-    return msg.as_bytes()
+    try:
+        msg["To"] = email.utils.formataddr((m["name"], m["to"]))
+        if from_address:
+            msg["From"] = from_address
+        msg["Subject"] = m["subject"]
+        msg.set_content(m["body"])
+        raw = msg.as_bytes()
+        to = email.message_from_bytes(raw, policy=email.policy.default)["To"].addresses
+    except (ValueError, LookupError) as e:  # a control character or a non-ASCII address
+        raise OutreachLogError(f"the office's name or address cannot go on an email ({e}) — correct it first") from None
+    if [a.addr_spec for a in to] != [m["to"]]:
+        raise OutreachLogError(f"'{m['to']}' does not survive as an email's To line — correct the address first")
+    return raw
+
+
+def _write_eml(path, raw):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(raw)
 
 
 def save_draft(conn, matter_dir, recipient_id, *, by, today=None, retry=False):
     """Write the office's next email (outreach_compose.next_email) and put it where the case's
     adapter puts drafts: your mail Drafts folder (himalaya) or a .eml file in the case (eml). A
     person's act. Saving the same text for the same office twice in a day returns the first draft
-    instead of making another: the draft is claimed in the store before the mail program is called,
-    so two saves at once make one. When the mail program never said whether it saved the draft, the
-    claim stays and the next save is refused until the person has looked in their Drafts folder and
-    passes `retry`. Saving a draft is not an attempt: the attempt is logged when the mail check
-    finds it in your Sent folder, or when you log it. Returns {"id", "adapter", "ref", "to",
-    "subject", "kind", "already": bool}."""
+    instead of making another (a deleted .eml file is written again): the draft is claimed in the
+    store before the mail program is called, so two saves at once make one. When the mail program
+    never said whether it saved the draft, the claim stays and the next save is refused until the
+    person has looked in their Drafts folder and passes `retry`. Saving a draft is not an attempt: the
+    attempt is logged when the mail check finds it in your Sent folder, or when you log it. Returns
+    {"id", "adapter", "ref", "to", "subject", "kind", "already": bool}."""
     by = ol._person_only(by, "putting an email in your drafts")
     today = today or date.today()
     m = oc.next_email(conn, recipient_id, today=today)
     s = ol.settings(conn)
     raw = build_message(m, s["from_address"])
-    key = _sha(f"{m['recipient_id']}|{m['kind']}|{_sha(m['body'])}|{today.isoformat()}")
     adapter = adapter_for(conn)
     if adapter:
         adapter.require()
+    name = "himalaya" if adapter else "eml"
+    key = _sha("|".join((m["recipient_id"], m["kind"], m["to"], m["subject"], _sha(m["body"]), today.isoformat(), name)))
     _ensure(conn)
     out = {"to": m["to"], "subject": m["subject"], "kind": m["kind"]}
-    done = _claim(conn, m, key, "himalaya" if adapter else "eml", by, today, retry)
+    done = _claim(conn, m, key, name, by, today, retry)
     if isinstance(done, dict):
+        if name == "eml" and not os.path.exists(done["ref"]):
+            _write_eml(done["ref"], raw)
+            return out | done | {"already": False}
         return out | done | {"already": True}
     iid = done
     try:
@@ -366,11 +430,8 @@ def save_draft(conn, matter_dir, recipient_id, *, by, today=None, retry=False):
             _allow(matter_dir, "drafts", "passage_text", raw.decode("utf-8", "replace"), by)
             ref = adapter.save_draft(raw, s["drafts_mailbox"])
         else:
-            folder = os.path.join(matter_dir, ".matter", "outreach", "drafts")
-            os.makedirs(folder, exist_ok=True)
-            ref = os.path.join(folder, f"{iid}.eml")
-            with open(ref, "wb") as f:
-                f.write(raw)
+            ref = os.path.join(matter_dir, ".matter", "outreach", "drafts", f"{iid}.eml")
+            _write_eml(ref, raw)
     except MailUncertain as e:
         raise MailUncertain(f"{e}. The draft may or may not be in your Drafts folder: {LOOK_FIRST}") from None
     except Exception:  # it did not happen: let go of the claim so it can be tried again
@@ -381,7 +442,7 @@ def save_draft(conn, matter_dir, recipient_id, *, by, today=None, retry=False):
     with conn:
         ol._begin(conn)
         conn.execute("UPDATE outreach_mail_items SET ref=? WHERE id=?", (ref, iid))
-    return out | {"id": iid, "adapter": "himalaya" if adapter else "eml", "ref": ref, "already": False}
+    return out | {"id": iid, "adapter": name, "ref": ref, "already": False}
 
 
 LOOK_FIRST = ("look there first, and if it is missing save it again with `matter.py outreach email CASE ID --retry`")
@@ -397,6 +458,8 @@ def _claim(conn, m, key, adapter, by, today, retry):
             old = rows[0]
             if old["ref"]:
                 return {"id": old["id"], "adapter": old["adapter"], "ref": old["ref"]}
+            if adapter == "eml":  # a file in the case: writing it again is harmless
+                return old["id"]
             age = (datetime.now(timezone.utc) - datetime.fromisoformat(old["created_at"])).total_seconds()
             if age < CLAIM_SECONDS:
                 raise MailError("this draft is being saved right now, or its save was just cut off; look in your "
@@ -418,81 +481,206 @@ def _claim(conn, m, key, adapter, by, today, retry):
 
 # -- reading mail --
 
-def _domain(address):
-    return address.rsplit("@", 1)[-1].lower() if address and "@" in address else ""
-
-
-def _addresses(env, field):
+def _addresses(env, *fields):
     out = []
-    for a in env.get(field) or []:
-        if isinstance(a, dict) and isinstance(a.get("email"), str):
-            out.append(a["email"].strip().lower())
+    for field in fields:
+        for a in env.get(field) or []:
+            if isinstance(a, dict) and isinstance(a.get("email"), str):
+                out.append(a["email"].strip().lower())
     return out
 
 
 def _message_on(env, today):
+    """The day the message was sent, or None when its date is missing, unreadable or in the future."""
     raw = env.get("date")
-    if isinstance(raw, str) and raw:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        d = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
         try:
-            d = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-            d = d.astimezone().date() if d.tzinfo else d.date()
-            return min(d, today)
-        except ValueError:
-            pass
-    return today
+            d = email.utils.parsedate_to_datetime(raw)
+        except (ValueError, TypeError, IndexError):
+            return None
+    try:
+        d = d.astimezone().date() if d.tzinfo else d.date()
+    except (ValueError, OverflowError):
+        return None
+    return min(d, today) if d <= today + timedelta(days=1) else None  # a day ahead: another time zone
 
 
-def _message_ref(env, mailbox):
+def _message_ref(env, mailbox, recipient_id):
+    """One message, for one office: an email to two offices is an attempt at each."""
+    mid = env.get("message-id")
+    if isinstance(mid, str) and mid.strip():
+        return _sha(f"{mid.strip().strip('<>').lower()}|{recipient_id}")
+    return _sha(f"{mailbox}:{env.get('id')}|{recipient_id}")  # no Message-ID: the mailbox's own id, a weaker key
+
+
+CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"
+                     r"|[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def _clean(text):
+    """Text from a stranger, without the control characters that can rewrite a terminal's screen."""
+    return CONTROL.sub("", text)
+
+
+def _legacy_ref(env, mailbox):
+    """The reference an earlier version gave the message, whichever office it was for."""
     mid = env.get("message-id")
     if isinstance(mid, str) and mid.strip():
         return _sha(mid.strip().strip("<>").lower())
-    return _sha(f"{mailbox}:{env.get('id')}")  # no Message-ID: the mailbox's own id, a weaker key
+    return _sha(f"{mailbox}:{env.get('id')}")
 
 
-def _drop_blocks(text):
-    """The HTML without its <script> and <style> blocks, in one pass (an unclosed one drops the rest)."""
-    out, at = [], 0
-    while True:
-        a = re.compile(r"<(script|style)\b", re.I).search(text, at)
-        if not a:
-            return "".join(out) + text[at:]
-        out.append(text[at:a.start()])
-        end = re.compile(rf"</{a.group(1)}\s*>", re.I).search(text, a.end())
-        if not end:
-            return "".join(out)
-        at = end.end()
+def _subject(env):
+    return _clean(" ".join(str(env.get("subject") or "").split()))[:300]
+
+
+class _HtmlText(HTMLParser):
+    """The text of an HTML message, without the message it quotes."""
+    DROP = frozenset({"script", "style", "title", "blockquote"})
+    BREAK = frozenset({"br", "p", "div", "tr", "li", "table", "hr", "h1", "h2", "h3", "h4"})
+
+    def __init__(self, quotes=False):
+        super().__init__(convert_charrefs=True)
+        self.quotes = quotes  # keep the quoted message too
+        self.out, self.dropping, self.depth = [], None, 0
+
+    def handle_starttag(self, tag, attrs):
+        if self.dropping:
+            self.depth += tag == self.dropping
+        elif tag in self.DROP and not (self.quotes and tag == "blockquote") or not self.quotes and re.search(
+                r"\b(gmail|yahoo)_quote", dict(attrs).get("class") or ""):
+            self.dropping, self.depth = tag, 1
+        if tag in self.BREAK:
+            self.out.append("\n")
+
+    def handle_startendtag(self, tag, attrs):
+        if tag in self.BREAK:
+            self.out.append("\n")
+
+    def handle_endtag(self, tag):
+        if self.dropping == tag:
+            self.depth -= 1
+            if not self.depth:
+                self.dropping = None
+        if tag in self.BREAK:
+            self.out.append("\n")
+
+    def handle_data(self, data):
+        if not self.dropping:
+            self.out.append(data.replace("\n", " "))
+
+
+def _body_text(msg, quotes=False):
+    part = msg.get_body(preferencelist=("plain", "html"))
+    if part is None:
+        return ""
+    data = part.get_payload(decode=True) or b""
+    try:
+        text = data.decode(part.get_content_charset() or "utf-8", "replace")
+    except (LookupError, ValueError):  # a charset Python does not know
+        try:
+            text = data.decode("utf-8")
+        except ValueError:
+            text = data.decode("cp1252", "replace")
+    text = text[:MAX_TEXT]
+    if part.get_content_type() == "text/html":
+        p = _HtmlText(quotes)
+        p.feed(text)
+        p.close()
+        text = "".join(p.out)
+    return text
+
+
+def _attribution(lines, i):
+    """How many lines from i make up an "On ... wrote:" line (mail programs wrap it), or 0."""
+    if not re.match(r"\s*On\s", lines[i]):
+        return 0
+    joined = ""
+    for n, ln in enumerate(lines[i:i + 4], 1):
+        joined += " " + ln.strip()[:300]
+        if joined.endswith("wrote:"):
+            return n if n == 1 or re.search(r"[\d@]", joined) else 0
+    return 0
+
+
+def _quoted_headers(lines, i):
+    """Whether Outlook's block of From: / Sent: / To: / Subject: lines, above a quoted message, starts at i."""
+    if not re.match(r"[\s*]*From:", lines[i], re.I):
+        return False
+    after = " ".join(ln[:300] + "\n" for ln in lines[i + 1:i + 8])
+    return bool(re.search(r"^[ *]*(Sent|Date):", after, re.I | re.M) and re.search(r"^[ *]*(To|Subject):", after, re.I | re.M))
+
+
+def _own_words(text):
+    """What the sender wrote: the quoted message dropped, including one quoted above their answer."""
+    lines, out, i = text.splitlines(), [], 0
+    while i < len(lines):
+        ln = lines[i]
+        n = _attribution(lines, i)
+        if n:
+            rest = next((x for x in lines[i + n:] if x.strip()), "")
+            if not rest.lstrip().startswith(">"):
+                break  # the quoted text is not marked line by line, so everything after this may be it
+            i += n
+            continue
+        if re.match(r"\s*-+\s*Original Message\s*-+", ln, re.I) or _quoted_headers(lines, i):
+            break
+        if not ln.lstrip().startswith(">"):
+            out.append(ln)
+        i += 1
+    return _tidy("\n".join(out))
+
+
+def _tidy(text):
+    text = "\n".join(_clean(ln).rstrip() for ln in text.splitlines())
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _read_reply(raw):
+    """(excerpt, guess) for a raw message. The guess reads only the sender's own words; when none can be
+    told from the quoted message, the excerpt shows the whole text and the guess is "unclear". So is
+    the guess for a text in an unknown character set, or one that can't be read at all."""
+    try:
+        msg = email.message_from_bytes(raw[:MAX_MESSAGE], policy=email.policy.default)
+        own = _own_words(_body_text(msg))
+        auto = ((msg.get("Auto-Submitted") or "no").strip().lower() != "no" or any(msg.get(h) for h in AUTO_HEADERS)
+                or bool(AUTO_SUBJECT.match(msg.get("Subject") or "")))
+        text, known = own or _tidy(_body_text(msg, quotes=True)), _charset_known(msg)
+    except Exception:  # a stranger's bytes: whatever the parser trips on, one reply never stops the check
+        return UNREADABLE, "unclear"
+    if not known:
+        text = f"{ODD_CHARSET}\n\n{text}"
+    return text[:EXCERPT], "auto_reply" if auto else guess(own) if known else "unclear"
+
+
+def _charset_known(msg):
+    part = msg.get_body(preferencelist=("plain", "html"))
+    try:
+        codecs.lookup(part is not None and part.get_content_charset() or "utf-8")
+    except (LookupError, ValueError):
+        return False
+    return True
 
 
 def excerpt(raw):
-    """The reply's own words: plain text, quoted lines and the quoted thread dropped, cut short. None
-    when the text can't be read (an unknown character set, a broken message)."""
-    try:
-        msg = email.message_from_bytes(raw, policy=email.policy.default)
-        part = msg.get_body(preferencelist=("plain", "html"))
-        text = part.get_content() if part is not None else ""
-        html = part is not None and part.get_content_type() == "text/html"
-    except Exception:  # a stranger's bytes: whatever the parser trips on, one reply never stops the check
-        return None
-    if html:
-        text = _drop_blocks(text)
-        text = re.sub(r"<br\b[^<>]*>|</p>", "\n", text, flags=re.I)
-        text = re.sub(r"<[^<>]+>", " ", text)
-    lines = []
-    for ln in text.splitlines():
-        if ln.lstrip().startswith(">"):
-            continue
-        ln = ln[:EXCERPT].rstrip()
-        if (re.match(r"\s*On ", ln) and ln.endswith("wrote:")) or re.match(r"\s*-+\s*Original Message\s*-+", ln, re.I):
-            break
-        lines.append(ln)
-    out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
-    return out[:EXCERPT]
+    """The reply's own words: plain text, quoted lines and the quoted thread dropped, cut short."""
+    return _read_reply(raw)[0]
+
+
+def _plain(text):
+    return " ".join((text or "").replace("\u2019", "'").replace("\u2018", "'").lower().split())
 
 
 def guess(text):
-    low = (text or "").lower()
+    low = _plain(text)
+    for ask in (oc.FIRST_ASK, oc.FOLLOW_UP_ASK):  # our own words, quoted without any mark
+        low = low.replace(_plain(ask), " ")
     for outcome, phrases in GUESSES:
-        if any(p in low for p in phrases):
+        if re.search("|".join(phrases), low):
             return outcome
     return "unclear"
 
@@ -503,162 +691,211 @@ class _Office:
 
     def __init__(self, t, drafts):
         self.id, self.name, self.email = t["id"], t["name"], t["email"]
-        # the address on file, and any an earlier draft went to before it was corrected
+        # Where you may have written to it: the address on file, and any an earlier draft went to before it
+        # was corrected. Replies are read from the one on file only: a corrected one may be a stranger's.
         self.addresses = list(dict.fromkeys(a.lower() for a in [t["email"], *(d[0] for d in drafts)] if a))
         self.contacts = [date.fromisoformat(a["occurred_on"]) for a in t["attempts"]]
+        # What the check found itself never moves its own start back, or each check would look a day earlier.
+        dated = [(a["source"], on) for a, on in zip(t["attempts"], self.contacts)]
+        self.found = [on for source, on in dated if source == "mail_sent"]
+        self.logged = [on for source, on in dated if source not in ("mail_sent", "mail_reply")]
         self.drafted = [date.fromisoformat(d[1]) for d in drafts]
 
     def sent_since(self):
-        first = min(self.contacts + self.drafted, default=None)
-        return first and first - timedelta(days=1)
+        """The day before the first draft or contact."""
+        return min([on - timedelta(days=1) for on in self.logged + self.drafted] + self.found, default=None)
 
     def inbox_since(self):
-        first = min(self.contacts, default=None)
-        return first and first - timedelta(days=1)
+        """The day before the first contact."""
+        return min([on - timedelta(days=1) for on in self.logged + self.found], default=None)
 
     def last_contact(self, on):
         """The latest contact by the time of a message dated `on` (a day's slack for time zones)."""
         return max((d for d in self.contacts if d <= on + timedelta(days=1)), default=None)
 
 
-def _offices(conn):
+def _offices(conn, today):
     drafts = {}
     for rid, address, on in conn.execute("SELECT recipient_id, address, message_on FROM outreach_mail_items "
                                          "WHERE kind='draft' ORDER BY message_on").fetchall():
         drafts.setdefault(rid, []).append((address, on))
-    return [o for o in (_Office(t, drafts.get(t["id"], [])) for t in ol.board(conn)) if o.addresses]
+    return [o for o in (_Office(t, drafts.get(t["id"], [])) for t in ol.board(conn, today=today)) if o.addresses]
 
 
 def check(conn, matter_dir, *, by, today=None, adapter=None):
     """Search the case's Sent folder and inbox for the offices this case contacted (see the module
     docstring). All or nothing: a failure part way records no attempt and no reply. Returns
-    {"searched", "sent_logged", "sent_linked", "replies", "skipped", "incomplete"}, where `searched`
-    counts searches (not pages) and `incomplete` those cut off at MAX_PAGES."""
+    {"searched", "sent_logged", "sent_linked", "replies", "skipped", "incomplete", "warnings"}, where
+    `searched` counts searches (not pages), `incomplete` those cut off at MAX_PAGES, and each warning
+    is a sentence for the person."""
     by = ol._by(by)
     today = today or date.today()
     s = ol.settings(conn)
     adapter = adapter or adapter_for(conn)
     if adapter is None:
         raise MailError("reading mail needs himalaya — a person runs `matter.py outreach mail CASE on`")
-    adapter.require()
+    if isinstance(adapter, Himalaya):
+        adapter.require()
     _authorize(matter_dir, "search", "query_text", by)  # say so now if mail is off, with nothing to search too
     _ensure(conn)
     summary = dict.fromkeys(("searched", "sent_logged", "sent_linked", "replies", "skipped", "incomplete"), 0)
-    offices = _offices(conn)
-    sent, replies, refs = [], [], set()
+    warn = summary.setdefault("warnings", []).append
+    by_address = {}  # an import can leave two offices with one address
+    for o in _offices(conn, today):
+        for a in o.addresses:
+            by_address.setdefault(a, []).append(o)
+    sent, replies, taken, unread = [], [], set(), 0
 
-    def search(mailbox, query):
+    def search(mailbox, field, addr, since, names):
+        """The messages to or from exactly this address since then that no office here has yet, with their dates."""
         summary["searched"] += 1
-        seen = set()
+        query, seen = [field, addr, "and", "after", since.isoformat()], set()
         for page in range(1, MAX_PAGES + 1):
             _allow(matter_dir, "search", "query_text", " ".join([mailbox, *query, f"page {page}"]), by)
             envs, last = adapter.search(mailbox, query, page)
             fresh = [e for e in envs if e["id"] not in seen]
             seen.update(e["id"] for e in fresh)
-            yield from fresh
+            for env in fresh:
+                on = _message_on(env, today)
+                if addr not in (_addresses(env, "to", "cc") if field == "to" else _addresses(env, "from")) or (
+                        on is not None and on < since):
+                    summary["skipped"] += 1  # the search matches part of an address; this is someone else's
+                elif not any(_message_ref(env, mailbox, o.id) in taken or _seen(conn, env, mailbox, o.id)
+                             for o in by_address[addr]):
+                    yield env, on
             if last or not fresh:
                 return
         summary["incomplete"] += 1
+        warn(f"this check is incomplete: {mailbox} holds more than {PAGE_SIZE * MAX_PAGES} messages for {names}; the rest were not looked at")
 
-    def is_new(ref):
-        if ref in refs or _seen(conn, ref):
-            return False
-        refs.add(ref)
-        return True
+    def owned(env, on, addr, field):
+        """(office, what to call the message), or None when it has no usable date."""
+        o, sure = _owner(by_address[addr], addr, env, field, on)
+        what = f"an email you sent {o.name}" if field == "to" else f"a message from {o.name}"
+        if on is None:
+            warn(f"{what} has no readable date, so it was left out; look at it in your mail program and log it yourself")
+            summary["skipped"] += 1
+            return None
+        if not sure:
+            others = ", ".join(x.name for x in by_address[addr] if x is not o)
+            warn(f"{what} on {on.isoformat()} may belong to {others}, which has the same address; check it")
+        return o, what
 
     # 1. your Sent folder: messages to an office's exact address
-    for o in offices:
-        since = o.sent_since()
-        for addr in o.addresses if since else ():
-            for env in search(s["sent_mailbox"], ["to", addr, "and", "after", since.isoformat()]):
-                on = _message_on(env, today)
-                if addr not in _addresses(env, "to") or on < since:
-                    summary["skipped"] += 1
-                    continue
-                ref = _message_ref(env, s["sent_mailbox"])
-                if is_new(ref):
-                    sent.append((o, env, ref, on, addr))
-                    o.contacts.append(on)
-    # 2. your inbox: messages from an office's address, or its firm's own domain
-    by_address = {a: o for o in offices for a in o.addresses}
-    by_domain = {}
-    for o in offices:
-        for d in {_domain(a) for a in o.addresses} - FREE_MAIL:
-            by_domain.setdefault(d, []).append(o)
-    for o in offices:
-        since = o.inbox_since()
-        patterns = dict.fromkeys(a if _domain(a) in FREE_MAIL else f"@{_domain(a)}" for a in o.addresses)
-        for pattern in patterns if since else ():
-            for env in search(s["inbox_mailbox"], ["from", pattern, "and", "after", since.isoformat()]):
-                on = _message_on(env, today)
-                owner = _owner(_addresses(env, "from"), by_address, by_domain, on)
-                if owner is not o or on < since:
-                    summary["skipped"] += 1  # not this office's message (another office's search finds it)
-                    continue
-                ref = _message_ref(env, s["inbox_mailbox"])
-                if is_new(ref):
-                    _allow(matter_dir, "read", "query_text", f"{s['inbox_mailbox']} {env['id']}", by)
-                    replies.append((o, env, ref, on, excerpt(adapter.read(s["inbox_mailbox"], env["id"]))))
+    for addr, group in by_address.items():
+        since = min((d for o in group if (d := o.sent_since())), default=None)
+        names = " / ".join(o.name for o in group)
+        for env, on in search(s["sent_mailbox"], "to", addr, since, names) if since else ():
+            found = owned(env, on, addr, "to")
+            if found:
+                taken.add(_message_ref(env, s["sent_mailbox"], found[0].id))
+                sent.append((found[0], env, on, addr))
+    for o, _, on, _ in sent:
+        o.contacts.append(on)
+        o.found.append(on)
+    # 2. your inbox: messages from the exact address on file
+    by_address = {a: on_file for a, group in by_address.items()
+                  if (on_file := [o for o in group if (o.email or "").lower() == a])}
+    for addr, group in by_address.items():
+        since = min((d for o in group if (d := o.inbox_since())), default=None)
+        names = " / ".join(o.name for o in group)
+        for env, on in search(s["inbox_mailbox"], "from", addr, since, names) if since else ():
+            found = owned(env, on, addr, "from")
+            if not found:
+                continue
+            taken.add(_message_ref(env, s["inbox_mailbox"], found[0].id))
+            _allow(matter_dir, "read", "query_text", f"{s['inbox_mailbox']} {env['id']}", by)
+            try:
+                raw = adapter.read(s["inbox_mailbox"], env["id"])
+                text, suggested, unread = excerpt(raw), _read_reply(raw)[1], 0
+            except MailError as e:  # they did reply: say so, rather than let the log show silence
+                unread += 1
+                if unread >= MAX_FAILURES:
+                    raise
+                text, suggested = UNREADABLE, "unclear"
+                warn(f"{found[1]} on {on.isoformat()} could not be read ({e}); open it in your mail program")
+            replies.append((found[0], env, on, addr, text, suggested))
     # 3. everything worked: record it together
     with conn:
         ol._begin(conn)
+        # A message dated the day you logged an email claims that entry before one dated near it can.
+        sent.sort(key=lambda m: (not _logged_by_hand(conn, [m[0].id], "out", m[2], 0), m[2]))
         for found in sent:
-            _record_sent(conn, *found, by, today, summary)
+            _record_sent(conn, *found, s["sent_mailbox"], by, today, summary)
         for found in replies:
-            _record_reply(conn, *found, by, summary)
+            _record_reply(conn, *found, s["inbox_mailbox"], by, summary)
     return summary
 
 
-def _owner(senders, by_address, by_domain, on):
-    """Whose reply this is: the office with the sender's exact address; else, for a sender at a
-    firm's own (not free-mail) domain, the office there contacted most recently before it came."""
-    for a in senders:
-        if a in by_address:
-            return by_address[a]
-    for a in senders:
-        candidates = [(o.last_contact(on), o.id, o) for o in by_domain.get(_domain(a), []) if o.last_contact(on)]
-        if candidates:
-            return max(candidates, key=lambda c: c[:2])[2]
-    return None
+def _owner(group, addr, env, field, on):
+    """(office, sure) for a message to or from an address: the office named beside the address when
+    several share it, else the one contacted most recently before the message, which is not sure."""
+    if len(group) == 1:
+        return group[0], True
+    named = {str(a.get("name") or "").strip().lower() for f in (("to", "cc") if field == "to" else ("from",))
+             for a in env.get(f) or [] if isinstance(a, dict) and str(a.get("email") or "").strip().lower() == addr}
+    match = [o for o in group if o.name.strip().lower() in named]
+    if len(match) == 1:
+        return match[0], True
+    return max(group, key=lambda o: (on and o.last_contact(on) or date.min, o.id)), False
 
 
-def _seen(conn, ref):
-    return bool(conn.execute("SELECT 1 FROM outreach_mail_items WHERE message_ref=?", (ref,)).fetchall()
-                or conn.execute("SELECT 1 FROM outreach_attempts WHERE mail_ref=?", (ref,)).fetchall())
+def _seen(conn, env, mailbox, recipient_id):
+    """Whether this message is already on record for this office."""
+    refs = (_message_ref(env, mailbox, recipient_id), _legacy_ref(env, mailbox))
+    return any(conn.execute(f"SELECT 1 FROM {table} WHERE recipient_id=? AND {col} IN (?,?)", (recipient_id, *refs)
+                            ).fetchall()
+               for table, col in (("outreach_mail_items", "message_ref"), ("outreach_attempts", "mail_ref")))
 
 
-def _record_sent(conn, o, env, ref, on, address, by, today, summary):
-    if _seen(conn, ref):  # another check recorded it while this one was searching
+def _logged_by_hand(conn, recipient_ids, direction, on, days, outcome=None):
+    """The active email attempt nearest to `on` (within `days`) that no message is linked to, or None."""
+    rows = conn.execute("SELECT id, occurred_on, outcome, due_on FROM outreach_attempts WHERE recipient_id IN (%s) AND "
+                        "channel='email' AND direction=? AND mail_ref IS NULL AND status='active' AND id NOT IN "
+                        "(SELECT attempt_id FROM outreach_mail_items WHERE attempt_id IS NOT NULL)"
+                        % ",".join("?" * len(recipient_ids)), (*recipient_ids, direction)).fetchall()
+    near = [(abs((date.fromisoformat(r["occurred_on"]) - on).days), r["occurred_on"], r["id"], r) for r in rows
+            if outcome is None or r["outcome"] == outcome]
+    near = [n for n in near if n[0] <= days]
+    return min(near, key=lambda n: n[:3])[3] if near else None
+
+
+def _record_sent(conn, o, env, on, address, mailbox, by, today, summary):
+    if _seen(conn, env, mailbox, o.id):  # another check recorded it while this one was searching
         return
+    ref = _message_ref(env, mailbox, o.id)
     f = ol._validate_attempt(channel="email", outcome="awaiting_reply", occurred_on=on, direction="out",
                              due_on=None, note=None, by=by, source="mail_sent", mail_ref=ref, today=today)
-    mine = conn.execute("SELECT id FROM outreach_attempts WHERE recipient_id=? AND channel='email' AND "
-                        "direction='out' AND occurred_on=? AND mail_ref IS NULL AND status='active' AND id NOT IN "
-                        "(SELECT attempt_id FROM outreach_mail_items WHERE attempt_id IS NOT NULL)",
-                        (o.id, on.isoformat())).fetchall()
+    mine = _logged_by_hand(conn, [o.id], "out", on, LINK_DAYS)
     if mine:
-        attempt_id = mine[0][0]
+        attempt_id = mine["id"]
         summary["sent_linked"] += 1
+        if mine["occurred_on"] != on.isoformat():
+            summary["warnings"].append(f"an email you sent {o.name} on {on.isoformat()} was matched to the one you "
+                                       f"logged on {mine['occurred_on']}; log it as well if they are two emails")
     else:
+        closed = ol._suppression(conn, ol._recipient(conn, o.id), on - timedelta(days=1))
+        if closed:  # by the day before: an answer the same day may be to this email
+            summary["warnings"].append(f"you sent {o.name} an email on {on.isoformat()}, after they "
+                                       + ("asked not to be contacted; please don't contact them again"
+                                          if closed == "opted_out" else "declined") + ". It is logged")
         attempt_id = ol._write_attempt(conn, o.id, f)[0]["id"]
         summary["sent_logged"] += 1
     conn.execute("INSERT INTO outreach_mail_items (id,recipient_id,kind,adapter,ref,message_ref,address,subject,"
                  "message_on,review,attempt_id,created_by,created_at)"
                  " VALUES (?,?,'sent','himalaya',?,?,?,?,?,'none',?,?,?)",
-                 (new_id("om_"), o.id, env["id"], ref, address, (env.get("subject") or "")[:300], on.isoformat(),
-                  attempt_id, by, now_iso()))
+                 (new_id("om_"), o.id, env["id"], ref, address, _subject(env), on.isoformat(), attempt_id, by,
+                  now_iso()))
 
 
-def _record_reply(conn, o, env, ref, on, text, by, summary):
-    if _seen(conn, ref):
+def _record_reply(conn, o, env, on, address, text, suggested, mailbox, by, summary):
+    if _seen(conn, env, mailbox, o.id):
         return
-    sender = next(iter(_addresses(env, "from")), o.email)
     conn.execute("INSERT INTO outreach_mail_items (id,recipient_id,kind,adapter,ref,message_ref,address,subject,"
                  "body_sha256,message_on,suggested_outcome,excerpt,review,created_by,created_at)"
                  " VALUES (?,?,'reply','himalaya',?,?,?,?,?,?,?,?,'pending',?,?)",
-                 (new_id("om_"), o.id, env["id"], ref, sender, (env.get("subject") or "")[:300], _sha(text),
-                  on.isoformat(), "unclear" if text is None else guess(text), UNREADABLE if text is None else text,
-                  by, now_iso()))
+                 (new_id("om_"), o.id, env["id"], _message_ref(env, mailbox, o.id), address, _subject(env), _sha(text),
+                  on.isoformat(), suggested, text, by, now_iso()))
     summary["replies"] += 1
 
 
@@ -685,7 +922,9 @@ def findings(conn, review="pending"):
 
 def review(conn, item_id, decision, *, outcome=None, due_on=None, by, today=None):
     """Confirm a reply (it becomes an inbound email attempt with `outcome`, by default the guess) or
-    dismiss it (nothing is logged). A person's decision. The attempt and the finding's new review
+    dismiss it (nothing is logged). A guess that they declined or want no contact closes the office, so
+    it needs `outcome` spelled out. A reply you already logged by hand (an inbound email within LINK_DAYS
+    with the same outcome) is linked to that entry instead of logged again. A person's decision. The attempt and the finding's new review
     state commit together. Returns the finding."""
     by = ol._person_only(by, "confirming what a reply says")
     decision = ol._choice(decision, ("confirm", "dismiss"), "decision")
@@ -704,12 +943,21 @@ def review(conn, item_id, decision, *, outcome=None, due_on=None, by, today=None
             raise OutreachLogError("say what the reply says: --outcome one of "
                                    + ", ".join(o for o in ol.OUTCOMES if o not in ol.NO_RESPONSE)
                                    + " (or dismiss an automatic reply)")
+        if not outcome and chosen in ol.SUPPRESSING:
+            raise OutreachLogError(f"the guess is '{chosen}', which closes this office: read the reply, and if that is "
+                                   f"what it says, confirm it with --outcome {chosen}")
         f = ol._validate_attempt(channel="email", outcome=chosen, occurred_on=it["message_on"], direction="in",
                                  due_on=due_on, note=None, by=by, source="mail_reply", mail_ref=it["message_ref"],
                                  today=today or date.today())
     with conn:
         ol._begin(conn)
-        attempt_id = ol._write_attempt(conn, it["recipient_id"], f)[0]["id"] if f else None
+        attempt_id = None
+        if f:
+            mine = _logged_by_hand(conn, [it["recipient_id"]], "in", f["occurred"], LINK_DAYS, f["outcome"])
+            if mine and (f["due"] is None or mine["due_on"] == f["due"].isoformat()):
+                attempt_id = mine["id"]
+            else:
+                attempt_id = ol._write_attempt(conn, it["recipient_id"], f)[0]["id"]
         moved = conn.execute("UPDATE outreach_mail_items SET review=?, attempt_id=?, reviewed_by=?, reviewed_at=? "
                              "WHERE id=? AND review='pending'",
                              ("confirmed" if f else "dismissed", attempt_id, by, now_iso(), item_id))

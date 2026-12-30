@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from webui_helpers import OPERATOR, ServerCase, store  # noqa: E402
 
-from matterkit import outreach_mail as om  # noqa: E402
+from matterkit import outreach_log as ol, outreach_mail as om  # noqa: E402
 
 POSTURE = {"court": "U.S. District Court for the District of Example", "role": "a self-represented plaintiff",
            "issue_general": "a home-repair contract dispute", "sender_name": "Sam Example",
@@ -102,9 +102,11 @@ class OutreachRoutes(ServerCase):
                                                                 "occurred_on": "2999-01-01"}))
         self.refused("POST", attempts, {"channel": "pigeon", "outcome": "no_answer"})
         self.refused("POST", attempts, {"channel": "phone", "outcome": "no_answer", "direction": "sideways"})
-        self.refused("POST", self.base + "/offices/or_000000000000/attempts", {"channel": "phone", "outcome": "no_answer"},
-                     status=404)
-        self.refused("POST", self.base + "/attempts/oa_000000000000/withdraw", {"reason": "x"}, status=404)
+        self.assertEqual(self.refused("POST", self.base + "/offices/or_000000000000/attempts",
+                                      {"channel": "phone", "outcome": "no_answer"}, status=404),
+                         "No such office in this case.")
+        self.assertEqual(self.refused("POST", self.base + "/attempts/oa_000000000000/withdraw", {"reason": "x"}, status=404),
+                         "No such attempt in this case.")
 
     def test_withdraw_needs_a_reason_and_lifts_a_mistaken_decline(self):
         office = self.add()
@@ -147,7 +149,9 @@ class OutreachRoutes(ServerCase):
 
     def test_a_safety_refusal_says_why(self):
         office = self.add(email="avery@example.org")
-        self.ok("POST", self.base + "/settings", {"posture": POSTURE | {"issue_general": "see attached exhibit 4"}})
+        conn = store.connect(self.alpha)  # saved by an older version: the page refuses this text now
+        ol.set_setting(conn, "posture", POSTURE | {"issue_general": "see attached exhibit 4"})
+        conn.close()
         for kind in ("email", "call", "voicemail"):
             self.assertIn("draft refused", self.refused("GET", self.base + f"/offices/{office['id']}/script?kind={kind}"))
 
@@ -164,6 +168,52 @@ class OutreachRoutes(ServerCase):
         self.assertIn("nothing to change", self.refused("POST", path, {"phone": "555 010 0100"}))
         self.refused("POST", self.base + "/offices/or_000000000000/contact", {"phone": "555 010 0100"}, status=404)
 
+    def test_contact_details_are_corrected_on_the_same_office(self):
+        office = self.add(email="old@example.org")
+        contact = self.base + f"/offices/{office['id']}/contact"
+        fixed = self.ok("POST", contact, {"email": "avery@example.org", "phone": "555 010 0100", "org": "Example Law"})
+        self.assertEqual((fixed["office"]["email"], fixed["office"]["phone"], fixed["office"]["org"]),
+                         ("avery@example.org", "555 010 0100", "Example Law"))
+        self.assertEqual(len(self.ok("GET", self.base)["board"]), 1)
+        conn = store.connect_readonly(self.alpha)
+        self.addCleanup(conn.close)
+        self.assertEqual([r[0] for r in conn.execute(
+            "SELECT DISTINCT changed_by FROM outreach_contact_changes")], [f"human:{OPERATOR}"])
+        self.ok("POST", self.base + "/settings", {"posture": POSTURE})
+        self.ok("POST", contact, {"email": ""})
+        self.assertIn("Edit contact details", self.refused("GET", self.base + f"/offices/{office['id']}/script?kind=email"))
+        self.refused("POST", contact, {"email": "nonsense"})
+        self.refused("POST", self.base + "/offices/or_000000000000/contact", {"email": "x@example.org"}, status=404)
+
+    def test_errors_speak_the_page_not_the_database(self):
+        first = self.add(name="Avery Example", email="avery@example.org", intake_url="https://example.org/intake")
+        offices = self.base + "/offices"
+        for body in ({"name": "Again", "found_via": "x", "email": "avery@example.org"},
+                     {"name": "Again", "found_via": "x", "intake_url": "https://example.org/intake"}):
+            said = self.refused("POST", offices, body)
+            self.assertNotIn(first["id"], said)
+            self.assertIn("already on office Avery Example", said)
+        long = "https://example.org/" + "x" * 300
+        for body, label in (({"source_url": long}, "A page about them"), ({"intake_url": "ftp://x"}, "Intake or contact page")):
+            said = self.refused("POST", offices, {"name": "X", "found_via": "y", **body})
+            self.assertTrue(said.startswith(label), said)
+        for body, label in (({"follow_up_days": 0}, "Days to wait for an answer"),
+                            ({"max_follow_ups": 9}, "Follow-ups before an office counts as no response"),
+                            ({"posture": {"issue_general": "x" * 201}}, "What the case is about")):
+            said = self.refused("POST", self.base + "/settings", body)
+            self.assertTrue(said.startswith(label), said)
+        made = self.ok("POST", offices + f"/{first['id']}/attempts", {"channel": "phone", "outcome": "no_answer"})
+        withdraw = self.base + f"/attempts/{made['attempt']['id']}/withdraw"
+        self.ok("POST", withdraw, {"reason": "twice"})
+        self.assertNotIn("oa_", self.refused("POST", withdraw, {"reason": "twice"}))
+
+    def test_unsafe_posture_text_is_refused_when_it_is_saved(self):
+        said = self.refused("POST", self.base + "/settings",
+                            {"posture": POSTURE | {"issue_general": "a dispute, see Exhibit 4"}, "follow_up_days": 9})
+        self.assertTrue(said.startswith("What the case is about"), said)
+        settings = self.ok("GET", self.base)["settings"]
+        self.assertEqual((settings["posture"], settings["follow_up_days"]), ({}, 7))  # nothing was saved
+
     def test_review_a_reply_once(self):
         office = self.add(email="avery@example.org")
         self.ok("POST", self.base + f"/offices/{office['id']}/attempts", {"channel": "email", "outcome": "awaiting_reply"})
@@ -177,6 +227,15 @@ class OutreachRoutes(ServerCase):
                          (iid, office["id"], hashlib.sha256(iid.encode()).hexdigest(), date.today().isoformat(), guess))
         conn.commit()
         conn.close()
+        board = self.ok("GET", self.base)
+        self.assertEqual((board["board"][0]["reply_waiting"], board["due"][0]["action"]), (True, "review the reply they sent"))
+        self.assertEqual(self.ok("GET", self.case_path(self.A, "/status"))["status"]["outreach_due"], 0)  # counted as replies
+        self.ok("POST", self.base + "/settings", {"posture": POSTURE})
+        said = self.refused("GET", self.base + f"/offices/{office['id']}/script?kind=email")
+        self.assertIn("Replies to review", said)
+        self.assertNotIn("matter.py", said)
+        self.assertIn("2 replies wait for your review", self.refused("GET", self.base + "/efforts?declaration=1"))
+        self.ok("GET", self.base + "/efforts")  # the plain list is still there
         replies = self.ok("GET", self.base)["replies"]
         self.assertEqual({r["id"] for r in replies}, {"om_111111111111", "om_222222222222"})
         self.assertEqual(self.ok("GET", self.case_path(self.A, "/status"))["status"]["outreach_replies"], 2)
@@ -188,6 +247,7 @@ class OutreachRoutes(ServerCase):
         self.refused("POST", self.base + "/replies/om_111111111111", {"decision": "dismiss"})
         self.ok("POST", self.base + "/replies/om_222222222222", {"decision": "dismiss"})
         self.assertEqual(self.ok("GET", self.base)["replies"], [])
+        self.ok("GET", self.base + "/efforts?declaration=1")
         self.refused("POST", self.base + "/replies/om_000000000000", {"decision": "dismiss"}, status=404)
 
     def test_efforts_formats(self):

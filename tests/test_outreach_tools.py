@@ -90,13 +90,60 @@ class McpTests(unittest.TestCase):
         self.assertEqual([t["id"] for t in json.loads(text(out, 3))], [rid])
         self.assertNotIn("attempts", json.loads(text(out, 3))[0])
         self.assertEqual(len(json.loads(text(out, 4))["attempts"]), 1)
-        self.assertIn("logged by an assistant at your direction", text(out, 5))
+        self.assertIn("logged by an assistant", text(out, 5))
         conn = store.connect_readonly(self.dir)
         self.addCleanup(conn.close)
         rows = conn.execute("SELECT created_by FROM outreach_attempts").fetchall()
         self.assertEqual([r[0] for r in rows], ["agent:test-model"])
         office = conn.execute("SELECT created_by FROM outreach_recipients WHERE id=?", (rid,)).fetchone()[0]
         self.assertEqual(office, "agent:mcp; directed-by:Pat Person")
+
+    def test_board_leaves_out_contact_details_and_notes(self):
+        conn = store.connect(self.dir)
+        rid = ol.add_contact(conn, name="Avery Example", found_via="a friend", email="avery@example.org",
+                             phone="555 010 0100")["id"]
+        ol.log_attempt(conn, rid, channel="phone", outcome="left_message", note="lilac-sentinel")
+        conn.close()
+        out = mcp(self.dir, ("matter.outreach_list", {}), ("matter.outreach_list", {"recipient_id": rid}))
+        for secret in ("avery@example.org", "555 010 0100", "lilac-sentinel"):
+            self.assertNotIn(secret, text(out, 1))
+            self.assertIn(secret, text(out, 2))
+        self.assertEqual(json.loads(text(out, 1))[0]["last"]["outcome"], "left_message")
+        listed = {t["name"]: t["description"] for t in out[99]["result"]["tools"]}["matter.outreach_list"]
+        self.assertIn("email address, phone number", listed)
+
+    def test_no_contact_details_smuggled_in_other_fields(self):
+        base = {"name": "Avery Example", "found_via": "the bar referral line"}
+        bad = [{"name": "Avery <guess@example.org>"}, {"org": "Law, 555-010-0199"}, {"found_via": "call (555) 010 0199"},
+               {"found_via": "+44 20 7946 0958"}, {"org": "5550100199"}, {"found_via": "ask at 010-0199"}]
+        fine = [{"name": "Law Office 1201", "found_via": "bar list of 2026-12-01, 39201-1234"},
+                {"name": "Class of 2019-2023 Clinic", "org": "Suite 200, 1200 Example St"}]
+        out = mcp(self.dir, *[("matter.outreach_add", base | b) for b in bad + fine])
+        for i, b in enumerate(bad, 1):
+            self.assertTrue(failed(out, i), b)
+            self.assertIn("a person", text(out, i))
+        for i, b in enumerate(fine, len(bad) + 1):
+            self.assertFalse(failed(out, i), (b, text(out, i)))
+
+    def test_created_by_names_a_model_and_declaration_is_a_boolean(self):
+        add = {"name": "Avery Example", "found_via": "a friend"}
+        out = mcp(self.dir, ("matter.outreach_add", add | {"created_by": "agent"}),
+                  ("matter.outreach_add", add | {"created_by": "agent:"}),
+                  ("matter.outreach_add", add | {"created_by": "agent: "}),
+                  ("matter.outreach_efforts", {"declaration": "false"}),
+                  ("matter.outreach_efforts", {"declaration": False}))
+        for i in (1, 2, 3):
+            self.assertTrue(failed(out, i), text(out, i))
+            self.assertIn("agent:<model>", text(out, i))
+        self.assertTrue(failed(out, 4))
+        self.assertIn("true or false", text(out, 4))
+        self.assertFalse(failed(out, 5))
+
+    def test_no_tool_changes_contact_details(self):
+        names = [t["name"] for t in mcp(self.dir)[99]["result"]["tools"] if "outreach" in t["name"]]
+        self.assertEqual(sorted(names), sorted(f"matter.outreach_{n}" for n in NAMES))
+        out = mcp(self.dir, ("matter.outreach_contact", {"recipient_id": "or_x", "email": "guess@example.org"}))
+        self.assertIn("unknown tool", json.dumps(out[1]))
 
     def test_refusals_write_nothing(self):
         out = mcp(self.dir,

@@ -165,7 +165,7 @@ def refuse_if_unsafe(subject: str, body: str) -> None:
         if w in blob:
             raise ValueError(f"draft refused: Corpus marketing '{w}' is not allowed")
     for w in FORBIDDEN_DUMP:
-        if w in blob:
+        if re.search(rf"\b{re.escape(w)}\b", blob):  # whole words: "exhibit a", not "exhibit agreement"
             raise ValueError(f"draft refused: looks like an evidence dump ('{w}')")
     if re.search(r"\bexhibit\s+\d+\b", blob):
         raise ValueError("draft refused: exhibit references are not allowed in initial inquiry")

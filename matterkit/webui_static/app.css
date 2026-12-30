@@ -113,7 +113,7 @@ h2 { font-size: 1.25rem; font-weight: 600; margin-bottom: .75rem; }
 .btn:disabled { opacity: .55; cursor: not-allowed; }
 .row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
 label { font-weight: 600; display: block; margin-bottom: .3rem; }
-input[type="text"], select, textarea {
+input:is([type="text"], [type="email"], [type="tel"], [type="url"]), select, textarea {
   width: 100%; max-width: var(--measure); padding: .55rem .65rem;
   border: 1px solid var(--control-edge); border-radius: 4px; background: var(--surface);
 }
@@ -293,6 +293,7 @@ tr.overdue td:first-child { color: var(--alarm); font-weight: 600; }
 .outreach[data-state="retained"] { border-left: 6px solid var(--ok); }
 .outreach[data-state="no_response"], .outreach[data-state="declined"], .outreach[data-state="opted_out"],
 .outreach[data-state="referred_elsewhere"] { border-left: 4px dotted var(--ink-2); }
+.outreach, .outreach-reply, .outreach-next { overflow-wrap: anywhere; }
 .outreach-due { font-weight: 600; color: var(--alarm); }
 .outreach-text { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--ink-2); padding: .6rem; max-width: var(--measure); }
 .outreach-note { margin: .15rem 0 .3rem; color: var(--ink); }

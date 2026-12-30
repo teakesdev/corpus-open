@@ -99,7 +99,7 @@ class F2OnlyWhatWasContacted(Mail):
         om.check(self.conn, self.d, by=ME)
         since = ago(61).isoformat()
         self.assertCountEqual(self.queries(), [["to", "avery@firm.example", "and", "after", since],
-                                               ["from", "@firm.example", "and", "after", since]])
+                                               ["from", "avery@firm.example", "and", "after", since]])
 
     def test_a_draft_alone_searches_sent_only_until_it_is_found_there(self):
         om.save_draft(self.conn, self.d, self.firm, by=ME, today=ago(5))
@@ -108,7 +108,7 @@ class F2OnlyWhatWasContacted(Mail):
         self.set_data({"sent": [env("s1", "s1", "sam@example.net", "avery@firm.example", 4)]})
         r = om.check(self.conn, self.d, by=ME)
         self.assertEqual(r["sent_logged"], 1)
-        self.assertIn(["from", "@firm.example", "and", "after", ago(5).isoformat()], self.queries())
+        self.assertIn(["from", "avery@firm.example", "and", "after", ago(5).isoformat()], self.queries())
 
     def test_a_withdrawn_contact_does_not_count(self):
         a = self.contacted(self.firm)
@@ -125,15 +125,17 @@ class F2OnlyWhatWasContacted(Mail):
         self.assertEqual((r["sent_logged"], r["replies"], r["skipped"]), (0, 0, 2))
         self.assertEqual([c for c in self.calls() if "read" in c["argv"]], [])
 
-    def test_an_office_at_a_shared_domain_gets_the_replies_from_its_own_time(self):
-        later = ol.add_contact(self.conn, name="Casey Example", source_url="https://example.org/c",
-                               email="casey@firm.example")["id"]
+    def test_an_office_at_a_shared_address_gets_the_replies_from_its_own_time(self):
+        later = ol.add_contact(self.conn, name="Casey Example", source_url="https://example.org/c")["id"]
+        self.conn.execute("UPDATE outreach_recipients SET email='avery@firm.example' WHERE id=?", (later,))  # an import
+        self.conn.commit()
         self.contacted(self.firm, days=40)
         self.contacted(later, days=5)
-        self.set_data({"inbox": [env("r1", "r1", "paralegal@firm.example", "sam@example.net", 30),
-                                 env("r2", "r2", "paralegal@firm.example", "sam@example.net", 2)],
-                       "raw": {"r1": raw("paralegal@firm.example", "first"), "r2": raw("paralegal@firm.example", "second")}})
-        om.check(self.conn, self.d, by=ME)
+        self.set_data({"inbox": [env("r1", "r1", "avery@firm.example", "sam@example.net", 30),
+                                 env("r2", "r2", "avery@firm.example", "sam@example.net", 2),
+                                 env("r3", "r3", "paralegal@firm.example", "sam@example.net", 2)],
+                       "raw": {"r1": raw("avery@firm.example", "first"), "r2": raw("avery@firm.example", "second")}})
+        self.assertEqual(len(om.check(self.conn, self.d, by=ME)["warnings"]), 2)  # which office it was is a guess
         self.assertEqual({f["excerpt"]: f["recipient_id"] for f in om.findings(self.conn)},
                          {"first": self.firm, "second": later})
 
@@ -271,7 +273,7 @@ class F12BadReplies(Mail):
             om.excerpt((head + body).encode())
         self.assertLess(time.monotonic() - start, 10)
         text = om.excerpt((head + "<style>p{}</style><p>We can <b>help</b>.</p><script>x()</script>").encode())
-        self.assertEqual(" ".join(text.split()), "We can help .")
+        self.assertEqual(" ".join(text.split()), "We can help.")
 
 
 class F13AllOrNothing(Mail):
@@ -369,7 +371,7 @@ class F6Declaration(LogBase):
         self.log(rid, "declined", on=2, direction="in")
         text = self.declaration()
         self.assertIn("1 attorney or legal organization", text.split("DECLARATION")[1])
-        self.assertIn("1 contact in all", text)
+        self.assertIn("1 attempt in all", text)
         self.assertIn("On 2026-03-03, I contacted or tried to contact", text)
         self.assertIn("In addition, 1 attorney or legal organization contacted me", text)
         self.assertIn("Of those I contacted or tried to contact, 1 declined.", text)
