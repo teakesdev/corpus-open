@@ -350,17 +350,6 @@ def _outreach(name: str, args: dict):
 def call(name: str, args: dict):
     if name.startswith("matter.research_"):
         return _research(name, args)
-    if name in ("matter.issue_map", "matter.issue_add", "matter.issue_link"):
-        from matterkit import issues
-        if name == "matter.issue_map":
-            with contextlib.closing(store.connect_readonly(MATTER_DIR)) as conn:
-                return json.dumps(issues.map_(conn, args.get("issue_id")))
-        by = store.attribution("agent:mcp", args.get("directed_by"))
-        with contextlib.closing(store.connect_existing(MATTER_DIR)) as conn:
-            if name == "matter.issue_add":
-                return json.dumps({"id": issues.add(conn, args["label"], args["elements"], by)})
-            issues.link(conn, args["issue_id"], args["element"], args["fact_id"], by)
-            return json.dumps({"linked": True})
     if name.startswith("matter.outreach_"):
         return _outreach(name, args)
     if name in ("matter.issue_map", "matter.issue_add", "matter.issue_link"):
