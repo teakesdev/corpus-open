@@ -766,7 +766,8 @@ def check(conn, matter_dir, *, by, today=None, adapter=None):
             if last or not fresh:
                 return
         summary["incomplete"] += 1
-        warn(f"this check is incomplete: {mailbox} holds more than {PAGE_SIZE * MAX_PAGES} messages for {names}; the rest were not looked at")
+        warn(f"this check is incomplete: {mailbox} holds more than {PAGE_SIZE * MAX_PAGES} messages for "
+             f"{names}; the rest were not looked at")
 
     def owned(env, on, addr, field):
         """(office, what to call the message), or None when it has no usable date."""

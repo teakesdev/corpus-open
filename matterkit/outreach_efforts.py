@@ -5,8 +5,9 @@ This turns the attempt log into (1) one line per office with its result, (2) eve
 date order and (3) every reply or contact from an office: date, office, method, outcome category, and
 how it is known (found in your Sent folder, a reply in your mailbox, logged by you, or logged by an
 assistant). Only contacts you made count as attempts, and an office counts as one you contacted or
-tried to contact only when you made one; offices that only wrote in are counted apart. `declaration=True` adds an unsigned declaration shell under 28 U.S.C. § 1746 for the person
-to check, edit and sign. It is refused while a reply found in the mailbox waits for review, because
+tried to contact only when you made one; offices that only wrote in are counted apart.
+`declaration=True` adds an unsigned declaration shell under 28 U.S.C. § 1746 for the person to check,
+edit and sign. It is refused while a reply found in the mailbox waits for review, because
 what that reply says could make a statement in it untrue.
 
 An office's result comes from its own active attempts up to the "as of" date: never from a batch
@@ -232,8 +233,8 @@ def declaration(data, posture):
         upto = f"as of {data['as_of']}" if data["later"] else "in all"
         paras.append(
             f"{f'On {first}' if first == last else f'Between {first} and {last}'}, I contacted or tried to contact "
-            f"{_contacted(c)} ({_n(c['attempts'], 'attempt', 'attempts')} {upto}) to ask about representing me in this case. Each "
-            "one is listed in the attached table, with the date, how I contacted them and the result.")
+            f"{_contacted(c)} ({_n(c['attempts'], 'attempt', 'attempts')} {upto}) to ask about representing "
+            "me in this case. Each one is listed in the attached table, with the date, how I contacted them and the result.")
     else:
         paras.append("[CHECK: the log shows no attempt by you to contact an attorney. Log your attempts, or do not "
                      "use this declaration.]")
