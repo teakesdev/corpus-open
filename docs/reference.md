@@ -484,13 +484,14 @@ python3 matter.py outreach efforts ~/cases/my-case --declaration --out efforts.m
 
 Tools: `matter.status` · `matter.fact_add` · `matter.fact_list` ·
 `matter.fact_date` · `matter.timeline` ·
+`matter.issue_add` · `matter.issue_link` · `matter.issue_map` ·
 `matter.amend_add` · `matter.amend_list` ·
 `matter.witness_add` · `matter.witness_note` · `matter.witness_list` ·
 `matter.conduct_add` · `matter.conduct_list` · `matter.conduct_export` ·
 `matter.deadline_list` · `matter.deadline_update` · `matter.trigger_list` · `matter.trigger_fire` ·
 `matter.packet_render` · `matter.cite_extract` ·
 `matter.ingest_path` · `matter.verify` · `matter.hold_render` ·
-`matter.brief_check` · `matter.privacy_check` · `matter.rules_show` ·
+`matter.brief_check` · `matter.privacy_check` · `matter.rules_show` · `matter.rules_check` ·
 `matter.correspondence_list` · `matter.caselaw_status` · `matter.search` ·
 `matter.cite_lookup` · `matter.research_list` · `matter.research_leads` ·
 `matter.research_due` · `matter.research_where` · `matter.research_log` ·
@@ -900,8 +901,7 @@ complies with the rule.** It does not decide the rule's exemptions, sealing or w
 local or state rules can ask for more. It changes no file and sends nothing anywhere.
 
 The rule's own words are quoted only from a rules pack attached to the case (see
-[Court rules attached to a case](#court-rules-attached-to-a-case)). Corpus does not hold the
-Federal Rules of Civil Procedure yet (checked 2026-11-22), so with no pack the report links the
+[Court rules attached to a case](#court-rules-attached-to-a-case)). The local index checks numbers only. With no pack the report links the
 official text at uscourts.gov instead of quoting from memory.
 
 Exit codes: 0 nothing found, 1 something Rule 5.2(a) restricts, 2 only advisory items or
@@ -1150,6 +1150,73 @@ known only by description. `add` and `set` take
 `--author agent:MODEL [--directed-by PERSON]` like `fact add`. The tables are
 added the first time a case is opened for writing; `list`, `show` and `export`
 open the store read-only and never write to it.
+
+## Issue map
+
+Open **Facts → Issue map** in the browser. Name an issue, put each element on
+its own line, then choose **Link a fact** beside an element. One fact can
+support several elements. Unlinking leaves the fact and its sources intact.
+
+The map shows a gap until you link a `DOCUMENTED FACT` with a registered source.
+An allegation, inference, hypothesis, unknown or unsourced entry remains visible
+and leaves the gap open. Check the cited material yourself. The map counts links
+and makes no judgment about relevance, accuracy or legal sufficiency. If a stored
+issue cannot be read, the map marks it unreadable and still shows the others. Over MCP
+that issue has an `unreadable` message and `gaps` is `null`.
+
+Issue and element names take one line each. Tabs and special spaces from pasted text
+become ordinary spaces. Line breaks inside a name and control characters are refused.
+
+```sh
+python3 matter.py issue add ~/cases/my-case --label "Delivery" --element "Sent" --element "Received"
+python3 matter.py fact list ~/cases/my-case
+# Use the issue and fact IDs printed above. Element numbers start at 1.
+python3 matter.py issue link ~/cases/my-case i_ID 1 a_ID
+python3 matter.py issue map ~/cases/my-case
+python3 matter.py issue map ~/cases/my-case i_ID --gaps
+python3 matter.py issue unlink ~/cases/my-case i_ID 1 a_ID
+```
+
+MCP clients can use `matter.issue_add` with a label and elements, `matter.issue_link`
+with an issue ID, element number and fact ID, and `matter.issue_map` with an optional
+issue ID. The map reads the current case only. Each change records who made it.
+Use the browser or CLI to remove a link.
+
+## Federal rule citations
+
+Run `python3 matter.py rules check "Fed. R. Civ. P. 12(b)(6)"` or use the MCP tool
+`matter.rules_check` with a single `cite`. Brief check and the Hermes reply guard also
+check explicit Civil and Evidence rule citations offline, including `FRCP` and `FRE`.
+A bare “Rule 12” names no rule set. The index excludes supplemental rules.
+
+Brief check and the guard read `Fed. R. Civ. P.`, `F.R.C.P.`, `FRCP`, the full name, their
+evidence counterparts and “Rule 12 of the Federal Rules of Civil Procedure”. They also read later
+rules in a list, such as `FRCP 12(b)(1) and 12(b)(6)`. They prefer to miss a cite than to
+warn about an ordinary number, so check these by hand:
+
+- A later bare number followed by more words, as in “FRCP 8 and 99 require”.
+- A later subdivision without its rule number, as in “12(b)(1) and (6)”.
+- The end of a range. `12(b)(1)-(6)` checks only `12(b)(1)`, and `12-15` is skipped.
+- A subdivision after a space that the rule does not have, as in `12(b) (99)`. Only `12(b)` is
+  checked, because the rest may be prose or a numbered paragraph. The report shows what was checked.
+
+`rules check` takes one cite and no year or other text after it.
+
+A match means the rule number and each case-sensitive subdivision occur together in
+this edition. Open the Corpus link to read the whole rule. Check the current wording
+and whether it supports your statement. A missing entry calls for review and can
+reflect an edition change. The command exits 0 on a match and 1 otherwise. No
+authority is marked verified. An attached rules pack remains the source for quotations.
+
+The index pairs the December 25, 2026 Corpus browse list with subdivision labels
+from [OLRC release 119-142](https://uscode.house.gov/download/releasepoints/us/pl/119/142/xml_usc28a@119-142.zip).
+It predates the [amendment to Evidence Rule 801](https://www.supremecourt.gov/orders/courtorders/frev26_da3i.pdf)
+that the Supreme Court ordered to take effect on December 1, 2026. Rules 803(24) and 804(b)(5) match
+only as “Transferred to Rule 807” placeholders, and the result says so. To reproduce it, extract `usc28a.xml` and run
+`python3 scripts/refresh_federal_rules.py path/to/usc28a.xml > candidate.json`.
+Compare with `matterkit/data/federal_rules.json` before replacing it. For a new edition,
+first verify the XML hash, the Corpus rule inventory and any changed designations.
+Only the maintainer script calls the browse API.
 
 ## Court rules attached to a case
 
