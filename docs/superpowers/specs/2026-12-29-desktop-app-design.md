@@ -108,3 +108,34 @@ Added after the design was approved. Sections 1 to 6 are unchanged. Everything a
 - The assistant is off unless `matter.py ui` is started with `--assistant`.
 
 **Still open.** Whether Nous accepts another app defaulting to its free tier (ty). How a person with no provider gets one: Hermes hands out the free `nous/welcome` model only from its own desktop app or its interactive setup, never to a program talking to `hermes acp`, so task 6 needs its own step. Whether fallback providers a person has set up in Hermes can receive a question (not checked). Nothing here was run with a real model, on Windows, or on a machine with Hermes's background service serving the profile.
+
+## 8. Addendum, 2026-12-31: task 4, reply checks
+
+Added after the design was approved. Sections 1 to 7 are unchanged.
+
+**Built.** After each finished answer, `matterkit/replycheck.py` runs the brief checker's quotation check (`matterkit/quotecheck.py`, unchanged) over the answer's text against the case's documents, and the panel shows the result under the answer: which quotations match, which do not (flagged, with the document and page), and which could not be checked. The check reads the case and writes nothing.
+
+**Departures from sections 2 and 6.**
+
+- Section 2 says the checks live in the bridge. They live one layer up, in `matterkit/assistant.py`, which owns the bridge and knows which case the conversation is about. The bridge still knows nothing about cases. The check applies to every engine either way.
+- The panel does not hold an answer back until it is checked. The answer is shown as it arrives and the result follows under it, because the check can take a while on large documents. A check is given up after 60 seconds, and turning the assistant off does not wait for one.
+- A stopped answer is not checked.
+- Task 4 was built in two halves. The citation half is described below.
+
+**Limits of the quotation check.**
+
+- A quotation is checked only when the answer names the document it comes from, in the form the brief checker reads (such as "Doc. 16 at 2"). One with no document is reported as not checked, never as fine.
+- Words set off as a Markdown block quote, with no quotation marks, are not seen.
+- An answer can paraphrase wrongly without quoting. Nothing here catches that, and the notice says the check cannot tell whether an answer is right.
+- Each item of a list is read as its own paragraph. Without that, a quotation in one item was given the document named in the item above and reported as missing from it.
+
+**The citation half.** ty decided on 2026-12-31 that the citation check moves out of the Hermes plugin. It is now `matterkit/citecheck.py`; `hermes_plugin/guard.py` imports it and keeps only Hermes's own wording. No plugin test was edited for the move. After each answer the assistant also looks up the answer's citations and the panel lists them: flagged, not looked up, and found (with a link to the source).
+
+- This is the first lookup the browser UI's server makes itself. Until now lookups ran only from the terminal, the MCP server and the plugin. It follows the same rule as those: the case's own grants decide, every request is logged in the case, and only the bare citation is sent. The notice a person accepts before Start now says so, and names CourtListener and Corpus.
+- An answer with no case or statute citation sends nothing and changes no file in the case. The answer is read once with lookups off to find that out.
+- A case nobody has chosen for gets its two cite-check defaults on first use, as everywhere else in the kit. A case a person turned off stays off.
+- A lookup can be several requests. It is given up after 45 seconds, turning the assistant off does not wait for it, and in both cases it is told to stop, so requests not yet sent do not go out. One already on its way is not interrupted.
+- The quotation result comes first and does not wait for the network. One check failing does not stop the other.
+- Links are shown only to CourtListener and Corpus addresses.
+
+**Limits of the citation half.** Found means a source holds something at that citation, not that it supports the point; every result says so. The store is opened read-only, but the lookups write the case's consent file, request log and saved answers, as they do from the terminal. Not run against the real CourtListener or Corpus from the panel: the tests and the browser check used stand-ins.

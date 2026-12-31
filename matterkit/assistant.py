@@ -9,6 +9,8 @@ only call the bridge's cancel() and close(), and never while holding the lock he
   the case's MCP server.
 - What the agent says is untrusted and is passed on as plain text. Its thoughts are not passed on,
   and its stderr never goes into an event.
+- After an answer, its quotations are checked against the case's documents and then its citations
+  are looked up (both matterkit.replycheck); each result follows as one more event.
 
 Nothing here is kept on disk. Standard library only.
 """
@@ -24,10 +26,13 @@ import threading
 import time
 from dataclasses import dataclass
 
-from . import agentbridge
+from . import agentbridge, replycheck
+from .replycheck import clean as _clean
 
 MAX_TEXT = 20000      # characters in one question
 CHECK_KEEP = 20000    # characters of a reply to an engine's own check
+CHECK_SECONDS = 60.0  # how long the check of one answer's quotations may take
+CITE_SECONDS = 45.0   # how long looking up one answer's citations may take
 TITLE_KEEP = 200      # characters of a tool's title rewritten by an engine
 NOT_READY_KEEP = 300  # characters of why an engine was not ready
 MAX_WAIT = 25         # seconds one events() call may wait
@@ -43,9 +48,14 @@ MCP_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 NOTICE = ("The assistant is a separate AI program on this computer: {name}. When you ask it something, "
           "your question and whatever it reads from this case to answer are sent to {provider}. That "
           "program may also keep its own record of the conversation on this computer. Nothing has been "
-          "sent yet, and nothing is sent until you choose Start. Its replies are not checked against your "
-          "documents yet, so check every quote and citation yourself. It is not a lawyer, and this is not "
-          "legal advice.")
+          "sent yet, and nothing is sent until you choose Start. After each answer, Matter Kit checks a "
+          "quotation against your documents when the answer names the document it comes from, and looks "
+          "up the answer's citations. To look one up it sends the citation alone, and nothing else from "
+          "your case: citations to cases go to CourtListener when you have saved a CourtListener key, and "
+          "citations to laws go to Corpus (corpuslaw.us). Case law lookups shows how to turn these off for "
+          "a case. A citation that is found can still be wrong for the point it is cited for, and Matter "
+          "Kit cannot tell whether an answer is right, so check every quote and citation yourself. It is "
+          "not a lawyer, and this is not legal advice.")
 
 ENDED = {
     "stopped": "The assistant was turned off.",
@@ -57,6 +67,14 @@ ENDED = {
 
 _FIELDS = {"tool_call": ("id", "title", "kind", "status"), "tool_update": ("id", "title", "status"),
            "allowed": ("title", "kind", "id"), "text": ("text",)}
+
+
+# A check that could not be made, and the fields a "checked" event may carry.
+_CHECKED = {"state": "failed", "exact": 0, "problems": 0, "unchecked": 0, "items": [], "more": 0, "cut": False}
+
+# The same for a citation lookup and its "cited" event.
+_CITED = {"state": "failed", "found": 0, "problems": 0, "unlooked": 0, "items": [], "more": 0, "notes": [],
+          "sent": {}, "cut": False}
 
 
 class EngineNotReady(Exception):
@@ -117,16 +135,15 @@ def case_mcp_servers(case_path):
     return [{"name": "corpus", "command": sys.executable, "args": [MCP_SCRIPT], "env": {"MATTER_DIR": case_path}}]
 
 
-def _weight(event):
-    return sum(len(v) for v in event.values() if isinstance(v, str))
-
-
-def _clean(value):
-    """A string that can be sent as UTF-8: JSON allows half a character, which would break every
-    later reply that carried it."""
+def _weight(value):
+    """The characters an event holds, those in a list of quotations too."""
     if isinstance(value, str):
-        return value.encode("utf-8", "replace").decode("utf-8")
-    return value
+        return len(value)
+    if isinstance(value, dict):
+        return sum(map(_weight, value.values()))
+    if isinstance(value, list):
+        return sum(map(_weight, value))
+    return 0
 
 
 class _Session:
@@ -152,7 +169,11 @@ class _Session:
 
 
 class Assistant:
-    def __init__(self, engines=(), *, mcp_servers=None, bridge_options=None, max_sessions=4):
+    def __init__(self, engines=(), *, mcp_servers=None, bridge_options=None, max_sessions=4,
+                 # run after an answer; None turns that one off. reply_check(case_path, text) -> dict.
+                 # cite_check(case_path, text, stopped) -> dict, where stopped() says to send nothing more
+                 reply_check=replycheck.check, cite_check=replycheck.cites):
+        self._reply_check, self._cite_check = reply_check, cite_check
         self._engines, self._find_engines = {}, None
         if callable(engines):  # asked again each time, for an engine that comes and goes
             self._find_engines, engines = engines, ()
@@ -379,7 +400,7 @@ class Assistant:
                     if s.stop:
                         return
             self._emit(s, "ready", state="ready")
-            self._converse(s, bridge, agent_session)
+            self._converse(s, case_path, bridge, agent_session)
         except Exception as e:  # every way the agent can fail ends the session, and says so plainly
             reason = self._reason(s, e)
             if reason == "not_ready":
@@ -448,7 +469,7 @@ class Assistant:
             print(f"assistant {s.engine.id}: {type(error).__name__} inside Matter Kit", file=sys.stderr)
         return "failed" if starting else "protocol"
 
-    def _converse(self, s, bridge, agent_session):
+    def _converse(self, s, case_path, bridge, agent_session):
         """Answer questions until a stop is asked for. Raises when the agent cannot go on."""
         while True:
             with self._cond:
@@ -466,16 +487,22 @@ class Assistant:
             if cancelled:  # stopped before it was sent
                 self._emit(s, "done", state="ready", stop_reason="cancelled")
                 continue
-            self._answer(s, bridge, agent_session, question)
+            reply = self._answer(s, bridge, agent_session, question)
+            if reply is not None:
+                self._check_reply(s, case_path, reply)
 
     def _answer(self, s, bridge, agent_session, question):
+        """Pass one answer on. Returns its text when something is to check it, otherwise None."""
         repeated = False
+        reply, kept = [], 0  # no more is kept than is checked, and one over to show it was cut
         try:
             for event in bridge.prompt(agent_session, question):
                 kind = event["type"]
                 if kind == "done":
-                    self._emit(s, "done", state="ready", stop_reason=event["stop_reason"])
-                    return
+                    return self._done(s, event["stop_reason"], "".join(reply))
+                if kind == "text":
+                    reply.append(_clean(event.get("text"))[:replycheck.MAX_CHECKED + 1 - kept])
+                    kept += len(reply[-1])
                 with self._cond:
                     again, repeated = s.cancel and not repeated, repeated or s.cancel
                 if again:  # a cancel that arrived before the question was on its way was not heard
@@ -484,9 +511,66 @@ class Assistant:
         except agentbridge.AgentStalled as e:
             if e.killed:
                 raise
-            self._emit(s, "done", state="ready", stop_reason="stalled")
+            return self._done(s, "stalled", "".join(reply))
         except agentbridge.AgentRefused as e:
             self._emit(s, "failed", state="ready", message=e.message[:FAILED_KEEP])
+
+    def _done(self, s, stop_reason, reply):
+        """Say the answer ended, and which checks of it follow."""
+        follows = stop_reason != "cancelled" and bool(reply.strip())
+        checks = (("checking", self._reply_check), ("citing", self._cite_check))
+        more = {key: True for key, check in checks if follows and check is not None}
+        self._emit(s, "done", state="ready", stop_reason=stop_reason, **more)
+        return reply if more else None
+
+    def _check_reply(self, s, case_path, reply):
+        """The quotations, then the citations. Each is its own: one that breaks or takes too long
+        does not stop the other."""
+        if self._reply_check is not None:
+            self._run_aside(s, lambda left: self._reply_check(case_path, reply), CHECK_SECONDS,
+                            "checked", _CHECKED, "checking a reply")
+        if self._cite_check is not None:  # a lookup sends, so it is told when it has been left
+            self._run_aside(s, lambda left: self._cite_check(case_path, reply, left.is_set), CITE_SECONDS,
+                            "cited", _CITED, "looking up citations")
+
+    def _run_aside(self, s, check, seconds, kind, failed, doing):
+        """One event about one answer. A check reads documents or waits on a source, which can take a
+        while, so it runs aside: turning the assistant off does not wait for it, and after `seconds`
+        it is given up. Either way `left` is set, which is how a check that sends learns to send
+        nothing more. Nothing that goes wrong here ends the conversation, and the exception's own
+        words are not used: they can carry the reply or a path."""
+        with self._cond:
+            if s.stop:  # asked for during the check before this one
+                return
+        found, left = {}, threading.Event()
+
+        def run():
+            try:
+                found["result"] = dict(check(left))
+            except Exception as e:
+                found["error"] = type(e).__name__
+            with self._cond:
+                self._cond.notify_all()
+
+        aside = threading.Thread(target=run, name=f"assistant-{kind}", daemon=True)
+        aside.start()
+        give_up = time.monotonic() + seconds
+        with self._cond:
+            while aside.is_alive() and not s.stop and time.monotonic() < give_up:
+                self._cond.wait(min(_IDLE_CHECK, max(0.0, give_up - time.monotonic())))
+            late = aside.is_alive()
+            if late:
+                left.set()
+            if s.stop:
+                return
+            result = None if late else found.get("result")
+            if late:
+                print(f"assistant {s.engine.id}: {doing} took too long", file=sys.stderr)
+            elif result is None:
+                print(f"assistant {s.engine.id}: {found.get('error')} while {doing}", file=sys.stderr)
+            # only the event's own fields, so that what a check returns cannot pass for another event.
+            # _add, not _emit: the result's "state" is its own, not the conversation's
+            self._add(s, kind, **{key: (result or {}).get(key, default) for key, default in failed.items()})
 
     def _forward(self, s, kind, event):
         if kind == "thought":

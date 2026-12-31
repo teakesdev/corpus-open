@@ -1711,8 +1711,12 @@ async function viewPacket(panel, c) {
 // `asst` is the panel on screen, or null. A reply checks `asst === a` before it touches the page, so a late one
 // for another case or a closed panel draws nothing.
 let asst = null;
+const NOT_CHECKED = "Not checked against your documents.";
+const CHECKING = "Checking quotations against your documents…";
+const NOT_LOOKED_UP = "Citations were not looked up.";
+const LOOKING = "Looking up citations…";
 const END_WORDS = new Map([
-  ["end_turn", "Not checked against your documents."],
+  ["end_turn", NOT_CHECKED],
   ["cancelled", "You stopped this answer."],
   ["refusal", "The assistant declined to answer."],
   ["max_tokens", "The answer was cut short."],
@@ -1749,6 +1753,7 @@ function syncAssistant() {
 
 // Forget what was heard. Each new start numbers its news from 1.
 function forgetConversation(a) {
+  dropCheck(a);
   Object.assign(a, { n: 0, next: 0, state: null, ended: "", reply: null, thinking: null, tools: new Map() });
   clear(a.log);
 }
@@ -1839,7 +1844,7 @@ function chatParts(a, foot) {
     stopButton.hidden = a.state !== "answering";
   };
   a.buttons();
-  foot.append(el("p", { class: "hint", text: "Replies are not checked against your documents yet. Check every quote and citation yourself." }),
+  foot.append(el("p", { class: "hint", text: "Quotations are checked only when the answer names the document, and a citation that is found can still be wrong. Check every quote and citation yourself." }),
     el("form", { onsubmit: (e) => { e.preventDefault(); send(); } },
       el("label", { for: "assistant-question", text: "Ask about this case" }), box, err,
       el("div", { class: "row" }, askButton, stopButton)),
@@ -1915,14 +1920,128 @@ async function followAssistant(a, session) {
       drawAssistantEvent(a, event);
     }
     if (atEnd) a.log.scrollTop = a.log.scrollHeight;
-    if (!reply.session || reply.session.state === "ended") return assistantMode(a, "off");
+    if (!reply.session || reply.session.state === "ended") {
+      dropCheck(a);
+      return assistantMode(a, "off");
+    }
     heardState(a, reply.session);
   }
 }
 
+// An answer being checked keeps a block in the conversation with a place for each check that follows it.
+// a.pending holds the places not yet filled; a result fills its own however far down the conversation has
+// moved on by then.
+function noteLine(text, cls = "assistant-note") { return el("p", { class: cls, text }); }
+
+// No result can come any more.
+function dropCheck(a) {
+  a.pending?.quotes?.replaceChildren(noteLine(NOT_CHECKED));
+  a.pending?.cites?.replaceChildren(noteLine(NOT_LOOKED_UP));
+  a.pending = null;
+}
+
+// Puts one check's result ("quotes" or "cites") in the place kept for it, or at the end when there is none.
+function fillPlace(a, which, parts) {
+  let place = a.pending?.[which];
+  if (place) a.pending[which] = null;
+  else a.log.append(el("div", { class: "assistant-checked" }, place = el("div")));
+  if (a.pending && !a.pending.quotes && !a.pending.cites) a.pending = null;
+  place.replaceChildren(...parts);
+}
+
+const quotations = (n) => (n === 1 ? "1 quotation" : `${n} quotations`);
+
+function problemWords(i) {
+  if (!i.quote) return `${i.cite}: ${i.note}`;
+  if (i.verdict === "wrong page") return `“${i.quote}” (${i.cite}) is on ${i.found_on}, not the page given.`;
+  return `“${i.quote}” (${i.cite}) is not in that document.`;
+}
+
+// With no document named, the checker's note is a lawyer's shorthand, so it is said plainly here instead.
+const uncheckedWords = (i) => (i.cite
+  ? `“${i.quote}” (${i.cite}): ${i.note || "that document could not be read"}`
+  : `“${i.quote}”: the answer does not say which document it is from`);
+
+function checkedParts(found, citing) {
+  const parts = [];
+  const say = (text, cls) => parts.push(noteLine(text, cls));
+  const list = (items, words) => {
+    if (items.length) parts.push(el("ul", {}, items.map((i) => el("li", { text: words(i) }))));
+  };
+  const { state, exact, problems, unchecked, items, more, cut } = found;
+  if (state === "none") say("This answer quotes nothing from a named document, so nothing was checked.");
+  if (state === "ok") say(exact === 1 ? "Checked: 1 quotation matches your documents." : `Checked: all ${exact} quotations match your documents.`);
+  if (state === "problems") {  // no role="alert": the conversation is a live region already
+    say(`${quotations(problems)} ${problems === 1 ? "does" : "do"} not match your documents:`, "error");
+    list(items.filter((i) => i.verdict !== "can't check"), problemWords);
+  }
+  if (state === "problems" || state === "unchecked") {
+    if (unchecked > 0) say(`${quotations(unchecked)} could not be checked:`);
+    list(items.filter((i) => i.verdict === "can't check"), uncheckedWords);
+    if (exact > 0) say(exact === 1 ? "1 other quotation matches." : `${exact} other quotations match.`);
+  }
+  if (more > 0) say(`…and ${more} more.`);
+  if (cut) say("Only the first part of this answer was checked.");
+  if (state === "failed") say("The quotations in this answer could not be checked.");
+  if (!citing) say("Citations to cases and laws are not checked here.");
+  return parts;
+}
+
+const citationCount = (n) => (n === 1 ? "1 citation was" : `${n} citations were`);
+const requests = (n, source) => `${n === 1 ? "1 request" : `${n} requests`} to ${source}`;
+const aside = (i) => (i.case_file ? ` (${i.case_file})` : "");
+const flaggedWords = (i) => `${i.outcome} · ${i.cite}${i.detail ? `: ${i.detail}` : ""}${aside(i)}`;
+// what follows the citation itself; "not looked up" says nothing the heading has not
+const afterCite = (i) => `${i.detail && i.detail !== "not looked up" ? `: ${i.detail}` : ""}${aside(i)}`;
+
+// A source's address comes from the server, which keeps only CourtListener's and Corpus's. Here it is
+// followed only when it is a secure web address; anything else is left as the words of the citation.
+// (Any address that begins this way is read by a browser as a secure one, with or without slashes.)
+function secure(address) {
+  return typeof address === "string" && address.toLowerCase().startsWith("https:");
+}
+
+function foundCite(i) {
+  const cited = secure(i.url)
+    ? el("a", { href: i.url, target: "_blank", rel: "noopener noreferrer", text: i.cite })
+    : i.cite;
+  return el("li", {}, cited, afterCite(i));
+}
+
+function citedParts(found) {
+  const parts = [];
+  const say = (text, cls) => parts.push(noteLine(text, cls));
+  const { state, items, notes, sent, more, cut } = found;
+  const partly = "Only the first part of this answer was looked at.";
+  if (state === "none") {  // a long answer was read only so far, and may cite something after that
+    say(cut ? "The first part of this answer cites no cases or laws." : "This answer cites no cases or laws.");
+    if (cut) say(partly);
+  }
+  if (state === "failed") say("The citations in this answer could not be looked up.");
+  if (state === "none" || state === "failed") return parts;
+  const list = (group, row) => {
+    const rows = items.filter((i) => i.group === group);
+    if (rows.length) parts.push(el("ul", {}, rows.map(row)));
+  };
+  if (found.problems > 0) say(`${citationCount(found.problems)} flagged:`, "error");  // no role="alert", as above
+  list("problem", (i) => el("li", { text: flaggedWords(i) }));
+  if (found.unlooked > 0) say(`${citationCount(found.unlooked)} not looked up:`);
+  list("unlooked", (i) => el("li", { text: `${i.cite}${afterCite(i)}` }));
+  notes.forEach((note) => say(note));
+  if (found.found > 0) say(`${citationCount(found.found)} found:`);
+  list("found", foundCite);
+  if (more > 0) say(`…and ${more} more.`);
+  if (cut) say(partly);
+  const to = [["courtlistener", "CourtListener"], ["corpus", "Corpus"]]
+    .filter(([key]) => sent[key] > 0).map(([key, name]) => requests(sent[key], name));
+  if (to.length) say(`Sent the citations alone: ${to.join(" and ")}.`);
+  say("Found means a source holds something at that citation. It does not mean it says what this answer says, that it is still good law, or that a page number is right.");
+  return parts;
+}
+
 function drawAssistantEvent(a, event) {
-  const line = (text, cls = "assistant-note") => {
-    const p = el("p", { class: cls, text });
+  const line = (text, cls) => {
+    const p = noteLine(text, cls);
     a.log.append(p);
     return p;
   };
@@ -1961,11 +2080,25 @@ function drawAssistantEvent(a, event) {
     case "allowed":
       line(`Allowed once: ${event.title}.`);
       break;
-    case "done":
+    case "done": {
       notThinking();
       if (a.reply) a.reply.body.replaceChildren(renderMarkdown(a.reply.text));
       a.reply = null;
-      line(END_WORDS.get(event.stop_reason) || "The answer ended.");
+      const words = END_WORDS.get(event.stop_reason) || "The answer ended.";
+      if (!event.checking || words !== NOT_CHECKED) line(words);
+      if (event.checking || event.citing) {
+        dropCheck(a);
+        const place = (follows, waiting) => (follows ? el("div", {}, noteLine(waiting)) : null);
+        a.pending = { quotes: place(event.checking, CHECKING), cites: place(event.citing, LOOKING), citing: !!event.citing };
+        a.log.append(el("div", { class: "assistant-checked" }, a.pending.quotes, a.pending.cites));
+      }
+      break;
+    }
+    case "checked":
+      fillPlace(a, "quotes", checkedParts(event, a.pending?.citing));
+      break;
+    case "cited":
+      fillPlace(a, "cites", citedParts(event));
       break;
     case "failed":
       notThinking();
@@ -1973,6 +2106,7 @@ function drawAssistantEvent(a, event) {
       line(`The assistant could not answer: ${event.message}`, "error");
       break;
     case "ended":
+      dropCheck(a);
       notThinking();
       a.reply = null;
       a.ended = event.message;

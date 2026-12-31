@@ -29,6 +29,11 @@ def prompt(request_id, count):
     elif SCENARIO == "no_stop_reason":
         base.send({"id": request_id, "result": {}})
         return
+    elif SCENARIO == "say":  # whatever the test wrote down, in pieces that split words
+        with open(os.environ["FAKE_AGENT_SAY"], encoding="utf-8") as f:
+            words = f.read()
+        for start in range(0, len(words), 7):
+            base.chunk(words[start:start + 7])
     else:
         base.chunk("ok")
     base.finish(request_id)
