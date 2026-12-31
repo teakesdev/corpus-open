@@ -4,7 +4,7 @@
 // so the order requests finish in is the test's to choose.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { A, B, Ev, boot, byText, caseHash, fixtureHandler } from "./dom.mjs";
+import { A, B, Ev, boot, byText, caseHash, fixtureHandler, ok } from "./dom.mjs";
 
 // node identity without assert.equal, which would print both whole DOM trees when it fails
 const same = (a, b, msg) => assert.ok(a === b, msg);
@@ -426,4 +426,96 @@ test("the deadline list distinguishes the order's stated date from a later estim
     order: { stated_date: "2027-02-03" } };
   assert.equal(env.call("deadlineBasis", row), "Date stated on the order, not checked");
   assert.equal(env.call("deadlineBasis", { ...row, due_date: "2027-03-01" }), "Estimate, not checked");
+});
+
+test("Facts opens the issue map, links and unlinks a fact, and keeps the draft issue", async () => {
+  const issue = { id: "i_1", label: "Notice", gaps: 1, elements: [{ number: 1, label: "Served", links: [], gap: true }] };
+  const fact = { id: "a_1", status: "DOCUMENTED FACT", text: "A <letter> was sent", sources: [] };
+  const env = await boot({ handler: (req) => {
+    if (req.method === "GET" && req.path.endsWith("/issues")) return ok({ issues: [issue] });
+    if (req.method === "GET" && req.path.endsWith("/facts")) return ok({ facts: [fact] });
+    return fixtureHandler(req);
+  } });
+  await env.go(caseHash(A, "facts"));
+  await env.go(byText(env.main(), "a", "Issue map").getAttribute("href"));
+  assert.match(env.main().textContent, /Served.*Gap/);
+  env.document.getElementById("issue-label").value = "Delivery";
+  env.document.getElementById("issue-elements").value = " Sent \n\n Received ";
+  byText(env.main(), "button", "Link a fact").click();
+  env.main().querySelector("select").value = fact.id;
+  byText(env.main(), "button", "Save link").click();
+  await env.flush();
+  const post = env.only("POST", /\/issues$/);
+  const link = { action: "link", issue_id: issue.id, element: 1, fact_id: fact.id };
+  assert.deepEqual(post.json(), link);
+  issue.elements[0].links.push({ ...fact, sources: ["letter.txt@L1"], linked_by: "human:tester" });
+  issue.elements[0].gap = false;
+  issue.gaps = 0;
+  post.respond({ ok: true });
+  await env.flush();
+  assert.match(env.main().textContent, /Source linked.*A <letter> was sent.*letter.txt@L1/);
+  byText(env.main(), "button", "Unlink").click();
+  await env.flush();
+  const unlink = env.find("POST", /\/issues$/).at(-1);
+  assert.deepEqual(unlink.json(), { ...link, action: "unlink" });
+  unlink.respond({ ok: true });
+  await env.flush();
+  byText(env.main(), "button", "Add issue").click();
+  await env.flush();
+  const add = env.find("POST", /\/issues$/).at(-1);
+  assert.deepEqual(add.json(), { action: "add", label: "Delivery", elements: ["Sent", "Received"] });
+  await env.go(caseHash(B, "facts"));
+  const draft = fillFact(env, "Beta draft");
+  add.respond({ id: "i_2" });
+  await env.flush();
+  same(env.document.getElementById("fact-text"), draft, "the late reply must leave Beta alone");
+});
+
+// Opens the issue map with one linked fact. `issues` can be changed to stand for the server's current state.
+async function issueMap() {
+  const issues = [{ id: "i_1", label: "Notice", gaps: 0, elements: [{ number: 1, label: "Served", gap: false,
+    links: [{ id: "a_1", status: "DOCUMENTED FACT", text: "A letter was sent", sources: ["letter.txt"], linked_by: "human:tester" }] }] }];
+  const env = await boot({ handler: (req) => {
+    if (req.method === "GET" && req.path.endsWith("/issues")) return ok({ issues });
+    return fixtureHandler(req);
+  } });
+  await env.go(caseHash(A, "facts"));
+  await env.go(byText(env.main(), "a", "Issue map").getAttribute("href"));
+  return { env, issues };
+}
+
+test("an issue map change that fails after the user moved on names the case and leaves the page alone", async () => {
+  const { env } = await issueMap();
+  byText(env.main(), "button", "Unlink").click();
+  await env.flush();
+  await env.go(caseHash(B, "facts"));
+  const draft = fillFact(env, "Beta draft");
+  env.only("POST", /\/issues$/).respond({ error: "Could not save that." }, 500);
+  await env.flush();
+  same(env.document.getElementById("fact-text"), draft, "Beta's form was rebuilt by Alpha's failure");
+  assert.match(env.toast(), /Alpha v\. City/);
+  assert.match(env.toast(), /Could not save that\./);
+});
+
+test("a refused unlink redraws the current issue map and keeps the message", async () => {
+  const { env, issues } = await issueMap();
+  byText(env.main(), "button", "Unlink").click();
+  await env.flush();
+  Object.assign(issues[0], { gaps: 1 });
+  Object.assign(issues[0].elements[0], { gap: true, links: [] });
+  env.only("POST", /\/issues$/).respond({ error: "That fact is not linked to this element." }, 400);
+  await env.flush();
+  assert.doesNotMatch(env.main().textContent, /Unlink/, "the stale link is still shown");
+  assert.match(env.main().textContent, /Notice · 1 gap/);
+  assert.equal(env.main().querySelector(".error").textContent, "That fact is not linked to this element.");
+});
+
+test("an issue the store cannot read is marked, not shown as empty", async () => {
+  const env = await boot({ handler: (req) => (req.method === "GET" && req.path.endsWith("/issues")
+    ? ok({ issues: [{ id: "i_2", label: "Odd", elements: [], gaps: null, unreadable: "Cannot read issue i_2." }] })
+    : fixtureHandler(req)) });
+  await env.go(caseHash(A, "facts"));
+  await env.go(byText(env.main(), "a", "Issue map").getAttribute("href"));
+  assert.match(env.main().textContent, /Odd · Unreadable.*Cannot read issue i_2\./);
+  assert.doesNotMatch(env.main().textContent, /No elements defined/);
 });

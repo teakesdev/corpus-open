@@ -570,6 +570,33 @@ def h_passage(app, req, case):
                 "fact": src["text"], "status": src["status"]}
 
 
+def h_issues(app, req, case):
+    from . import issues
+    with _store(app, case) as (conn, pin):
+        try:
+            return {"issues": issues.map_(conn)}
+        except ValueError as e:
+            raise HttpError(400, str(e)) from None
+
+
+def h_issue_update(app, req, case):
+    from . import issues
+    body = req.json()
+    action = body.get("action")
+    if action not in ("add", "link", "unlink"):
+        raise HttpError(400, "Choose add, link or unlink.")
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            by = store.attribution(req.identity.author)
+            if action == "add":
+                return {"id": issues.add(conn, body.get("label"), body.get("elements"), by)}
+            issues.link(conn, body.get("issue_id"), body.get("element"), body.get("fact_id"), by,
+                        remove=action == "unlink")
+            return {"ok": True}
+        except ValueError as e:
+            raise HttpError(400, str(e)) from None
+
+
 def h_facts(app, req, case):
     with _store(app, case) as (conn, pin):
         return {"facts": facts.list_(conn)}
@@ -894,6 +921,8 @@ ROUTES = [
     ("GET", CASE + r"/deadlines", "read", h_deadlines),
     ("GET", CASE + r"/timeline", "read", h_timeline),
     ("GET", PASSAGE, "read", h_passage),
+    ("GET", CASE + r"/issues", "read", h_issues),
+    ("POST", CASE + r"/issues", "write", h_issue_update),
     ("GET", CASE + r"/facts", "read", h_facts),
     ("POST", CASE + r"/facts", "write", h_fact_add),
     ("GET", CASE + r"/amendments", "read", h_amendments),
