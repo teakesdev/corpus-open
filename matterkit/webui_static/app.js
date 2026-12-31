@@ -17,7 +17,7 @@ const TABS = [
 const LAYER_NAMES = { "30s": "30-second view", "3min": "3-minute view", "15min": "15-minute view" };
 
 let token = null;
-const state = { session: null, cases: [], caseId: null, tab: "overview", layer: "3min", factFilter: "all", amendFilter: "open", conductFilter: "active", conductGroup: false, witnessFilter: "open" };
+const state = { session: null, cases: [], caseId: null, tab: "overview", layer: "3min", factFilter: "all", amendFilter: "open", conductFilter: "active", conductGroup: false, witnessFilter: "open", assistantOpen: false };
 const $ = (id) => document.getElementById(id);
 
 class ApiError extends Error {
@@ -262,6 +262,7 @@ async function render() {
   const mine = ++viewGen;
   const alive = () => mine === viewGen;
   renderSidebar();
+  syncAssistant();
   const main = clear($("main"));
   if (!state.caseId) return renderHome(main);
   const c = currentCase();
@@ -273,7 +274,9 @@ async function render() {
   const parent = c.parent_id && state.cases.find((p) => p.id === c.parent_id);
   main.append(el("header", { class: "caption" },
     el("h1", { text: c.title }),
-    el("p", { text: parent ? `Subcase of ${parent.title}. Folder: ${c.rel}` : `Folder: ${c.rel}` })));
+    el("p", { text: parent ? `Subcase of ${parent.title}. Folder: ${c.rel}` : `Folder: ${c.rel}` }),
+    state.session.assistant && el("button", { class: "btn quiet", type: "button", id: "ask-assistant", text: "Ask the assistant",
+      "aria-expanded": String(state.assistantOpen), "aria-controls": "assistant", onclick: toggleAssistant })));
   main.append(el("nav", { class: "tabs", "aria-label": "Case sections" }, TABS.map(([t, name]) =>
     el("a", { href: caseHref(c.id, t), "aria-current": t === state.tab ? "page" : null, text: name }))));
   const banner = el("div");
@@ -1703,6 +1706,280 @@ async function viewPacket(panel, c) {
   await load(state.layer);
 }
 
+// --- the assistant panel: beside the case, outside <main>, so changing tabs leaves the conversation alone ---
+// Everything it says is untrusted: it goes on the page through el() text or renderMarkdown(), never as markup.
+// `asst` is the panel on screen, or null. A reply checks `asst === a` before it touches the page, so a late one
+// for another case or a closed panel draws nothing.
+let asst = null;
+const END_WORDS = new Map([
+  ["end_turn", "Not checked against your documents."],
+  ["cancelled", "You stopped this answer."],
+  ["refusal", "The assistant declined to answer."],
+  ["max_tokens", "The answer was cut short."],
+  ["max_turn_requests", "The answer was cut short."],
+  ["stalled", "The assistant went quiet, so this answer was stopped."],
+]);
+
+function toggleAssistant() {
+  state.assistantOpen = !state.assistantOpen;
+  syncAssistant();
+  const btn = $("ask-assistant");
+  if (btn) btn.setAttribute("aria-expanded", String(state.assistantOpen));
+  if (asst) asst.heading.focus(); else if (btn) btn.focus();
+}
+
+// Makes the panel match the route. The same case keeps the same panel; another case gets a new one.
+function syncAssistant() {
+  const c = state.session.assistant && state.assistantOpen ? currentCase() : null;
+  if (asst && c && asst.caseId === c.id) return;
+  asst = null;
+  const panel = clear($("assistant"));
+  panel.hidden = !c;
+  if (!c) { $("shell").classList.remove("with-assistant"); return; }
+  $("shell").classList.add("with-assistant");
+  const a = asst = { caseId: c.id, path: `/cases/${c.id}/assistant`, run: 0, mode: "", problem: "", engines: [], choice: null };
+  a.heading = el("h2", { id: "assistant-title", tabindex: "-1", text: "Assistant" });
+  a.log = el("div", { class: "assistant-log", role: "log", "aria-live": "polite", "aria-label": "Conversation" });
+  a.net = el("p", { class: "error", role: "alert" });
+  a.foot = el("div", { class: "assistant-foot" });
+  panel.append(el("div", { class: "assistant-head" }, a.heading,
+    el("button", { class: "btn quiet", type: "button", text: "Close", onclick: toggleAssistant })), a.log, a.net, a.foot);
+  loadAssistant(a);
+}
+
+// Forget what was heard. Each new start numbers its news from 1.
+function forgetConversation(a) {
+  Object.assign(a, { n: 0, next: 0, state: null, ended: "", reply: null, thinking: null, tools: new Map() });
+  clear(a.log);
+}
+
+// Draws one of the states. The parts under the conversation are rebuilt only when the state changes,
+// so what is typed in the box stays.
+function assistantMode(a, mode) {
+  if (a.mode === mode) return;
+  const hadFocus = document.activeElement?.closest?.(".assistant-foot");
+  a.mode = mode;
+  $("assistant").setAttribute("data-mode", mode);  // for the layout: an empty conversation takes no room until one starts
+  const foot = clear(a.foot);
+  if (mode === "loading") foot.append(el("p", { class: "muted", role: "status", text: "Loading…" }));
+  else if (mode === "starting") foot.append(el("p", { class: "muted", role: "status", text: "Starting the assistant…" }));
+  else if (mode === "chat") chatParts(a, foot);
+  else offParts(a, foot);
+  if (hadFocus) a.heading.focus();
+}
+
+function offParts(a, foot) {
+  if (a.ended) foot.append(el("p", { class: "error", role: "alert", text: a.ended }));
+  const err = el("p", { class: "error", role: "alert", text: a.problem });
+  a.problem = "";
+  if (!a.engines.length) { foot.append(err, el("p", { text: "No assistant is set up on this computer." })); return; }
+  let chosen = a.engines.find((e) => e.id === a.choice) || a.engines[0];
+  const notice = el("p", { id: "assistant-notice", text: chosen.notice });
+  const startButton = el("button", { class: "btn", type: "button", text: "Start", "aria-describedby": "assistant-notice",
+    onclick: async () => {
+      startButton.disabled = true;
+      err.textContent = "";
+      try {
+        const { session } = await api("POST", `${a.path}/start`, { engine: chosen.id, agreed: chosen.notice_id });
+        if (asst !== a) return;
+        forgetConversation(a);
+        followAssistant(a, session);
+      } catch (ex) {
+        if (asst !== a) return;
+        // the notice may have changed, or it may already be running: read the panel again, keeping the reason
+        if (ex.status === 409) return loadAssistant(a, ex.message);
+        err.textContent = ex.message;
+        startButton.disabled = false;
+      }
+    } });
+  if (a.engines.length > 1) {
+    foot.append(el("fieldset", {}, el("legend", { text: "Which assistant?" }), a.engines.map((e) =>
+      el("label", { class: "choice" }, el("input", { type: "radio", name: "assistant-engine", value: e.id, checked: e === chosen,
+        onchange: () => { chosen = e; a.choice = e.id; notice.textContent = e.notice; } }), el("span", { text: e.name })))));
+  }
+  foot.append(notice, err, startButton);
+}
+
+function chatParts(a, foot) {
+  const box = el("textarea", { id: "assistant-question" });
+  const err = el("p", { class: "error", role: "alert" });
+  const askButton = el("button", { class: "btn", type: "submit", text: "Ask" });
+  let sending = false;
+  // posts and shows what went wrong beside the box; true when the server took it
+  const post = async (what, body) => {
+    err.textContent = "";
+    try {
+      const reply = await api("POST", `${a.path}/${what}`, body);
+      if (asst !== a) return false;
+      heardState(a, reply.session);
+      return true;
+    } catch (ex) {
+      if (asst === a) err.textContent = ex.message;
+      return false;
+    }
+  };
+  const send = async () => {
+    const text = box.value;
+    if (sending || a.state !== "ready" || !text.trim()) return;
+    sending = true;
+    a.buttons();
+    const taken = await post("ask", { text });
+    sending = false;
+    if (taken && box.value === text) box.value = "";
+    if (asst === a) a.buttons();
+  };
+  const stopButton = el("button", { class: "btn quiet", type: "button", text: "Stop this answer", onclick: () => post("cancel", {}) });
+  box.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    send();
+  });
+  a.buttons = () => {
+    askButton.disabled = sending || a.state !== "ready";
+    stopButton.hidden = a.state !== "answering";
+  };
+  a.buttons();
+  foot.append(el("p", { class: "hint", text: "Replies are not checked against your documents yet. Check every quote and citation yourself." }),
+    el("form", { onsubmit: (e) => { e.preventDefault(); send(); } },
+      el("label", { for: "assistant-question", text: "Ask about this case" }), box, err,
+      el("div", { class: "row" }, askButton, stopButton)),
+    el("button", { class: "btn quiet", type: "button", text: "Turn the assistant off", onclick: () => post("stop", {}) }));
+}
+
+// Takes the server's word for the state, unless the word is older than one already heard.
+// An ending is left to the news loop, which brings the reason with it.
+function heardState(a, session) {
+  if (!session || session.state === "ended" || session.next < a.next) return;
+  a.next = session.next;
+  a.state = session.state;
+  assistantMode(a, session.state === "starting" ? "starting" : "chat");
+  if (a.mode === "chat") a.buttons();
+}
+
+// A read that is tried again while the panel stays open and the server can't be reached: 2, 4, 8, then 10 seconds.
+// Returns null when the panel or this run of it is gone, or when the server refuses.
+async function assistantRead(a, run, path) {
+  let wait = 2;
+  let url = path();
+  while (asst === a && a.run === run) {
+    try {
+      const reply = await api("GET", url);
+      if (asst !== a || a.run !== run) return null;
+      a.net.textContent = "";
+      return reply;
+    } catch (ex) {
+      if (asst !== a || a.run !== run) return null;
+      a.net.textContent = ex.message;
+      if (ex.status !== 0) return null;
+      await new Promise((done) => setTimeout(done, wait * 1000));
+      wait = Math.min(wait * 2, 10);
+      url = path(true);
+    }
+  }
+  return null;
+}
+
+async function loadAssistant(a, problem = "") {
+  const run = ++a.run;
+  a.problem = problem;
+  forgetConversation(a);
+  a.net.textContent = "";
+  assistantMode(a, "loading");
+  const reply = await assistantRead(a, run, () => a.path);
+  if (!reply) return;
+  a.engines = reply.engines;
+  if (!reply.session) return assistantMode(a, "off");
+  followAssistant(a, reply.session);
+}
+
+// Reads the news from the beginning, then keeps asking for more until it has ended or the panel is gone.
+async function followAssistant(a, session) {
+  const run = ++a.run;
+  if (session.state === "ended") assistantMode(a, "loading");
+  else heardState(a, session);
+  let wait = 0;
+  while (true) {
+    const reply = await assistantRead(a, run, (retry) => `${a.path}/events?after=${a.n}&wait=${retry ? 0 : wait}`);
+    if (!reply) return;
+    wait = 20;
+    if (reply.session && reply.session.next < a.n) {  // numbered afresh: it was started again somewhere else
+      forgetConversation(a);
+      wait = 0;
+      continue;
+    }
+    // follow the conversation down only if the reader was already at the bottom of it
+    const atEnd = !(a.log.scrollHeight - a.log.scrollTop - a.log.clientHeight > 40);
+    for (const event of reply.events) {
+      if (event.n <= a.n) continue;
+      a.n = event.n;
+      drawAssistantEvent(a, event);
+    }
+    if (atEnd) a.log.scrollTop = a.log.scrollHeight;
+    if (!reply.session || reply.session.state === "ended") return assistantMode(a, "off");
+    heardState(a, reply.session);
+  }
+}
+
+function drawAssistantEvent(a, event) {
+  const line = (text, cls = "assistant-note") => {
+    const p = el("p", { class: cls, text });
+    a.log.append(p);
+    return p;
+  };
+  const notThinking = () => { a.thinking?.remove(); a.thinking = null; };
+  const block = (who, body) => a.log.append(el("div", { class: "assistant-msg" }, el("h3", { text: who }), body));
+  switch (event.type) {
+    case "user":
+      a.reply = null;
+      a.tools.clear();
+      block("You", el("p", { class: "assistant-plain", text: event.text }));
+      break;
+    case "text":
+      notThinking();
+      if (!a.reply) {
+        a.reply = { text: "", body: el("div", {}, el("p", { class: "assistant-plain" })) };
+        block("Assistant", a.reply.body);
+      }
+      a.reply.text += event.text;
+      a.reply.body.querySelector("p").textContent = a.reply.text;
+      break;
+    case "thinking":
+      if (!a.thinking) a.thinking = line("Thinking…");
+      break;
+    case "tool_call":
+    case "tool_update": {
+      let tool = a.tools.get(event.id);
+      if (!tool) a.tools.set(event.id, tool = { line: line(""), title: "" });
+      tool.title = event.title || tool.title;
+      const end = event.status === "completed" ? " (done)" : event.status === "failed" ? " (failed)" : "";
+      tool.line.textContent = `Used a tool: ${tool.title}${end}`;
+      break;
+    }
+    case "refused":
+      line(`The assistant asked to do something Matter Kit does not allow (${event.what === "method" ? event.method : event.title}). It was refused.`);
+      break;
+    case "allowed":
+      line(`Allowed once: ${event.title}.`);
+      break;
+    case "done":
+      notThinking();
+      if (a.reply) a.reply.body.replaceChildren(renderMarkdown(a.reply.text));
+      a.reply = null;
+      line(END_WORDS.get(event.stop_reason) || "The answer ended.");
+      break;
+    case "failed":
+      notThinking();
+      a.reply = null;
+      line(`The assistant could not answer: ${event.message}`, "error");
+      break;
+    case "ended":
+      notThinking();
+      a.reply = null;
+      a.ended = event.message;
+      break;
+  }
+}
+
 // --- start ---
 function noToken(msg) {
   document.body.replaceChildren(el("div", { class: "center" },
@@ -1727,6 +2004,10 @@ async function boot() {
   } catch (ex) {
     if (ex.status === 403) storage((s) => s.removeItem(TOKEN_KEY));
     return noToken(ex.status === 403 ? "This link is from an earlier session. Use the link printed in the terminal the last time Matter Kit started." : ex.message);
+  }
+  // The sidebar promises what leaves this computer. With an assistant available, that includes what it is asked.
+  if (state.session.assistant) {
+    $("disclaimer").textContent = "Not legal advice. Matter Kit organizes your case. It doesn't file anything, and sends nothing unless you turn on case law lookups or start the assistant.";
   }
   $("skip").addEventListener("click", (e) => { e.preventDefault(); $("main").focus(); });
   window.addEventListener("hashchange", route);

@@ -181,7 +181,8 @@ export async function boot({ handler = fixtureHandler, hash = "#t=synthetic-toke
   const store = new Map();
 
   const doc = { activeElement: null };
-  const env = { document: doc, requests, downloads, clipboard, timers, clipboardFails: false };
+  const delays = [];  // the milliseconds each setTimeout asked for, in order
+  const env = { document: doc, requests, downloads, clipboard, timers, delays, clipboardFails: false };
   doc.env = env;
   doc.createElement = (tag) => new Element(tag, doc);
   doc.createTextNode = (s) => new Text(s);
@@ -228,7 +229,7 @@ export async function boot({ handler = fixtureHandler, hash = "#t=synthetic-toke
   const sandbox = {
     document: doc, location, history, fetch, Blob, URL: URLish, Node, console,
     navigator: { clipboard: { writeText: (t) => (env.clipboardFails ? Promise.reject(new Error("denied")) : (clipboard.push(t), Promise.resolve())) } },
-    setTimeout: (fn) => { timers.set(++nextTimer, fn); return nextTimer; },
+    setTimeout: (fn, ms) => { delays.push(ms); timers.set(++nextTimer, fn); return nextTimer; },
     clearTimeout: (id) => { timers.delete(id); },
   };
   sandbox.window = {

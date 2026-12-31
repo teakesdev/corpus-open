@@ -1,0 +1,698 @@
+"""The assistant panel's server half: matterkit.assistant and its six routes in matterkit.webui.
+
+A person asks an AI agent about the open case. These tests drive the real app over HTTP against
+the scripted fake agents in tests/fixtures. Most of them are about what must not happen: nothing
+starting before the notice is accepted, the agent getting the case folder as its own, its stderr
+or its thoughts reaching the page, one case's conversation showing under another. Invented data only.
+Run: python3 -m unittest tests.test_webui_assistant
+"""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from webui_helpers import KIT, OPERATOR, ServerCase, webui  # noqa: E402
+from matterkit import assistant  # noqa: E402
+
+FAKE = os.path.join(KIT, "tests", "fixtures", "fake_acp_agent.py")
+PANEL_FAKE = os.path.join(KIT, "tests", "fixtures", "fake_acp_agent_panel.py")
+ALPHA, BETA, SUB = "Alpha v. City", "Beta Matter", "Alpha v. City/Subcases/Related-Claim"
+PROVIDER = "the Acme Widgets test provider"
+SCENARIOS = ("stream", "permission", "crash", "stall_ignore", "stall_honour", "wait_cancel", "chatty_stderr",
+             "plain", "refuse_session", "wrong_version", "no_init",
+             "unsupported")
+PANEL_SCENARIOS = ("refuse_prompt", "surrogate", "thoughts", "idle_exit", "no_stop_reason")
+
+
+def eid(scenario):
+    return scenario.replace("_", "-")
+
+
+class Base(ServerCase):
+    bridge_options = {"stall_timeout": 10.0, "request_timeout": 10.0, "cancel_grace": 2.0}
+    max_sessions = 4
+
+    def setUp(self):
+        super().setUp()
+        self.made = []  # scratch folders the server made
+        real = tempfile.mkdtemp
+
+        def record(*args, **kwargs):
+            path = real(*args, **kwargs)
+            if os.path.basename(path).startswith("matterkit-assistant-"):
+                self.made.append(path)
+            return path
+
+        patcher = mock.patch.object(tempfile, "mkdtemp", record)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.logs = {}
+        engines = [self.engine(s, FAKE) for s in SCENARIOS] + [self.engine(s, PANEL_FAKE) for s in PANEL_SCENARIOS]
+        engines.append(assistant.Engine("missing", "Missing Agent", PROVIDER, ("/nonexistent/acme-agent",)))
+        self.app.assistant = assistant.Assistant(engines, bridge_options=dict(self.bridge_options),
+                                                 max_sessions=self.max_sessions)
+
+    def tearDown(self):
+        try:
+            self.app.assistant.close()
+            self.assertEqual(self.app.assistant.live(), 0)
+            self.assertEqual([p for p in self.made if os.path.exists(p)], [])
+        finally:
+            super().tearDown()
+
+    def engine(self, scenario, fake):
+        folder = os.path.join(self.tmp, "agent-" + scenario)
+        os.makedirs(folder)
+        self.logs[scenario] = os.path.join(folder, "received.jsonl")
+        return assistant.Engine(eid(scenario), "Fake " + scenario, PROVIDER,
+                                (sys.executable, "-u", fake, scenario, self.logs[scenario]))
+
+    def received(self, scenario):
+        if not os.path.exists(self.logs[scenario]):
+            return []
+        with open(self.logs[scenario], encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+
+    # -- HTTP --
+    def url_for(self, sub="", case=ALPHA):
+        return self.case_path(case, "/assistant" + sub)
+
+    def info(self, case=ALPHA):
+        status, _, data = self.api("GET", self.url_for(case=case))
+        self.assertEqual(status, 200, data)
+        return data
+
+    def state(self, case=ALPHA):
+        session = self.info(case)["session"]
+        return session and session["state"]
+
+    def notice_id(self, engine):
+        return next(e["notice_id"] for e in self.info()["engines"] if e["id"] == engine)
+
+    def post(self, sub, body=None, case=ALPHA, want=200):
+        status, _, data = self.api("POST", self.url_for(sub, case), {} if body is None else body)
+        self.assertEqual(status, want, data)
+        return data
+
+    def start(self, scenario, case=ALPHA, want=200):
+        engine = eid(scenario)
+        return self.post("/start", {"engine": engine, "agreed": self.notice_id(engine)}, case, want)
+
+    def events(self, after=0, wait=0, case=ALPHA):
+        status, _, data = self.api("GET", self.url_for(f"/events?after={after}&wait={wait}", case))
+        self.assertEqual(status, 200, data)
+        return data
+
+    def until(self, kind, after=0, case=ALPHA, timeout=20):
+        """Every event above `after`, through the first of type `kind`."""
+        seen, deadline = [], time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            data = self.events(after, 2, case)
+            for event in data["events"]:
+                seen.append(event)
+                after = event["n"]
+                if event["type"] == kind:
+                    return seen
+        self.fail(f"no {kind!r} event; saw {seen}")
+
+    def ready(self, scenario, case=ALPHA):
+        self.start(scenario, case)
+        return self.until("ready", case=case)
+
+    def ask(self, text="What does the Acme Widgets memo say?", case=ALPHA, want=200):
+        return self.post("/ask", {"text": text}, case, want)
+
+    def key(self, case=ALPHA):
+        """The conversation's key as the app makes it."""
+        st = os.stat(self.alpha if case == ALPHA else self.beta)
+        return OPERATOR, self.ids[case], st.st_dev, st.st_ino
+
+    def assert_nothing_started(self):
+        self.assertEqual(self.app.assistant.live(), 0)
+        self.assertEqual(self.made, [])
+        self.assertEqual([s for s, p in self.logs.items() if os.path.exists(p)], [])
+        self.assertIsNone(self.info()["session"])
+
+
+class TestConsent(Base):
+    def test_reading_the_panel_starts_nothing(self):
+        self.info()
+        self.events()
+        self.post("/cancel")
+        self.post("/stop")
+        self.assert_nothing_started()
+
+    def test_start_needs_the_right_notice(self):
+        right = self.notice_id("plain")
+        for body, want in (({"engine": "plain"}, 400), ({"engine": "plain", "agreed": 5}, 400),
+                           ({"engine": "plain", "agreed": None}, 400), ({"engine": "plain", "agreed": True}, 400),
+                           ({"engine": "plain", "agreed": "0" * 16}, 409), ({"engine": "plain", "agreed": ""}, 409),
+                           ({"engine": "plain", "agreed": self.notice_id("stream")}, 409),
+                           ({"engine": "nobody", "agreed": right}, 400), ({"engine": ["plain"], "agreed": right}, 400),
+                           ({"agreed": right}, 400)):
+            with self.subTest(body=body):
+                self.post("/start", body, want=want)
+                self.assert_nothing_started()
+
+    def test_the_notice_names_who_gets_the_text(self):
+        engines = self.info()["engines"]
+        self.assertEqual([e["id"] for e in engines][:2], ["stream", "permission"])  # the order given
+        for e in engines:
+            self.assertEqual(set(e), {"id", "name", "provider", "notice", "notice_id"})
+            self.assertIn(e["name"], e["notice"])
+            self.assertIn(e["provider"], e["notice"])
+            self.assertEqual(e["notice_id"], hashlib.sha256(e["notice"].encode("utf-8")).hexdigest()[:16])
+
+    def test_the_notice_is_the_agreed_words(self):
+        e = assistant.Engine("hermes", "Hermes", "Acme AI", ("hermes", "acp"))
+        self.assertEqual(e.notice(), (
+            "The assistant is a separate AI program on this computer: Hermes. When you ask it something, your "
+            "question and whatever it reads from this case to answer are sent to Acme AI. That program may also "
+            "keep its own record of the conversation on this computer. Nothing has been sent yet, and nothing is "
+            "sent until you choose Start. Its replies are not checked against your documents yet, so check every "
+            "quote and citation yourself. It is not a lawyer, and this is not legal advice."))
+
+    def test_an_engine_is_checked_when_made(self):
+        for bad in (("Bad Id", ("x",)), ("a" * 33, ("x",)), ("ok", "a command line"), ("ok", ["x"]), ("ok", ())):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                assistant.Engine(bad[0], "N", "P", bad[1])
+
+
+class TestConversation(Base):
+    def test_ask_and_be_answered_twice(self):
+        answer = self.start("stream")
+        self.assertEqual((answer["session"]["engine"], answer["session"]["state"]), ("stream", "starting"))
+        self.assertEqual(self.until("ready"), [{"n": 1, "type": "ready"}])
+        self.assertEqual(self.state(), "ready")
+        self.assertEqual(self.ask("First?")["session"]["state"], "answering")
+        first = self.until("done", after=1)
+        self.assertEqual(first[0], {"n": 2, "type": "user", "text": "First?"})
+        self.assertEqual("".join(e["text"] for e in first if e["type"] == "text"), "Acme Widgets.")
+        self.assertEqual([e["type"] for e in first],
+                         ["user", "text", "text", "thinking", "tool_call", "tool_update", "text", "done"])
+        self.assertEqual(first[4], {"n": 6, "type": "tool_call", "id": "call-1", "title": "Search the record",
+                                    "kind": "search", "status": "pending"})
+        self.assertEqual(first[5], {"n": 7, "type": "tool_update", "id": "call-1", "title": None,
+                                    "status": "completed"})
+        self.assertEqual(first[-1]["stop_reason"], "end_turn")
+        self.assertEqual([e["n"] for e in first], list(range(2, 2 + len(first))))
+        self.assertEqual(self.info()["session"], {"engine": "stream", "state": "ready", "next": first[-1]["n"]})
+        self.ask("Second?")
+        second = self.until("done", after=first[-1]["n"])
+        self.assertEqual(second[0]["text"], "Second?")
+        self.assertEqual(len([m for m in self.received("stream") if m.get("method") == "session/new"]), 1)
+
+    def test_thoughts_are_never_forwarded(self):
+        self.ready("thoughts")
+        self.ask()
+        got = self.until("done", after=1)
+        self.assertEqual([e["type"] for e in got], ["user", "thinking", "text", "thinking", "done"])
+        self.assertEqual(got[1], {"n": 3, "type": "thinking"})
+        self.assertNotIn("private musing", json.dumps(self.events()))
+
+    def test_text_that_cannot_be_encoded_does_not_break_the_replies(self):
+        self.ready("surrogate")
+        self.ask("half \ud800 a character")
+        got = self.until("done", after=1)
+        self.assertIn("bad ? text", [e.get("text") for e in got])
+
+    def test_a_refused_answer_leaves_it_running(self):
+        self.ready("refuse_prompt")
+        self.ask()
+        got = self.until("failed", after=1)
+        self.assertEqual(got[-1]["message"], ("Acme refused " + "x" * 1000)[:300])
+        self.assertEqual(self.state(), "ready")
+        self.ask()
+        self.until("done", after=got[-1]["n"])
+
+    def test_an_answer_with_no_stop_reason_ends_it(self):
+        self.ready("no_stop_reason")
+        self.ask()
+        last = self.until("ended", after=1)[-1]
+        self.assertEqual((last["reason"], last["message"]), ("protocol",
+                         "The assistant answered in a way Matter Kit does not understand, so it was shut down."))
+        self.assertEqual(self.state(), "ended")
+
+class TestWhatTheAgentIsGiven(Base):
+    def test_a_scratch_folder_and_one_server_for_the_case(self):
+        self.ready("plain")
+        new, = [m for m in self.received("plain") if m.get("method") == "session/new"]
+        cwd = os.path.realpath(new["params"]["cwd"])
+        self.assertEqual([os.path.realpath(p) for p in self.made], [cwd])
+        self.assertFalse((cwd + os.sep).startswith(os.path.realpath(self.ws) + os.sep))
+        self.assertEqual(os.listdir(cwd), [])
+        server, = new["params"]["mcpServers"]
+        self.assertEqual(server["name"], "corpus")
+        self.assertEqual(server["command"], sys.executable)
+        self.assertEqual(server["args"], [os.path.join(KIT, "matter-mcp.py")])
+        env = {e["name"]: e["value"] for e in server["env"]}
+        self.assertEqual(set(env), {"MATTER_DIR"})
+        self.assertEqual(os.path.realpath(env["MATTER_DIR"]), os.path.realpath(self.alpha))
+        self.post("/stop")
+        self.assertFalse(os.path.exists(cwd))
+
+    def test_a_permission_request_is_refused(self):
+        self.ready("permission")
+        self.ask()
+        got = self.until("done", after=1)
+        refused, = [e for e in got if e["type"] == "refused"]
+        self.assertEqual((refused["what"], refused["kind"], refused["id"]), ("permission", "execute", "call-1"))
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.logs["permission"]), "canary")))
+
+    def test_what_the_agent_may_not_ask_for_is_reported(self):
+        self.ready("unsupported")
+        self.ask()
+        got = self.until("done", after=1)
+        self.assertEqual([(e["what"], e["method"]) for e in got if e["type"] == "refused"],
+                         [("method", "fs/write_text_file"), ("method", "terminal/create")])
+
+    def test_the_engines_own_policy_decides(self):
+        log = self.logs["permission"]
+        engine = assistant.Engine("yes", "Yes", PROVIDER, (sys.executable, "-u", FAKE, "permission", log),
+                                  permission_policy=lambda request: True)
+        self.app.assistant = assistant.Assistant([engine])
+        self.post("/start", {"engine": "yes", "agreed": engine.notice_id()})
+        self.until("ready")
+        self.ask()
+        allowed, = [e for e in self.until("done", after=1) if e["type"] == "allowed"]
+        self.assertEqual((allowed["kind"], allowed["id"]), ("execute", "call-1"))
+        self.assertTrue(os.path.exists(os.path.join(os.path.dirname(log), "canary")))
+
+
+class TestEndings(Base):
+    bridge_options = {"stall_timeout": 1.0, "request_timeout": 10.0, "cancel_grace": 0.5}
+
+    def assert_ended(self, events, reason, message):
+        self.assertEqual({k: events[-1][k] for k in ("type", "reason", "message")},
+                         {"type": "ended", "reason": reason, "message": message})
+        self.assertEqual(self.state(), "ended")
+        self.assertEqual(self.app.assistant.live(), 0)
+        self.assertEqual([p for p in self.made if os.path.exists(p)], [])
+
+    def test_a_crash_mid_answer_and_a_fresh_start(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.ready("crash")
+            self.ask()
+            got = self.until("ended", after=1)
+        self.assert_ended(got, "exited", "The assistant stopped unexpectedly.")
+        self.assertIn("partial", [e.get("text") for e in got])
+        self.assertIn("crash", err.getvalue())
+        self.assertIn("3", err.getvalue())
+        self.assertNotIn("boom", err.getvalue())
+        self.assertEqual(len(err.getvalue().strip().splitlines()), 1)
+        self.assertNotIn("boom", json.dumps([self.events(), self.info()]))
+        status, _, _ = self.api("GET", self.case_path(ALPHA, "/status"))
+        self.assertEqual(status, 200)
+        self.ask(want=409)
+        self.ready("plain")  # the same case again
+        self.ask()
+        self.until("done", after=1)
+
+    def test_debug_prints_the_tail_to_the_terminal_only(self):
+        with mock.patch.dict(os.environ, {"MATTERKIT_ASSISTANT_DEBUG": "1"}), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.ready("crash")
+            self.ask()
+            self.until("ended", after=1)
+        self.assertIn("boom", err.getvalue())
+        self.assertNotIn("boom", json.dumps(self.events()))
+
+    def test_chatty_stderr_stays_off_the_page(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.ready("chatty_stderr")
+            self.ask()
+            self.until("done", after=1)
+        replies = json.dumps([self.events(), self.info()])
+        for text in ("noise", "last words"):
+            self.assertNotIn(text, replies)
+            self.assertNotIn(text, err.getvalue())
+
+    def test_a_crash_while_waiting_for_a_question_is_noticed(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.ready("idle_exit")
+            got = self.until("ended", after=1)
+        self.assert_ended(got, "exited", "The assistant stopped unexpectedly.")
+        self.assertIn("4", err.getvalue())
+        self.assertNotIn("idle boom", err.getvalue())
+
+    def test_a_hung_agent_is_shut_down(self):
+        self.ready("stall_ignore")
+        self.ask()
+        self.assert_ended(self.until("ended", after=1), "stalled",
+                          "The assistant stopped responding, so it was shut down.")
+
+    def test_a_silent_agent_that_stops_when_told_stays(self):
+        self.ready("stall_honour")
+        self.ask()
+        got = self.until("done", after=1)
+        self.assertEqual(got[-1]["stop_reason"], "stalled")
+        self.assertEqual(self.state(), "ready")
+        self.ask()
+        self.assertIn("back again", [e.get("text") for e in self.until("done", after=got[-1]["n"])])
+
+    def test_a_missing_command(self):
+        self.start("missing")
+        self.assert_ended(self.until("ended"), "failed",
+                          "The assistant could not be started. Is Missing Agent installed on this computer?")
+
+    def test_a_missing_case_server_script(self):
+        with mock.patch.object(assistant, "MCP_SCRIPT", os.path.join(self.tmp, "no-such.py")):
+            self.start("plain")
+            got = self.until("ended")
+        self.assert_ended(got, "failed",
+                          "The assistant could not be started. Is Fake plain installed on this computer?")
+        self.assertEqual(self.received("plain"), [])
+
+    def test_an_agent_that_does_not_fit(self):
+        message = "The assistant answered in a way Matter Kit does not understand, so it was shut down."
+        for scenario in ("wrong_version", "refuse_session"):
+            with self.subTest(scenario=scenario):
+                self.start(scenario)
+                got = self.until("ended")
+                self.assert_ended(got, "protocol", message)
+                self.assertNotIn("no sessions for Acme", json.dumps(got))
+
+
+class TestStopping(Base):
+    def test_stop_this_answer(self):
+        self.ready("wait_cancel")
+        self.ask()
+        got = self.until("text", after=1)
+        self.assertEqual(self.state(), "answering")
+        self.post("/cancel")
+        done = self.until("done", after=got[-1]["n"])[-1]
+        self.assertEqual(done["stop_reason"], "cancelled")
+        self.assertEqual(self.state(), "ready")
+        self.ask()
+        self.assertIn("back again", [e.get("text") for e in self.until("done", after=done["n"])])
+
+    def test_stop_this_answer_at_once(self):
+        self.ready("wait_cancel")
+        self.ask()
+        self.post("/cancel")
+        self.assertEqual(self.until("done", after=1)[-1]["stop_reason"], "cancelled")
+        self.assertEqual(self.state(), "ready")
+
+    def test_cancel_when_nothing_is_being_answered(self):
+        self.assertIsNone(self.post("/cancel")["session"])
+        self.ready("plain")
+        self.assertEqual(self.post("/cancel")["session"]["state"], "ready")
+        self.assertNotIn("session/cancel", [m.get("method") for m in self.received("plain")])
+
+    def assert_turned_off(self, after):
+        got = self.until("ended", after=after)
+        self.assertEqual((got[-1]["reason"], got[-1]["message"]), ("stopped", "The assistant was turned off."))
+        self.assertEqual(self.app.assistant.live(), 0)
+        self.assertEqual([p for p in self.made if os.path.exists(p)], [])
+        self.assertEqual(self.events(got[-1]["n"])["events"], [])
+
+    def test_turn_it_off_while_idle_wakes_a_waiting_poll(self):
+        self.ready("plain")
+        result = {}
+        waiter = threading.Thread(target=lambda: result.update(self.events(1, 20)))
+        waiter.start()
+        time.sleep(0.3)
+        began = time.monotonic()
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.post("/stop")["session"]["state"], "ended")
+        waiter.join(10)
+        self.assertLess(time.monotonic() - began, 8)
+        self.assertEqual([e.get("reason") for e in result["events"]], ["stopped"])
+        self.assertEqual(err.getvalue(), "")
+        self.assert_turned_off(1)
+
+    def test_turn_it_off_during_an_answer(self):
+        self.ready("wait_cancel")
+        self.ask()
+        self.until("text", after=1)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.post("/stop")["session"]["state"], "ended")
+        self.assertEqual(err.getvalue(), "")
+        self.assert_turned_off(1)
+        self.assertEqual(self.post("/stop")["session"]["state"], "ended")  # twice is fine
+
+    def test_turning_it_off_asks_the_answer_to_stop_first(self):
+        # An agent can be only a window onto a program that keeps working after the window shuts
+        # (Hermes is), so a running answer is asked to stop before the agent is shut down.
+        self.ready("wait_cancel")
+        self.ask()
+        self.until("text", after=1)
+        self.post("/stop")
+        self.assertIn("session/cancel", [m.get("method") for m in self.received("wait_cancel")])
+        ends = [(e["type"], e.get("stop_reason") or e.get("reason")) for e in self.events()["events"]][-2:]
+        self.assertEqual(ends, [("done", "cancelled"), ("ended", "stopped")])
+        self.assertEqual(self.app.assistant.live(), 0)
+
+    def test_closing_asks_the_answer_to_stop_first(self):
+        self.ready("wait_cancel")
+        self.ask()
+        self.until("text", after=1)
+        self.app.assistant.close()
+        self.assertIn("session/cancel", [m.get("method") for m in self.received("wait_cancel")])
+        self.assertEqual(self.events()["events"][-1]["reason"], "stopped")
+
+    def test_turning_off_an_agent_that_will_not_stop_still_ends_it(self):
+        self.ready("stall_ignore")
+        self.ask()
+        self.until("text", after=1)
+        began = time.monotonic()
+        self.assertEqual(self.post("/stop")["session"]["state"], "ended")
+        self.assertLess(time.monotonic() - began, self.bridge_options["cancel_grace"] + 6)
+        self.assertEqual(self.events()["events"][-1]["reason"], "stopped")
+        self.assertEqual(self.app.assistant.live(), 0)
+
+    def test_turn_it_off_while_it_is_starting(self):
+        self.start("no_init")  # never answers, so it is still starting
+        self.assertEqual(self.state(), "starting")
+        began = time.monotonic()
+        self.assertEqual(self.post("/stop")["session"]["state"], "ended")
+        self.assertLess(time.monotonic() - began, 8)
+        self.assert_turned_off(0)
+
+    def test_turn_it_off_the_instant_it_starts(self):
+        for _ in range(5):
+            self.start("plain")
+            self.assertEqual(self.post("/stop")["session"]["state"], "ended")
+            self.assert_turned_off(0)
+
+    def test_close_stops_everything_and_twice_is_fine(self):
+        self.ready("plain")
+        self.ready("wait_cancel", BETA)
+        self.ask(case=BETA)
+        self.start("no_init", SUB)
+        self.app.assistant.close()
+        self.app.assistant.close()
+        self.assertEqual(self.app.assistant.live(), 0)
+        self.assertEqual([p for p in self.made if os.path.exists(p)], [])
+        for case in (ALPHA, BETA, SUB):
+            self.assertEqual(self.events(case=case)["events"][-1]["reason"], "stopped")
+        self.start("plain", want=409)  # nothing new once closed
+        self.assertEqual(self.app.assistant.live(), 0)
+
+    def test_close_wakes_a_waiting_poll(self):
+        self.ready("plain")
+        result = {}
+        waiter = threading.Thread(target=lambda: result.update(self.events(1, 20)))
+        waiter.start()
+        time.sleep(0.3)
+        self.app.assistant.close()
+        waiter.join(8)
+        self.assertFalse(waiter.is_alive())
+
+
+class TestWrongState(Base):
+    max_sessions = 2
+
+    def test_ask(self):
+        self.ask(want=409)  # never started
+        self.ready("wait_cancel")
+        for text in ("", "   \n\t", "x" * 20001, 7, None, ["a"]):
+            with self.subTest(text=str(text)[:20]):
+                self.post("/ask", {"text": text}, want=400)
+        self.post("/ask", {}, want=400)
+        self.ask("x" * 20000)
+        self.ask(want=409)  # answering
+        self.post("/stop")
+        self.ask(want=409)  # ended
+
+    def test_one_live_assistant_per_case_and_a_limit(self):
+        self.ready("plain")
+        self.start("plain", want=409)
+        self.start("stream", want=409)
+        self.ready("plain", BETA)
+        made = len(self.made)
+        self.start("plain", SUB, want=409)
+        self.assertEqual(len(self.made), made)
+        self.assertEqual(self.app.assistant.live(), 2)
+        self.post("/stop", case=BETA)
+        self.ready("stream", SUB)
+
+
+class TestOneCaseOneConversation(Base):
+    def test_another_case_sees_nothing(self):
+        self.ready("plain")
+        self.ask("About Alpha only")
+        self.until("done", after=1)
+        self.assertIsNone(self.info(BETA)["session"])
+        self.assertEqual(self.events(case=BETA), {"events": [], "session": None})
+        began = time.monotonic()
+        self.events(wait=20, case=BETA)  # nothing to wait for
+        self.assertLess(time.monotonic() - began, 5)
+        self.ask(case=BETA, want=409)
+        self.assertIsNone(self.post("/stop", case=BETA)["session"])
+        self.assertEqual(self.state(), "ready")
+
+    def test_a_folder_put_in_a_case_s_place_sees_nothing(self):
+        # A case's id comes from where its folder is. Move the folder away and put another one
+        # there, and the id is the same but the case is not.
+        self.ready("plain")
+        self.ask("About the first Alpha only")
+        self.until("done", after=1)
+        os.rename(self.alpha, self.alpha + " moved")
+        shutil.copytree(self.beta, self.alpha)
+        self.assertIsNone(self.info()["session"])
+        self.assertEqual(self.events(), {"events": [], "session": None})
+        self.ask(want=409)
+        self.assertIsNone(self.post("/stop")["session"])
+
+    def test_another_person_sees_nothing(self):
+        self.ready("plain")
+        self.app.identify = lambda environ: webui.Identity("Sam Sample")
+        self.assertIsNone(self.info()["session"])
+        self.assertEqual(self.events()["events"], [])
+        self.app.identify = lambda environ: self.app.operator
+        self.assertEqual(self.state(), "ready")
+
+
+class TestLongPoll(Base):
+    def test_waits_then_returns_nothing(self):
+        self.ready("plain")
+        began = time.monotonic()
+        self.assertEqual(self.events(1, 3)["events"], [])
+        took = time.monotonic() - began
+        self.assertGreaterEqual(took, 2.9)
+        self.assertLess(took, 8)
+
+    def test_returns_as_soon_as_there_is_something(self):
+        self.ready("plain")
+        result = {}
+        waiter = threading.Thread(target=lambda: result.update(self.events(1, 20)))
+        waiter.start()
+        time.sleep(0.3)
+        began = time.monotonic()
+        self.ask()
+        waiter.join(10)
+        self.assertLess(time.monotonic() - began, 8)
+        self.assertEqual(result["events"][0]["type"], "user")
+
+    def test_bad_numbers(self):
+        for query in ("wait=abc", "after=-1", "after=x", "after=1.5", "after=", "wait=-1", "wait=nan",
+                      "wait=inf", "wait=1e1", "after=%D9%A1"):
+            with self.subTest(query=query):
+                status, _, _ = self.api("GET", self.url_for("/events?" + query))
+                self.assertEqual(status, 400)
+        self.assertEqual(self.events(wait="999")["events"], [])  # no session: nothing to wait for
+        self.assertEqual(self.events(after="7", wait="0.5")["events"], [])
+
+    def test_a_long_wait_is_cut(self):
+        self.assertEqual(assistant.MAX_WAIT, 25)
+        self.ready("plain")
+        key = self.key()
+        began = time.monotonic()
+        with mock.patch.object(assistant, "MAX_WAIT", 0.5):
+            self.assertEqual(self.app.assistant.events(key, after=1, wait=999)["events"], [])
+        self.assertLess(time.monotonic() - began, 5)
+
+    def test_only_the_newest_events_are_kept(self):
+        with mock.patch.object(assistant, "MAX_EVENTS", 3):
+            self.ready("plain")
+            self.ask()
+            self.until("done", after=1)
+        self.assertEqual([e["n"] for e in self.events()["events"]], [2, 3, 4])
+        self.assertEqual([e["n"] for e in self.events(3)["events"]], [4])
+
+
+    def test_what_is_kept_has_a_size_limit(self):
+        with mock.patch.object(assistant, "MAX_KEPT", 120):
+            self.ready("plain")
+            for n in range(4):
+                self.ask("q" * 50)
+                self.until("done", after=self.state_next())
+        kept = self.events()["events"]
+        self.assertLessEqual(sum(len(v) for e in kept for v in e.values() if isinstance(v, str)), 120)
+        self.assertEqual(kept[-1]["type"], "done")  # the newest is always there
+        self.assertGreater(kept[0]["n"], 1)         # the oldest went
+
+    def state_next(self):
+        return max(0, self.info()["session"]["next"] - 1)
+
+
+class TestPolicy(Base):
+    @staticmethod
+    def policy(identity, case_id, action):
+        return action != "assistant"
+
+    def test_every_assistant_route_is_refused(self):
+        for method, sub, body in (("GET", "", None), ("POST", "/start", {"engine": "plain", "agreed": "x"}),
+                                  ("POST", "/ask", {"text": "x"}), ("GET", "/events", None),
+                                  ("POST", "/cancel", {}), ("POST", "/stop", {})):
+            with self.subTest(route=method + sub):
+                status, _, _ = self.api(method, self.url_for(sub), body)
+                self.assertEqual(status, 403)
+        self.assertEqual(self.app.assistant.live(), 0)
+        self.assertEqual(self.made, [])
+        status, _, _ = self.api("GET", self.case_path(ALPHA, "/status"))
+        self.assertEqual(status, 200)
+
+    def test_every_assistant_route_has_the_action(self):
+        routes = [(m, p, a) for m, p, a, _ in webui.ROUTES if "/assistant" in p]
+        self.assertEqual(sorted((m, p.partition("/assistant")[2]) for m, p, _ in routes),
+                         [("GET", ""), ("GET", "/events"), ("POST", "/ask"), ("POST", "/cancel"),
+                          ("POST", "/start"), ("POST", "/stop")])
+        self.assertEqual({a for _, _, a in routes}, {"assistant"})
+
+
+class TestNoEngines(ServerCase):
+    def test_the_routes_answer_and_start_is_refused(self):
+        self.assertIs(self.api("GET", "/session")[2]["assistant"], False)
+        path = self.case_path(ALPHA, "/assistant")
+        self.assertEqual(self.api("GET", path)[2], {"engines": [], "session": None})
+        status, _, _ = self.api("POST", path + "/start", {"engine": "hermes", "agreed": "x"})
+        self.assertEqual(status, 400)
+        self.assertEqual(self.app.assistant.live(), 0)
+
+    def test_make_takes_engines(self):
+        engine = assistant.Engine("hermes", "Hermes", PROVIDER, ("hermes", "acp"))
+        server, app, _ = webui.make(self.ws, OPERATOR, engines=(engine,))
+        server.server_close()
+        self.assertEqual([e["id"] for e in app.assistant.engines()], ["hermes"])
+        self.app.assistant = app.assistant
+        self.assertIs(self.api("GET", "/session")[2]["assistant"], True)
+
+    def test_serve_closes_the_assistant(self):
+        seen = {}
+        real = webui.make
+
+        def make(*args, **kwargs):
+            server, app, url = real(*args, **kwargs)
+            server.serve_forever = mock.Mock(side_effect=KeyboardInterrupt)
+            seen["close"] = app.assistant.close = mock.Mock()
+            return server, app, url
+
+        with mock.patch.object(webui, "make", make), contextlib.redirect_stdout(io.StringIO()):
+            webui.serve(self.ws, OPERATOR, open_browser=False)
+        seen["close"].assert_called_once_with()
+
+
+if __name__ == "__main__":
+    unittest.main()

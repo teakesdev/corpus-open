@@ -169,6 +169,12 @@ class TestUiUnderHarness(unittest.TestCase):
                  ("POST", c + f"/conduct/{entry}/status", {"status": "raised-with-court", "note": "ok"}, None),
                  ("GET", c + "/caselaw", None, None), ("POST", c + "/caselaw", {"on": True}, None),
                  ("POST", "/courtlistener-key", {"key": "0123456789abcdef0123456789abcdef01234567"}, None)]
+        # with no engines configured, the assistant answers but nothing can be started
+        refused = {("POST", c + "/assistant/start"): 400, ("POST", c + "/assistant/ask"): 409}
+        calls += [("GET", c + "/assistant", None, None), ("GET", c + "/assistant/events?after=0&wait=1", None, None),
+                  ("POST", c + "/assistant/start", {"engine": "hermes", "agreed": "0" * 16}, None),
+                  ("POST", c + "/assistant/ask", {"text": "Synthetic question"}, None),
+                  ("POST", c + "/assistant/cancel", {}, None), ("POST", c + "/assistant/stop", {}, None)]
         # every route in the table is exercised here
         exercised = {(m, re.sub(r"\?.*$", "", p).replace(citation, webui.PASSAGE).replace(page, webui.ORDER_PAGE)
                       .replace(c, webui.CASE).replace(item, webui.ITEM).replace(entry, webui.CITEM).replace(wid, webui.WITNESS))
@@ -177,7 +183,7 @@ class TestUiUnderHarness(unittest.TestCase):
         for method, path, body, raw in calls:
             with self.subTest(route=f"{method} {path}"):
                 status, data = self.call(method, path, body, raw)
-                self.assertEqual(status, 200, data)
+                self.assertEqual(status, refused.get((method, path), 200), data)
         self.assertNotIn("network denied", self.stop())
 
 
