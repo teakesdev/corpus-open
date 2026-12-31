@@ -108,3 +108,23 @@ Added after the design was approved. Sections 1 to 6 are unchanged. Everything a
 - The assistant is off unless `matter.py ui` is started with `--assistant`.
 
 **Still open.** Whether Nous accepts another app defaulting to its free tier (ty). How a person with no provider gets one: Hermes hands out the free `nous/welcome` model only from its own desktop app or its interactive setup, never to a program talking to `hermes acp`, so task 6 needs its own step. Whether fallback providers a person has set up in Hermes can receive a question (not checked). Nothing here was run with a real model, on Windows, or on a machine with Hermes's background service serving the profile.
+
+## 8. Addendum, 2026-12-31: task 4, the quotation half
+
+Added after the design was approved. Sections 1 to 7 are unchanged.
+
+**Built.** After each finished answer, `matterkit/replycheck.py` runs the brief checker's quotation check (`matterkit/quotecheck.py`, unchanged) over the answer's text against the case's documents, and the panel shows the result under the answer: which quotations match, which do not (flagged, with the document and page), and which could not be checked. The check reads the case and writes nothing.
+
+**Departures from sections 2 and 6.**
+
+- Section 2 says the checks live in the bridge. They live one layer up, in `matterkit/assistant.py`, which owns the bridge and knows which case the conversation is about. The bridge still knows nothing about cases. The check applies to every engine either way.
+- The panel does not hold an answer back until it is checked. The answer is shown as it arrives and the result follows under it, because the check can take a while on large documents. A check is given up after 60 seconds, and turning the assistant off does not wait for one.
+- A stopped answer is not checked.
+- Task 4 is split. Citations to cases and laws are not checked yet, and every result says so. That check today is `hermes_plugin/guard.py`, which the web UI cannot import as it stands and which section 5 puts out of scope to change. Whether its code moves into `matterkit` with the plugin importing it, or is copied, is ty's call.
+
+**Limits of the quotation check.**
+
+- A quotation is checked only when the answer names the document it comes from, in the form the brief checker reads (such as "Doc. 16 at 2"). One with no document is reported as not checked, never as fine.
+- Words set off as a Markdown block quote, with no quotation marks, are not seen.
+- An answer can paraphrase wrongly without quoting. Nothing here catches that, and the notice says the check cannot tell whether an answer is right.
+- Each item of a list is read as its own paragraph. Without that, a quotation in one item was given the document named in the item above and reported as missing from it.

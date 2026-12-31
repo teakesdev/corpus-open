@@ -301,6 +301,8 @@ tr.overdue td:first-child { color: var(--alarm); font-weight: 600; }
 .assistant-log .doc h2, .assistant-log .doc h3, .assistant-log .doc h4, .assistant-log .doc h5 { font-size: 1rem; color: var(--ink); }
 .assistant-plain { white-space: pre-wrap; }
 .assistant-note { color: var(--ink-2); font-size: .88rem; }
+.assistant-checked > * { margin: 0 0 .35rem; }
+.assistant-checked ul { padding-left: 1.2rem; }
 .assistant-foot, .assistant-foot form { display: flex; flex-direction: column; align-items: flex-start; gap: .6rem; }
 .assistant-foot form, .assistant-foot textarea { width: 100%; }
 .assistant-foot textarea { min-height: 4.5rem; }

@@ -83,29 +83,39 @@ class Ctx:
         return self.settings.get(key, default)
 
 
+def write(case, rel, text):
+    p = os.path.join(case, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def build_case(case):
+    """A docket of three filings, registered in the case's store: one with three pages of text, a
+    scan with no text layer, and a one-page order. The folder may already be a case."""
+    write(case, "Filings/16-Motion.txt", MOTION)
+    write(case, "Filings/19-Memo.pdf", "%PDF-1.7\n%synthetic, no text layer\n")
+    write(case, "Filings/18-Order.txt", "ORDER. The motion is set for hearing.")
+    conn = store.connect(case)
+    with redirect_stdout(io.StringIO()):
+        ingest.ingest_paths(conn, case, [os.path.join(case, "Filings")])
+    conn.commit()
+    conn.close()
+    with open(os.path.join(case, ".matter", "docket.json"), "w") as f:
+        json.dump({"entries": {"16": "Filings/16-Motion.txt", "18": "Filings/18-Order.txt", "19": "Filings/19-Memo.pdf"}}, f)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.case = os.path.join(os.path.realpath(self.tmp.name), "case")
-        self.write("Filings/16-Motion.txt", MOTION)
-        self.write("Filings/19-Memo.pdf", "%PDF-1.7\n%synthetic, no text layer\n")
-        self.write("Filings/18-Order.txt", "ORDER. The motion is set for hearing.")
-        conn = store.connect(self.case)
-        with redirect_stdout(io.StringIO()):
-            ingest.ingest_paths(conn, self.case, [os.path.join(self.case, "Filings")])
-        conn.commit()
-        conn.close()
-        with open(os.path.join(self.case, ".matter", "docket.json"), "w") as f:
-            json.dump({"entries": {"16": "Filings/16-Motion.txt", "18": "Filings/18-Order.txt", "19": "Filings/19-Memo.pdf"}}, f)
+        build_case(self.case)
         os.makedirs(os.path.join(self.case, "Drafts"))
         self.draft = os.path.join(self.case, "Drafts", "brief.md")
 
     def write(self, rel, text):
-        p = os.path.join(self.case, rel)
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p, "w", encoding="utf-8") as f:
-            f.write(text)
+        write(self.case, rel, text)
 
     def verdicts(self, text, **kw):
         kw.setdefault("use_pdftotext", False)

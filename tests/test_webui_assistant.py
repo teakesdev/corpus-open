@@ -23,7 +23,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from webui_helpers import KIT, OPERATOR, ServerCase, webui  # noqa: E402
-from matterkit import assistant  # noqa: E402
+from test_quotecheck import build_case  # noqa: E402
+from matterkit import assistant, replycheck  # noqa: E402
 
 FAKE = os.path.join(KIT, "tests", "fixtures", "fake_acp_agent.py")
 PANEL_FAKE = os.path.join(KIT, "tests", "fixtures", "fake_acp_agent_panel.py")
@@ -58,10 +59,13 @@ class Base(ServerCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.logs = {}
+        self.make_assistant()
+
+    def make_assistant(self, **options):
         engines = [self.engine(s, FAKE) for s in SCENARIOS] + [self.engine(s, PANEL_FAKE) for s in PANEL_SCENARIOS]
         engines.append(assistant.Engine("missing", "Missing Agent", PROVIDER, ("/nonexistent/acme-agent",)))
         self.app.assistant = assistant.Assistant(engines, bridge_options=dict(self.bridge_options),
-                                                 max_sessions=self.max_sessions)
+                                                 max_sessions=self.max_sessions, **options)
 
     def tearDown(self):
         try:
@@ -73,7 +77,7 @@ class Base(ServerCase):
 
     def engine(self, scenario, fake):
         folder = os.path.join(self.tmp, "agent-" + scenario)
-        os.makedirs(folder)
+        os.makedirs(folder, exist_ok=True)
         self.logs[scenario] = os.path.join(folder, "received.jsonl")
         return assistant.Engine(eid(scenario), "Fake " + scenario, PROVIDER,
                                 (sys.executable, "-u", fake, scenario, self.logs[scenario]))
@@ -180,8 +184,9 @@ class TestConsent(Base):
             "The assistant is a separate AI program on this computer: Hermes. When you ask it something, your "
             "question and whatever it reads from this case to answer are sent to Acme AI. That program may also "
             "keep its own record of the conversation on this computer. Nothing has been sent yet, and nothing is "
-            "sent until you choose Start. Its replies are not checked against your documents yet, so check every "
-            "quote and citation yourself. It is not a lawyer, and this is not legal advice."))
+            "sent until you choose Start. Matter Kit checks a quotation against your documents only when the "
+            "answer names the document it comes from. It does not check citations to cases or laws, and it cannot tell "
+            "whether an answer is right, so check every quote and citation yourself. It is not a lawyer, and this is not legal advice."))
 
     def test_an_engine_is_checked_when_made(self):
         for bad in (("Bad Id", ("x",)), ("a" * 33, ("x",)), ("ok", "a command line"), ("ok", ["x"]), ("ok", ())):
@@ -191,6 +196,7 @@ class TestConsent(Base):
 
 class TestConversation(Base):
     def test_ask_and_be_answered_twice(self):
+        self.make_assistant(reply_check=None)  # it counts on nothing following an answer
         answer = self.start("stream")
         self.assertEqual((answer["session"]["engine"], answer["session"]["state"]), ("stream", "starting"))
         self.assertEqual(self.until("ready"), [{"n": 1, "type": "ready"}])
@@ -615,6 +621,7 @@ class TestLongPoll(Base):
         self.assertLess(time.monotonic() - began, 5)
 
     def test_only_the_newest_events_are_kept(self):
+        self.make_assistant(reply_check=None)  # it counts on nothing following an answer
         with mock.patch.object(assistant, "MAX_EVENTS", 3):
             self.ready("plain")
             self.ask()
@@ -624,6 +631,7 @@ class TestLongPoll(Base):
 
 
     def test_what_is_kept_has_a_size_limit(self):
+        self.make_assistant(reply_check=None)  # it counts on nothing following an answer
         with mock.patch.object(assistant, "MAX_KEPT", 120):
             self.ready("plain")
             for n in range(4):
@@ -847,6 +855,242 @@ class TestGettingReady(Base):
             got = self.until("ended")
         self.assertEqual(got[-1]["reason"], "stalled")
         self.assertLess(time.monotonic() - began, 15)
+
+
+class TestReplyChecks(Base):
+    """After an answer, its quotations are checked against the case's documents.
+
+    How it could fail: an invented quotation gets no warning; the check runs on an answer the person
+    stopped, or on the engine's own question before anyone asked anything; a check that breaks or
+    takes long ends the conversation, loses a question, or keeps it from being turned off; the
+    notice still says nothing is checked, or says more than is."""
+
+    EXACT = 'The deputy said he "never saw the warrant before the arrest" (Doc. 16 at 2). '
+    INVENTED = 'He also "forged the warrant himself" (Doc. 16 at 2). '
+    PASSED = {"state": "ok", "exact": 1, "problems": 0, "unchecked": 0, "items": [], "more": 0, "cut": False}
+
+    def use(self, scenario="say", say="", fake=PANEL_FAKE, check=None, **options):
+        """An assistant with one engine, "x", whose answer is `say`. Checking is as shipped unless
+        `reply_check` is given."""
+        folder = os.path.join(self.tmp, "say")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "say.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(say)
+        self.logs.setdefault(scenario, os.path.join(folder, scenario + ".jsonl"))
+        engine = assistant.Engine("x", "Fake X", PROVIDER, (sys.executable, "-u", fake, scenario, self.logs[scenario]),
+                                  env=dict(os.environ, FAKE_AGENT_SAY=path), check=check)
+        self.app.assistant = assistant.Assistant([engine], bridge_options=dict(self.bridge_options), **options)
+        self.begin(engine)
+
+    def begin(self, engine):
+        self.post("/start", {"engine": engine.id, "agreed": engine.notice_id()})
+        self.until("ready")
+
+    def answered(self, kind="checked", after=1):
+        self.ask()
+        return self.until(kind, after=after)
+
+    def assert_nothing_follows(self, events):
+        self.assertEqual(self.events(events[-1]["n"], 1)["events"], [])
+
+    def test_an_invented_quotation_is_reported(self):
+        build_case(self.alpha)
+        self.use(say=self.EXACT + self.INVENTED)
+        got = self.answered()
+        done, checked = got[-2:]
+        self.assertEqual((done["type"], done["checking"]), ("done", True))
+        self.assertEqual((checked["state"], checked["exact"], checked["problems"]), ("problems", 1, 1))
+        self.assertEqual([i["quote"] for i in checked["items"]], ["forged the warrant himself"])
+        self.assertEqual(self.state(), "ready")
+
+    def test_an_answer_that_quotes_nothing(self):
+        build_case(self.alpha)
+        self.use(say="The motion is set for hearing.")
+        self.assertEqual(self.answered()[-1]["state"], "none")
+
+    def test_a_blank_answer_is_not_checked(self):
+        heard = []
+        self.use(say="  \n ", reply_check=lambda *a: heard.append(a))
+        got = self.answered("done")
+        self.assertNotIn("checking", got[-1])
+        self.assert_nothing_follows(got)
+        self.assertEqual(heard, [])
+
+    def test_the_check_is_given_the_case_and_the_whole_answer(self):
+        heard = []
+        self.use(say=self.EXACT * 3, reply_check=lambda *a: heard.append(a) or self.PASSED)
+        self.answered()
+        (case, text), = heard
+        self.assertEqual((os.path.realpath(case), text), (os.path.realpath(self.alpha), self.EXACT * 3))
+
+    def test_a_stopped_answer_is_not_checked(self):
+        heard = []
+        self.use("wait_cancel", fake=FAKE, reply_check=lambda *a: heard.append(a))
+        self.ask()
+        self.until("text", after=1)
+        self.post("/cancel")
+        got = self.until("done", after=1)
+        self.assertEqual(got[-1]["stop_reason"], "cancelled")
+        self.assertNotIn("checking", got[-1])
+        self.assert_nothing_follows(got)
+        self.assertEqual(heard, [])
+
+    def test_a_check_that_breaks_is_said_and_the_conversation_goes_on(self):
+        def broken(case, text):
+            raise KeyError("a secret path")
+
+        for check in (broken, lambda case, text: None):  # one that answers nonsense, too
+            with self.subTest(check=check):
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.use(say="Some words.", reply_check=check)
+                    got = self.answered()
+                    again = self.answered(after=got[-1]["n"])
+                self.assertEqual(got[-1], {"n": got[-1]["n"], "type": "checked", "state": "failed", "exact": 0,
+                                           "problems": 0, "unchecked": 0, "items": [], "more": 0, "cut": False})
+                self.assertEqual(again[-1]["state"], "failed")
+                kind = "KeyError" if check is broken else "TypeError"
+                self.assertEqual(err.getvalue(), f"assistant x: {kind} while checking a reply\n" * 2)
+                self.post("/stop")
+
+    def slow(self, hold=10.0):
+        """A check that waits until released, or for `hold` seconds."""
+        entered, release = threading.Event(), threading.Event()
+
+        def check(case, text):
+            entered.set()
+            release.wait(hold)
+            return self.PASSED
+
+        return check, entered, release
+
+    def test_a_question_asked_while_checking_waits_its_turn(self):
+        check, entered, release = self.slow()
+        self.use(say="Some words.", reply_check=check)
+        first = self.answered("done")
+        self.assertTrue(entered.wait(10))
+        self.ask("And then?")
+        self.assertEqual([e["type"] for e in self.events(first[-1]["n"], 1)["events"]], ["user"])
+        release.set()
+        got = self.until("done", after=first[-1]["n"])
+        kinds = [e["type"] for e in got]
+        self.assertEqual((kinds[:2], kinds[-1]), (["user", "checked"], "done"))
+        self.assertIn("text", kinds)
+        self.until("checked", after=got[-1]["n"])
+
+    def test_turned_off_while_checking(self):
+        check, entered, _ = self.slow(1.5)
+        self.use(say="Some words.", reply_check=check)
+        self.answered("done")
+        self.assertTrue(entered.wait(10))
+        self.assertEqual(self.post("/stop")["session"]["state"], "ended")
+        events = self.events()["events"]
+        self.assertEqual((events[-1]["type"], events[-1]["reason"]), ("ended", "stopped"))
+        self.assertNotIn("checked", [e["type"] for e in events])
+        self.assertEqual(self.app.assistant.live(), 0)
+        self.assertEqual([p for p in self.made if os.path.exists(p)], [])
+
+    def test_turning_off_does_not_wait_for_a_long_check(self):
+        """A check reads the documents an answer names, which can take a while with large PDFs."""
+        check, entered, release = self.slow(30.0)
+        self.addCleanup(release.set)
+        self.use(say="Some words.", reply_check=check)
+        self.answered("done")
+        self.assertTrue(entered.wait(10))
+        began = time.monotonic()
+        self.assertEqual(self.post("/stop")["session"]["state"], "ended")
+        self.assertLess(time.monotonic() - began, 2.0)
+        events = self.events()["events"]
+        self.assertEqual((events[-1]["type"], events[-1]["reason"]), ("ended", "stopped"))
+        self.assertNotIn("checked", [e["type"] for e in events])
+        self.assertEqual(self.app.assistant.live(), 0)
+        self.assertEqual([p for p in self.made if os.path.exists(p)], [])
+
+    def test_a_check_that_takes_too_long_is_given_up(self):
+        check, entered, release = self.slow(30.0)
+        self.addCleanup(release.set)
+        with mock.patch.object(assistant, "CHECK_SECONDS", 0.5), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.use(say="Some words.", reply_check=check)
+            began = time.monotonic()
+            got = self.answered()
+            self.assertLess(time.monotonic() - began, 10)
+            self.assertEqual(got[-1], {"n": got[-1]["n"], "type": "checked", "state": "failed", "exact": 0,
+                                       "problems": 0, "unchecked": 0, "items": [], "more": 0, "cut": False})
+            self.assertEqual(self.state(), "ready")  # and the conversation goes on
+            self.ask("And then?")
+            self.assertEqual(self.until("done", after=got[-1]["n"])[-1]["type"], "done")
+        self.assertEqual(err.getvalue().splitlines()[0], "assistant x: checking a reply took too long")
+
+    def test_a_check_says_only_what_a_check_may_say(self):
+        """What a check returns becomes an event. It cannot name the event, number it or add to it."""
+        said = dict(self.PASSED, type="ended", n=99, reason="stopped", message="x", extra="y")
+        self.use(say="Some words.", reply_check=lambda case, text: said)
+        got = self.answered()
+        self.assertEqual(got[-1], dict(self.PASSED, n=got[-1]["n"], type="checked"))
+        self.post("/stop")
+        self.use(say="Some words.", reply_check=lambda case, text: {"state": "ok"})  # what is missing is filled in
+        got = self.answered()
+        self.assertEqual(got[-1], dict(self.PASSED, exact=0, n=got[-1]["n"], type="checked"))
+
+    def test_turned_off_while_checking_with_a_question_waiting(self):
+        check, entered, _ = self.slow(1.5)
+        self.use(say="Some words.", reply_check=check)
+        self.answered("done")
+        self.assertTrue(entered.wait(10))
+        self.ask("And then?")
+        self.assertEqual(self.post("/stop")["session"]["state"], "ended")
+        self.assertNotIn("checked", [e["type"] for e in self.events()["events"]])
+        self.assertEqual(self.app.assistant.live(), 0)
+
+    def test_an_answer_cut_off_for_going_quiet_is_checked(self):
+        self.bridge_options = {"stall_timeout": 1.0, "request_timeout": 10.0, "cancel_grace": 0.5}
+        self.use("stall_honour", fake=FAKE, reply_check=lambda case, text: self.PASSED)
+        got = self.answered()
+        self.assertEqual([(e["stop_reason"], e["checking"]) for e in got if e["type"] == "done"], [("stalled", True)])
+
+    def test_checking_turned_off_altogether(self):
+        self.use(say=self.INVENTED, reply_check=None)
+        got = self.answered("done")
+        self.assertNotIn("checking", got[-1])
+        self.assert_nothing_follows(got)
+
+    def test_the_engines_own_question_is_not_checked(self):
+        heard = []
+        self.use(say="Some words.", check=lambda ask, info: ask("Which tools?"),
+                 reply_check=lambda case, text: heard.append(text) or self.PASSED)
+        self.assertEqual(heard, [])
+        self.answered()
+        self.assertEqual(heard, ["Some words."])
+
+    def test_what_is_listed_counts_toward_what_is_kept(self):
+        items = [{"verdict": "not found", "quote": "q" * 300, "cite": "", "found_on": "", "note": ""}]
+        result = dict(self.PASSED, state="problems", items=items)
+        with mock.patch.object(assistant, "MAX_KEPT", 200):
+            self.use(say="Some words.", reply_check=lambda *a: result)
+            self.answered()
+        self.assertEqual([e["type"] for e in self.events()["events"]], ["checked"])
+
+    def test_the_app_checks_answers_as_shipped(self):
+        build_case(self.alpha)
+        path = os.path.join(self.tmp, "shipped.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(self.INVENTED)
+        engine = assistant.Engine("x", "Fake X", PROVIDER,
+                                  (sys.executable, "-u", PANEL_FAKE, "say", os.path.join(self.tmp, "shipped.jsonl")),
+                                  env=dict(os.environ, FAKE_AGENT_SAY=path))
+        server, app, _ = webui.make(self.ws, OPERATOR, engines=(engine,))
+        server.server_close()
+        self.app.assistant = app.assistant
+        self.begin(engine)
+        self.assertEqual(self.answered()[-1]["problems"], 1)
+
+    def test_the_notice_says_what_is_and_is_not_checked(self):
+        self.assertIn("Matter Kit checks a quotation against your documents only when the answer names the "
+                      "document it comes from. It does not check citations to cases or laws, and it cannot tell "
+                      "whether an answer is right, so check every quote and citation yourself. It is not a lawyer",
+                      assistant.NOTICE)
+        self.assertNotIn("not checked against your documents yet", assistant.NOTICE)
 
 
 class TestEnginesAsAFunction(ServerCase):

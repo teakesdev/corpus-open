@@ -8,12 +8,13 @@ import { A, B, Ev, boot, byText, caseHash, fixtureHandler, ok } from "./dom.mjs"
 const noticeFor = (name, provider) => `The assistant is a separate AI program on this computer: ${name}. When you ask it something, ` +
   `your question and whatever it reads from this case to answer are sent to ${provider}. That program may also keep its own ` +
   "record of the conversation on this computer. Nothing has been sent yet, and nothing " +
-  "is sent until you choose Start. Its replies are not checked against your documents yet, so check every quote and citation " +
-  "yourself. It is not a lawyer, and this is not legal advice.";
+  "is sent until you choose Start. Matter Kit checks a quotation against your documents only when the answer names the " +
+  "document it comes from. It does not check citations to cases or laws, and it cannot tell whether an answer is right, so " +
+  "check every quote and citation yourself. It is not a lawyer, and this is not legal advice.";
 const engine = (id, name, provider, notice_id) => ({ id, name, provider, notice: noticeFor(name, provider), notice_id });
 const HERMES = engine("hermes", "Hermes", "the AI provider set up in Hermes on this computer", "0123456789abcdef");
 const OTHER = engine("other", "Other Helper", "Acme Widgets", "fedcba9876543210");
-const STANDING = "Replies are not checked against your documents yet. Check every quote and citation yourself.";
+const STANDING = "Quotations are checked only when the answer names the document. Check every quote and citation yourself.";
 
 async function start({ assistant = true } = {}) {
   const handler = (req) => {
@@ -525,4 +526,120 @@ test("the panel says which state it is in, so an empty conversation takes no roo
   const env2 = await start();
   await chat(env2);
   assert.equal(panel(env2).getAttribute("data-mode"), "chat");
+});
+
+// --- the check of a finished answer's quotations ---
+// How it could fail: a made-up quotation is drawn as fine, or its warning lands under another answer; the
+// counts or plurals mislead; "checking" stays up for ever once no result can come; the quoted words, which
+// are the assistant's and the documents' own, become markup.
+const CHECKING = "Checking quotations against your documents…";
+const UNCHECKED = "Not checked against your documents.";
+const CASE_LAW = "Citations to cases and laws are not checked here.";
+const result = (state, more = {}) => ({ state, exact: 0, problems: 0, unchecked: 0, items: [], more: 0, cut: false, ...more });
+const item = (verdict, quote, more = {}) => ({ verdict, quote, cite: "", found_on: "", note: "", ...more });
+const done = (n, stop_reason = "end_turn") => ev(n, "done", { stop_reason, checking: true });
+const checks = (env) => log(env).querySelectorAll(".assistant-checked");
+// what one check's place says: a line as its words, a list as the words of its items
+const said = (box) => box.childNodes.map((n) => (n.tagName === "UL" ? n.querySelectorAll("li").map((li) => li.textContent) : n.textContent));
+
+async function answeredAndChecked(found) {
+  const env = await start();
+  await chat(env);
+  await feed(env, [ev(2, "user", { text: "q" }), ev(3, "text", { text: "a" }), done(4)]);
+  assert.deepEqual(checks(env).map(said), [[CHECKING]]);
+  assert.doesNotMatch(log(env).textContent, /Not checked/);
+  await feed(env, [ev(5, "checked", found)]);
+  assert.equal(checks(env).length, 1);
+  return { env, lines: said(checks(env)[0]) };
+}
+
+test("a check of an answer that quotes nothing says so", async () => {
+  const { lines } = await answeredAndChecked(result("none"));
+  assert.deepEqual(lines, ["This answer quotes nothing from a named document, so nothing was checked.", CASE_LAW]);
+});
+
+test("quotations that all match are counted", async () => {
+  assert.deepEqual((await answeredAndChecked(result("ok", { exact: 1 }))).lines,
+    ["Checked: 1 quotation matches your documents.", CASE_LAW]);
+  assert.deepEqual((await answeredAndChecked(result("ok", { exact: 3 }))).lines,
+    ["Checked: all 3 quotations match your documents.", CASE_LAW]);
+});
+
+test("one quotation that does not match is listed", async () => {
+  const { env, lines } = await answeredAndChecked(result("problems", { problems: 1, exact: 1,
+    items: [item("not found", "made up", { cite: "Doc. 16 at 2" })] }));
+  assert.deepEqual(lines, ["1 quotation does not match your documents:", ["“made up” (Doc. 16 at 2) is not in that document."],
+    "1 other quotation matches.", CASE_LAW]);
+  const head = checks(env)[0].querySelector(".error");
+  assert.equal(head.textContent, lines[0]);
+  assert.equal(head.getAttribute("role"), null);
+});
+
+test("problems come first, then what could not be checked, then the rest", async () => {
+  const { lines } = await answeredAndChecked(result("problems", { problems: 3, unchecked: 2, exact: 2, more: 1, cut: true, items: [
+    item("wrong page", "real words", { cite: "Doc. 16 at 1", found_on: "p. 2" }),
+    item("wrong page", "", { cite: "Doc. 16 at 40", note: "the document has 4 pages" }),
+    item("can't check", "no home", {}),
+    item("can't check", "a scan", { cite: "Doc. 19 at 1", note: "no readable text" })] }));
+  assert.deepEqual(lines, ["3 quotations do not match your documents:",
+    ["“real words” (Doc. 16 at 1) is on p. 2, not the page given.", "Doc. 16 at 40: the document has 4 pages"],
+    "2 quotations could not be checked:",
+    ["“no home”: the answer does not say which document it is from", "“a scan” (Doc. 19 at 1): no readable text"],
+    "2 other quotations match.", "…and 1 more.", "Only the first part of this answer was checked.", CASE_LAW]);
+});
+
+test("quotations that could not be checked are not called problems", async () => {
+  const { env, lines } = await answeredAndChecked(result("unchecked", { unchecked: 1, items: [item("can't check", "words", { note: "no cite in the sentence" })] }));
+  // the checker's own note for a quotation with no document is in a lawyer's shorthand, so the page says it plainly
+  assert.deepEqual(lines, ["1 quotation could not be checked:", ["“words”: the answer does not say which document it is from"], CASE_LAW]);
+  assert.equal(checks(env)[0].querySelectorAll(".error").length, 0);
+  assert.equal(checks(env)[0].querySelector(".assistant-note").textContent, lines[0]);
+});
+
+test("a check that failed says so", async () => {
+  const { env, lines } = await answeredAndChecked(result("failed"));
+  assert.deepEqual(lines, ["The quotations in this answer could not be checked.", CASE_LAW]);
+  assert.equal(checks(env)[0].childNodes.at(-1).className, "assistant-note");
+});
+
+test("an answer that was cut short keeps its words and is checked after them", async () => {
+  const env = await start();
+  await chat(env);
+  await feed(env, [ev(2, "user", { text: "q" }), done(3, "max_tokens")]);
+  assert.ok(log(env).textContent.endsWith(`The answer was cut short.${CHECKING}`), log(env).textContent);
+  await feed(env, [ev(4, "checked", result("ok", { exact: 1 }))]);
+  assert.match(log(env).textContent, /The answer was cut short\.Checked: 1 quotation matches/);
+});
+
+test("the result goes under its own answer when the next question is already showing", async () => {
+  const env = await start();
+  await chat(env);
+  await feed(env, [ev(2, "user", { text: "first" }), ev(3, "text", { text: "one" }), done(4), ev(5, "user", { text: "second" })], "answering");
+  await feed(env, [ev(6, "checked", result("ok", { exact: 1 })), ev(7, "text", { text: "two" }), done(8)]);
+  const text = log(env).textContent;
+  assert.ok(text.indexOf("Checked: 1 quotation") < text.indexOf("second"), text);
+  assert.deepEqual(checks(env).map((c) => said(c)[0]), ["Checked: 1 quotation matches your documents.", CHECKING]);
+});
+
+test("a check nothing more can come of says the answer is not checked", async () => {
+  for (const [state, next] of [["ended", [ev(4, "ended", { reason: "stopped", message: "The assistant was turned off." })]], ["ready", null]]) {
+    const env = await start();
+    await chat(env);
+    await feed(env, [ev(2, "user", { text: "q" }), done(3)]);
+    const held = checks(env)[0];
+    if (next) await feed(env, next, state);
+    else await answer(env, waiting(env, "GET", EVENTS), { events: [], session: null });  // the server forgot it
+    assert.deepEqual(said(held), [UNCHECKED]);
+  }
+});
+
+test("what a check says about markup is text, and makes no element", async () => {
+  const evil = "<img src=x onerror=alert(1)>";
+  const { env, lines } = await answeredAndChecked(result("problems", { problems: 2, unchecked: 1, items: [
+    item("wrong page", evil, { cite: evil, found_on: evil }),
+    item("wrong page", "", { cite: evil, note: evil }),
+    item("can't check", evil, { cite: evil, note: evil })] }));
+  assert.equal(panel(env).querySelectorAll("img").length, 0);
+  assert.deepEqual(lines[1], [`“${evil}” (${evil}) is on ${evil}, not the page given.`, `${evil}: ${evil}`]);
+  assert.deepEqual(lines[3], [`“${evil}” (${evil}): ${evil}`]);
 });
