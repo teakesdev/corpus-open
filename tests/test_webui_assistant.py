@@ -8,6 +8,7 @@ Run: python3 -m unittest tests.test_webui_assistant
 """
 import contextlib
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -660,6 +661,278 @@ class TestPolicy(Base):
                          [("GET", ""), ("GET", "/events"), ("POST", "/ask"), ("POST", "/cancel"),
                           ("POST", "/start"), ("POST", "/stop")])
         self.assertEqual({a for _, _, a in routes}, {"assistant"})
+
+
+class TestGettingReady(Base):
+    """The optional steps an engine may have before its conversation is ready."""
+
+    def use(self, scenario="plain", argv=None, assistant_options=None, **fields):
+        argv = argv or (sys.executable, "-u", FAKE, scenario, self.logs[scenario])
+        engine = assistant.Engine("x", "Fake X", PROVIDER, argv, **fields)
+        options = dict(self.bridge_options, **(assistant_options or {}))
+        self.app.assistant = assistant.Assistant([engine], bridge_options=options)
+        self.post("/start", {"engine": "x", "agreed": engine.notice_id()})
+        return engine
+
+    def assert_ended(self, events, reason, message):
+        self.assertEqual((events[-1]["type"], events[-1]["reason"], events[-1]["message"]),
+                         ("ended", reason, message))
+        self.assertEqual(self.state(), "ended")
+        self.assertEqual(self.app.assistant.live(), 0)
+        self.assertEqual([p for p in self.made if os.path.exists(p)], [])
+
+    def test_the_new_fields_are_checked_when_made(self):
+        for field, bad in (("prepare", 1), ("check", "x"), ("tool_words", ()), ("bridge_options", [("a", 1)])):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                assistant.Engine("x", "N", "P", ("x",), **{field: bad})
+
+    def test_prepare_runs_before_anything_is_started(self):
+        seen = []
+        self.use(prepare=lambda: seen.append((list(self.made), self.received("plain"))))
+        self.until("ready")
+        self.assertEqual(seen, [([], [])])
+
+    def test_prepare_not_ready_starts_nothing(self):
+        def prepare():
+            raise assistant.EngineNotReady("Set up Acme first." + "x" * 500)
+
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.use(argv=("/nonexistent/acme-agent",), prepare=prepare)
+            got = self.until("ended")
+        self.assert_ended(got, "not_ready", ("Set up Acme first." + "x" * 500)[:300])
+        self.assertEqual(self.made, [])
+        self.assertEqual(err.getvalue(), "")
+
+    def test_prepare_failing_any_other_way(self):
+        def prepare():
+            raise KeyError("a secret path")
+
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.use(prepare=prepare)
+            got = self.until("ended")
+        self.assert_ended(got, "failed", "The assistant could not be started. Is Fake X installed on this computer?")
+        self.assertEqual(err.getvalue(), "assistant x: KeyError while getting ready\n")
+        self.assertEqual(self.made, [])
+        self.assertEqual(self.received("plain"), [])
+
+    def test_turned_off_during_prepare_starts_nothing(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def prepare():
+            entered.set()
+            release.wait(20)
+            raise assistant.EngineNotReady("too late to matter")
+
+        for step in (prepare, lambda: (entered.set(), release.wait(20))):
+            entered.clear()
+            release.clear()
+            self.use(prepare=step)
+            self.assertTrue(entered.wait(10))
+            stopper = threading.Thread(target=self.post, args=("/stop",))
+            stopper.start()
+            time.sleep(0.3)
+            release.set()
+            stopper.join(15)
+            self.assert_ended(self.until("ended"), "stopped", "The assistant was turned off.")
+            self.assertEqual(self.made, [])
+            self.assertEqual(self.received("plain"), [])
+
+    def test_check_hears_the_reply_and_the_page_does_not(self):
+        heard = []
+        self.use("stream", check=lambda ask, info: heard.append((ask("Which tools?"), info)))
+        self.assertEqual(self.until("ready"), [{"n": 1, "type": "ready"}])
+        (reply, info), = heard
+        self.assertEqual(reply, ("Acme Widgets.", "end_turn"))
+        self.assertEqual(info, {"sessionId": "acme-session-1"})  # leak-scan: allow (ACP field name)
+        self.assertEqual([m["params"]["prompt"][0]["text"] for m in self.received("stream")
+                          if m.get("method") == "session/prompt"], ["Which tools?"])
+
+    def test_a_long_reply_to_check_is_cut(self):
+        heard = []
+        with mock.patch.object(assistant, "CHECK_KEEP", 7):
+            self.use("stream", check=lambda ask, info: heard.append(ask("Q")))
+            self.until("ready")
+        self.assertEqual(heard, [("Acme Wi", "end_turn")])
+
+    def test_a_permission_request_during_check_is_refused_and_not_shown(self):
+        self.use("permission", check=lambda ask, info: ask("Q"))
+        self.assertEqual(self.until("ready"), [{"n": 1, "type": "ready"}])
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.logs["permission"]), "canary")))
+
+    def test_check_not_ready_shuts_the_agent_down(self):
+        def check(ask, info):
+            ask("Q")
+            raise assistant.EngineNotReady("Acme offered too much.")
+
+        self.use("stream", check=check)
+        got = self.until("ended")
+        self.assertEqual([e["type"] for e in got], ["ended"])
+        self.assert_ended(got, "not_ready", "Acme offered too much.")
+
+    def test_check_failing_any_other_way(self):
+        def check(ask, info):
+            raise OSError("a secret path")
+
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.use(check=check)
+            got = self.until("ended")
+        self.assert_ended(got, "failed", "The assistant could not be started. Is Fake X installed on this computer?")
+        self.assertEqual(err.getvalue(), "assistant x: OSError while getting ready\n")
+
+    def test_an_agent_that_dies_during_check_is_said_to_have_died(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.use("crash", check=lambda ask, info: ask("Q"))
+            got = self.until("ended")
+        self.assert_ended(got, "exited", "The assistant stopped unexpectedly.")
+        self.assertNotIn("while getting ready", err.getvalue())
+
+    def test_an_agent_that_goes_quiet_during_check_is_said_to_have_stalled(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.use("stall_ignore", check=lambda ask, info: ask("Q"),
+                     bridge_options={"stall_timeout": 1.0, "cancel_grace": 1.0})
+            got = self.until("ended")
+        self.assert_ended(got, "stalled", "The assistant stopped responding, so it was shut down.")
+
+    def test_turned_off_during_check(self):
+        entered = threading.Event()
+
+        def check(ask, info):
+            entered.set()
+            ask("Q")
+
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.use("wait_cancel", check=check)
+            self.assertTrue(entered.wait(10))
+            self.post("/stop")
+            got = self.until("ended")
+        self.assert_ended(got, "stopped", "The assistant was turned off.")
+        self.assertEqual([e["type"] for e in got], ["ended"])
+        self.assertEqual(err.getvalue(), "")
+
+    def test_tool_words_rewrite_titles(self):
+        self.use("stream", tool_words=lambda title: "searched \ud800" + "y" * 300)
+        self.until("ready")
+        self.ask()
+        got = self.until("done", after=1)
+        call, = [e for e in got if e["type"] == "tool_call"]
+        self.assertEqual(call["title"], ("searched ?" + "y" * 300)[:200])
+        update, = [e for e in got if e["type"] == "tool_update"]
+        self.assertIsNone(update["title"])
+
+    def test_tool_words_that_fail_say_a_tool(self):
+        def broken(title):
+            raise KeyError(title)
+
+        for words in (broken, lambda title: 7):
+            with self.subTest(words=words):
+                self.use("permission", tool_words=words)
+                self.until("ready")
+                self.ask()
+                refused, = [e for e in self.until("done", after=1) if e["type"] == "refused"]
+                self.assertEqual(refused["title"], "a tool")
+                self.post("/stop")
+
+    def test_tool_words_apply_to_what_was_allowed(self):
+        self.use("permission", permission_policy=lambda request: True, tool_words=lambda title: "a step")
+        self.until("ready")
+        self.ask()
+        allowed, = [e for e in self.until("done", after=1) if e["type"] == "allowed"]
+        self.assertEqual(allowed["title"], "a step")
+
+    def test_the_engines_bridge_options_come_first(self):
+        began = time.monotonic()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.use("no_init", assistant_options={"request_timeout": 60.0},
+                     bridge_options={"request_timeout": 0.5})
+            got = self.until("ended")
+        self.assertEqual(got[-1]["reason"], "stalled")
+        self.assertLess(time.monotonic() - began, 15)
+
+
+class TestEnginesAsAFunction(ServerCase):
+    def listed(self):
+        status, _, data = self.api("GET", self.case_path(ALPHA, "/assistant"))
+        self.assertEqual(status, 200, data)
+        return [(e["id"], e["provider"]) for e in data["engines"]]
+
+    def test_the_list_is_read_every_time(self):
+        now = []
+        self.app.assistant = assistant.Assistant(lambda: list(now))
+        self.assertEqual(self.listed(), [])
+        first = assistant.Engine("x", "X", "Acme One", ("/nonexistent/x",))
+        now[:] = [first, assistant.Engine("x", "X", "Acme Two", ("/nonexistent/x",))]
+        self.assertEqual(self.listed(), [("x", "Acme One")])  # a repeated id is dropped
+        now[:] = [assistant.Engine("x", "X", "Acme Three", ("/nonexistent/x",))]
+        self.assertEqual(self.listed(), [("x", "Acme Three")])
+        status, _, _ = self.api("POST", self.case_path(ALPHA, "/assistant/start"),
+                                {"engine": "x", "agreed": first.notice_id()})
+        self.assertEqual(status, 409)
+        self.assertEqual(self.app.assistant.live(), 0)
+
+    def test_a_list_that_cannot_be_read_is_empty(self):
+        def broken():
+            raise RuntimeError("a secret path")
+
+        self.app.assistant = assistant.Assistant(broken)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.listed(), [])
+        self.assertEqual(err.getvalue(),
+                         "assistant: the list of assistants could not be read (RuntimeError)\n")
+
+    def test_a_page_load_asks_only_whether_there_is_one(self):
+        """GET /session runs on every page load. A list that is costly to read (it asks another
+        program who its provider is) may offer a cheap answer to "is there one at all"."""
+        listed, asked = [], []
+
+        def costly():
+            listed.append(1)
+            return [assistant.Engine("x", "X", "Acme One", ("/nonexistent/x",))]
+
+        costly.present = lambda: asked.append(1) or True
+        self.app.assistant = assistant.Assistant(costly)
+        self.assertIs(self.api("GET", "/session")[2]["assistant"], True)
+        self.assertEqual((listed, asked), ([], [1]))
+        costly.present = lambda: False
+        self.assertIs(self.api("GET", "/session")[2]["assistant"], False)
+        self.assertEqual(listed, [])
+
+    def test_whether_there_is_one_without_a_cheap_answer(self):
+        now = []
+        self.app.assistant = assistant.Assistant(lambda: list(now))
+        self.assertIs(self.app.assistant.offered(), False)
+        now.append(assistant.Engine("x", "X", "Acme One", ("/nonexistent/x",)))
+        self.assertIs(self.app.assistant.offered(), True)
+        self.assertIs(assistant.Assistant([now[0]]).offered(), True)
+        self.assertIs(assistant.Assistant().offered(), False)
+
+    def test_a_cheap_answer_that_fails_means_none(self):
+        def costly():
+            return [assistant.Engine("x", "X", "Acme One", ("/nonexistent/x",))]
+
+        def broken():
+            raise RuntimeError("a secret path")
+
+        costly.present = broken
+        self.app.assistant = assistant.Assistant(costly)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertIs(self.app.assistant.offered(), False)
+        self.assertEqual(err.getvalue(),
+                         "assistant: the list of assistants could not be read (RuntimeError)\n")
+
+    def test_serve_passes_the_engines_on(self):
+        self.assertEqual(inspect.signature(webui.serve).parameters["engines"].default, ())
+        engine = assistant.Engine("hermes", "Hermes", PROVIDER, ("hermes", "acp"))
+        real, apps = webui.make, []
+
+        def make(*args, **kwargs):
+            server, app, url = real(*args, **kwargs)
+            server.serve_forever = mock.Mock(side_effect=KeyboardInterrupt)
+            apps.append(app)
+            return server, app, url
+
+        with mock.patch.object(webui, "make", make), contextlib.redirect_stdout(io.StringIO()):
+            webui.serve(self.ws, OPERATOR, open_browser=False, engines=(engine,))
+        self.assertEqual([e["id"] for e in apps[0].assistant.engines()], ["hermes"])
 
 
 class TestNoEngines(ServerCase):

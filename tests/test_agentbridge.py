@@ -137,6 +137,15 @@ class StreamAndShape(BridgeBase):
             {"name": "matter", "command": "python", "args": ["mcp.py"],
              "env": [{"name": "MATTER_AUTHOR", "value": "Acme Widgets"}]}]})
 
+    # Could fail: what the agent said about a new session being lost, shared or made up.
+    def test_session_info_is_a_copy_of_what_the_agent_returned(self):
+        bridge, sid = self.session("plain")
+        info = bridge.session_info(sid)
+        self.assertEqual(info, {"sessionId": sid})  # leak-scan: allow (ACP field name)
+        info.clear()
+        self.assertEqual(bridge.session_info(sid), {"sessionId": sid})  # leak-scan: allow (ACP field name)
+        self.assertEqual(bridge.session_info("never-returned"), {})
+
     # Could fail: a plain string handed to Popen, which on some platforms is a command line.
     def test_argv_must_be_a_list_of_strings_and_nothing_is_spawned(self):
         with mock.patch.object(subprocess, "Popen") as popen:

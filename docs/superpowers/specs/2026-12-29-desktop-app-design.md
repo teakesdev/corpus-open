@@ -79,3 +79,32 @@ Each task is its own PR.
 8. Codex and Claude Code engines, existing installs only. Fake-agent tests and one live run each.
 
 Gate: `python -m unittest discover -s tests -v` and `python scripts/leak_scan.py --tree . --redact`
+
+## 7. Addendum, 2026-12-31: what tasks 2 and 3 found
+
+Added after the design was approved. Sections 1 to 6 are unchanged. Everything about Hermes here was measured on Hermes v0.23.6 in a throwaway Hermes home with a stand-in model on 127.0.0.1, and is kept as a test in `tests/test_hermes_contract.py`.
+
+**The bridge's refusals are not what contains Hermes.** Section 2 says the bridge refuses any permission request for a tool outside the Corpus set. Hermes does not ask before most tool calls: with its default settings the model was offered 18 built-in tools (terminal, file writes, web, browser, code execution, memory, delegation), and the case's own tools ran without a question. What contains it is a locked Hermes profile in which those tools do not exist:
+
+| Measured | Consequence |
+|---|---|
+| With the lock, the model is offered only the case's tools (39). A call to `terminal`, which it was never offered, gets "does not exist in this session" and nothing runs | The lock is eleven settings in a profile named `corpus` that Matter Kit creates. It will not change a profile it did not create |
+| Hermes answers `/tools` itself, without a model call: one line naming the case's tool server when locked, a list of built-in tools when not | Every start asks `/tools` before the person can type, and shuts Hermes down unless the answer is that one line |
+| Creating a profile starts a program that installs Hermes's default plugin and turns it on, sometimes seconds later, over settings already made. A Hermes started with it named the plugin's tools beside the case's (the `/tools` check refused it) | Matter Kit's own short Hermes commands run with `HERMES_DISABLE_LAZY_INSTALLS=1`, the lock sets `security.allow_lazy_installs` off so no later Hermes installs into the profile, and every setting is read back before the lock is recorded as holding |
+| An `AGENTS.md` in the conversation's folder is put in the model's instructions unless `--ignore-rules` is given | The launch line is `hermes -p corpus --ignore-rules acp`, in an empty scratch folder |
+| Side tasks (a title for the conversation, a review, compression) are separate model calls, and by default may go to a different provider than the main model | The lock turns them off, so what the notice says about who receives the question stays true. A very long conversation ends in an error instead of being compressed |
+| Closing Hermes without a cancel leaves the answer running at the model; a cancel makes Hermes hang up at once | Turning the assistant off cancels first (task 2) |
+| On a machine running Hermes's background service, one long-lived process serves every profile | The lock sets `gateway.standalone`, so the assistant's background program is the one Matter Kit starts |
+| `hermes -p corpus gateway stop` parks the profile and the next start hangs | Matter Kit never runs it, and clears the parked mark on its own profile |
+| A brand-new Hermes home downloads about 1.2 GB on first use; a profile inside an existing home is about 200 KB | The assistant uses a profile in the person's Hermes, never a second Hermes home. Task 6 has to plan for the first download |
+| Hermes copies any provider key in its environment into the home it is using | Tests give Hermes a bare environment |
+
+**Departures from sections 2 and 6.**
+
+- Task 2 uses a long poll instead of a streaming route, names its routes `/assistant`, keeps consent in each start request instead of a settings file, and gives the agent an empty scratch folder. The reasons are in that commit.
+- Section 2 says the plugin's hooks stay on under Hermes as a second layer. The locked profile turns every plugin off, because a plugin can add tools and hooks Matter Kit has not read, and a new profile comes with one of Hermes's own turned on. The reply checks therefore rest on the bridge alone (task 4).
+- With `security.allow_lazy_installs` off, Hermes fetches nothing by itself in the assistant's profile. A provider that needs a component Hermes has not installed yet would fail there until the person has used it once in Hermes itself. Not seen; the stand-in model needs none.
+- The pin is a range of checked versions (`MIN_VERSION`, `MAX_VERSION` in `matterkit/hermes_engine.py`), today v0.23.6 only. Another version is not offered. The range moves when the contract test passes on it.
+- The assistant is off unless `matter.py ui` is started with `--assistant`.
+
+**Still open.** Whether Nous accepts another app defaulting to its free tier (ty). How a person with no provider gets one: Hermes hands out the free `nous/welcome` model only from its own desktop app or its interactive setup, never to a program talking to `hermes acp`, so task 6 needs its own step. Whether fallback providers a person has set up in Hermes can receive a question (not checked). Nothing here was run with a real model, on Windows, or on a machine with Hermes's background service serving the profile.

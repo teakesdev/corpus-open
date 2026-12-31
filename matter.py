@@ -1554,8 +1554,16 @@ def cmd_ui(args):
         if not sys.stdin.isatty():
             sys.exit("matter ui needs --operator NAME: the person recorded as the author of what is added")
         name = input("Your name (recorded as the author of what you add): ")
+    offer = {}
+    if args.assistant:
+        from matterkit import hermes_engine
+        why = hermes_engine.why_not()
+        if why:
+            print(f"The assistant is off: {why}", file=sys.stderr)
+        offer["engines"] = hermes_engine.engines
     try:
-        webui.serve(args.workspace, webui.check_operator(name), port=args.port, open_browser=not args.no_open)
+        webui.serve(args.workspace, webui.check_operator(name), port=args.port, open_browser=not args.no_open,
+                    **offer)
     except (ValueError, OSError) as e:
         sys.exit(f"matter ui: {e}")
 
@@ -2213,6 +2221,8 @@ def main():
     p.add_argument("--operator", help="your name, recorded as the author of what you add")
     p.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
     p.add_argument("--no-open", action="store_true", help="print the link instead of opening the browser")
+    p.add_argument("--assistant", action="store_true",
+                   help="offer the assistant panel when a supported Hermes is installed")
     p.set_defaults(fn=cmd_ui)
 
     args = ap.parse_args()

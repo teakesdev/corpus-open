@@ -27,6 +27,9 @@ from dataclasses import dataclass
 from . import agentbridge
 
 MAX_TEXT = 20000      # characters in one question
+CHECK_KEEP = 20000    # characters of a reply to an engine's own check
+TITLE_KEEP = 200      # characters of a tool's title rewritten by an engine
+NOT_READY_KEEP = 300  # characters of why an engine was not ready
 MAX_WAIT = 25         # seconds one events() call may wait
 MAX_EVENTS = 20000    # kept per session
 MAX_KEPT = 4_000_000  # characters of events kept per session; the oldest go first
@@ -56,6 +59,19 @@ _FIELDS = {"tool_call": ("id", "title", "kind", "status"), "tool_update": ("id",
            "allowed": ("title", "kind", "id"), "text": ("text",)}
 
 
+class EngineNotReady(Exception):
+    """An engine cannot be used now. The message is plain words for the person, written by Matter
+    Kit's own code, never the agent's text."""
+
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = message
+
+
+class _NotStarted(Exception):
+    """An engine's own step failed in a way it did not explain."""
+
+
 @dataclass(frozen=True)
 class Engine:
     """An agent program the person may choose."""
@@ -65,12 +81,21 @@ class Engine:
     argv: tuple    # the agent command, never a shell line
     env: dict | None = None  # None: the server's own environment
     permission_policy: object = agentbridge.refuse_all
+    prepare: object = None         # () -> None, run before the agent is started
+    check: object = None           # (ask, info) -> None, run before the conversation is ready
+    bridge_options: dict | None = None  # over the Assistant's own
+    tool_words: object = None      # (title) -> str, how a tool's title is shown
 
     def __post_init__(self):
         if not (isinstance(self.id, str) and _ENGINE_ID.fullmatch(self.id)):
             raise ValueError("an engine id is 1-32 of a-z, 0-9 and '-', starting with a letter")
         if not (isinstance(self.argv, tuple) and self.argv and all(isinstance(a, str) for a in self.argv)):
             raise ValueError("argv must be a non-empty tuple of strings, never a command line")
+        for name in ("prepare", "check", "tool_words"):
+            if getattr(self, name) is not None and not callable(getattr(self, name)):
+                raise ValueError(f"{name} must be a function or None")
+        if self.bridge_options is not None and not isinstance(self.bridge_options, dict):
+            raise ValueError("bridge_options must be a dict or None")
 
     def notice(self) -> str:
         return NOTICE.format(name=self.name, provider=self.provider)
@@ -128,7 +153,9 @@ class _Session:
 
 class Assistant:
     def __init__(self, engines=(), *, mcp_servers=None, bridge_options=None, max_sessions=4):
-        self._engines = {}
+        self._engines, self._find_engines = {}, None
+        if callable(engines):  # asked again each time, for an engine that comes and goes
+            self._find_engines, engines = engines, ()
         for engine in engines:
             if engine.id in self._engines:
                 raise ValueError(f"two engines are called {engine.id!r}")
@@ -144,7 +171,34 @@ class Assistant:
 
     def engines(self) -> list:
         return [{"id": e.id, "name": e.name, "provider": e.provider, "notice": e.notice(),
-                 "notice_id": e.notice_id()} for e in self._engines.values()]
+                 "notice_id": e.notice_id()} for e in self._current().values()]
+
+    def offered(self) -> bool:
+        """Whether there is any engine. A function given as the list may carry a cheaper answer as
+        its `present` attribute, for a list that is costly to read."""
+        if self._find_engines is None:
+            return bool(self._engines)
+        present = getattr(self._find_engines, "present", None)
+        if present is None:
+            return bool(self._current())
+        try:
+            return bool(present())
+        except Exception as e:
+            print(f"assistant: the list of assistants could not be read ({type(e).__name__})", file=sys.stderr)
+            return False
+
+    def _current(self) -> dict:
+        """The engines there are now, by id."""
+        if self._find_engines is None:
+            return self._engines
+        found = {}
+        try:
+            for engine in self._find_engines():
+                found.setdefault(engine.id, engine)
+        except Exception as e:
+            print(f"assistant: the list of assistants could not be read ({type(e).__name__})", file=sys.stderr)
+            return {}
+        return found
 
     def session(self, key):
         with self._cond:
@@ -152,7 +206,7 @@ class Assistant:
             return s and s.view()
 
     def start(self, key, case_path, engine_id, agreed) -> dict:
-        engine = self._engines.get(engine_id) if isinstance(engine_id, str) else None
+        engine = self._current().get(engine_id) if isinstance(engine_id, str) else None
         if engine is None:
             raise AssistantError(400, "That assistant isn't set up on this computer.")
         if not isinstance(agreed, str):
@@ -260,7 +314,9 @@ class Assistant:
             bridge.close()
         for _, bridge, agent_session in answering:
             self._cancel(bridge, agent_session)
-        grace = time.monotonic() + float(self._bridge_options.get("cancel_grace", 5.0)) + 1.0
+        longest = max((float(self._options(s.engine).get("cancel_grace", 5.0)) for s, _, _ in answering),
+                      default=0.0)
+        grace = time.monotonic() + longest + 1.0
         for s, _, _ in answering:
             s.thread.join(max(0.0, grace - time.monotonic()))
         with self._cond:
@@ -289,17 +345,25 @@ class Assistant:
                 s.state = state
             self._add(s, what_happened, **fields)
 
+    def _options(self, engine):
+        return dict(self._bridge_options, **(engine.bridge_options or {}))
+
     def _run(self, s, case_path):
-        scratch, bridge, reason = None, None, "stopped"
+        scratch, bridge, reason, not_ready = None, None, "stopped", ""
         try:
             with self._cond:
                 if s.stop:
                     return
+            if s.engine.prepare is not None:
+                self._getting_ready(s, s.engine.prepare)
+                with self._cond:
+                    if s.stop:  # asked for while it ran, which could not be interrupted
+                        return
             scratch = tempfile.mkdtemp(prefix="matterkit-assistant-")
             servers = self._mcp_servers(case_path)
             engine = s.engine
             bridge = agentbridge.AgentBridge(engine.argv, cwd=scratch, env=engine.env,
-                                             permission_policy=engine.permission_policy, **self._bridge_options)
+                                             permission_policy=engine.permission_policy, **self._options(engine))
             with self._cond:
                 if s.stop:
                     return
@@ -308,10 +372,18 @@ class Assistant:
             agent_session = bridge.new_session(scratch, servers)
             with self._cond:
                 s.agent_session = agent_session
+            if engine.check is not None:
+                self._getting_ready(s, engine.check, lambda text: self._ask_quietly(bridge, agent_session, text),
+                                    bridge.session_info(agent_session))
+                with self._cond:
+                    if s.stop:
+                        return
             self._emit(s, "ready", state="ready")
             self._converse(s, bridge, agent_session)
         except Exception as e:  # every way the agent can fail ends the session, and says so plainly
             reason = self._reason(s, e)
+            if reason == "not_ready":
+                not_ready = str(e.message)[:NOT_READY_KEEP]
         finally:
             try:
                 if bridge is not None:
@@ -323,7 +395,33 @@ class Assistant:
                     if s.stop:
                         reason = "stopped"
                     s.running, s.state, s.question = False, "ended", None
-                    self._add(s, "ended", reason=reason, message=ENDED[reason].format(name=s.engine.name))
+                    message = not_ready if reason == "not_ready" else ENDED[reason].format(name=s.engine.name)
+                    self._add(s, "ended", reason=reason, message=message)
+
+    def _getting_ready(self, s, step, *args):
+        """Run an engine's own step. What it raises other than EngineNotReady is only named."""
+        try:
+            step(*args)
+        except (EngineNotReady, agentbridge.BridgeError):
+            raise  # the bridge's own failures (the agent died, went quiet) keep their own reason
+        except Exception as e:
+            with self._cond:
+                stopped = s.stop
+            if not stopped:
+                print(f"assistant {s.engine.id}: {type(e).__name__} while getting ready", file=sys.stderr)
+            raise _NotStarted() from e
+
+    @staticmethod
+    def _ask_quietly(bridge, agent_session, text):
+        """One question of the engine's own: (reply, stop reason). Nothing of it reaches the page."""
+        reply, kept, stop = [], 0, None
+        for event in bridge.prompt(agent_session, text):
+            if event["type"] == "text":
+                reply.append(event["text"][:CHECK_KEEP - kept])
+                kept += len(reply[-1])
+            elif event["type"] == "done":
+                stop = event["stop_reason"]
+        return "".join(reply), stop
 
     def _reason(self, s, error):
         """Why the session ended, with a note in the terminal where one helps. The exception's own
@@ -332,6 +430,10 @@ class Assistant:
             if s.stop:
                 return "stopped"
             starting = s.state == "starting"
+        if isinstance(error, EngineNotReady):
+            return "not_ready"
+        if isinstance(error, _NotStarted):
+            return "failed"
         if isinstance(error, agentbridge.AgentExited):
             print(f"assistant {s.engine.id}: the agent exited (code {error.returncode})", file=sys.stderr)
             if os.environ.get("MATTERKIT_ASSISTANT_DEBUG") == "1":
@@ -398,4 +500,15 @@ class Assistant:
             names = _FIELDS[kind]
         else:
             return
-        self._emit(s, kind, **{name: event.get(name) for name in names})
+        fields = {name: event.get(name) for name in names}
+        if s.engine.tool_words is not None and fields.get("title") is not None:
+            fields["title"] = self._words(s.engine.tool_words, fields["title"])
+        self._emit(s, kind, **fields)
+
+    @staticmethod
+    def _words(tool_words, title):
+        try:
+            words = tool_words(title)
+            return _clean(words)[:TITLE_KEEP] if isinstance(words, str) else "a tool"
+        except Exception:
+            return "a tool"
