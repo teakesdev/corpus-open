@@ -8,13 +8,17 @@ import { A, B, Ev, boot, byText, caseHash, fixtureHandler, ok } from "./dom.mjs"
 const noticeFor = (name, provider) => `The assistant is a separate AI program on this computer: ${name}. When you ask it something, ` +
   `your question and whatever it reads from this case to answer are sent to ${provider}. That program may also keep its own ` +
   "record of the conversation on this computer. Nothing has been sent yet, and nothing " +
-  "is sent until you choose Start. Matter Kit checks a quotation against your documents only when the answer names the " +
-  "document it comes from. It does not check citations to cases or laws, and it cannot tell whether an answer is right, so " +
+  "is sent until you choose Start. After each answer, Matter Kit checks a quotation against your documents when the answer " +
+  "names the document it comes from, and looks up the answer's citations. To look one up it sends the citation alone, and " +
+  "nothing else from your case: citations to cases go to CourtListener when you have saved a CourtListener key, and " +
+  "citations to laws go to Corpus (corpuslaw.us). Case law lookups shows how to turn these off for a case. A citation that " +
+  "is found can still be wrong for the point it is cited for, and Matter Kit cannot tell whether an answer is right, so " +
   "check every quote and citation yourself. It is not a lawyer, and this is not legal advice.";
 const engine = (id, name, provider, notice_id) => ({ id, name, provider, notice: noticeFor(name, provider), notice_id });
 const HERMES = engine("hermes", "Hermes", "the AI provider set up in Hermes on this computer", "0123456789abcdef");
 const OTHER = engine("other", "Other Helper", "Acme Widgets", "fedcba9876543210");
-const STANDING = "Quotations are checked only when the answer names the document. Check every quote and citation yourself.";
+const STANDING = "Quotations are checked only when the answer names the document, and a citation that is found can still be wrong. " +
+  "Check every quote and citation yourself.";
 
 async function start({ assistant = true } = {}) {
   const handler = (req) => {
@@ -539,8 +543,9 @@ const result = (state, more = {}) => ({ state, exact: 0, problems: 0, unchecked:
 const item = (verdict, quote, more = {}) => ({ verdict, quote, cite: "", found_on: "", note: "", ...more });
 const done = (n, stop_reason = "end_turn") => ev(n, "done", { stop_reason, checking: true });
 const checks = (env) => log(env).querySelectorAll(".assistant-checked");
-// what one check's place says: a line as its words, a list as the words of its items
-const said = (box) => box.childNodes.map((n) => (n.tagName === "UL" ? n.querySelectorAll("li").map((li) => li.textContent) : n.textContent));
+// what one place says: a line as its words, a list as the words of its items; a block says what its places say, in order
+const lines = (place) => place.childNodes.map((n) => (n.tagName === "UL" ? n.querySelectorAll("li").map((li) => li.textContent) : n.textContent));
+const said = (block) => block.childNodes.flatMap(lines);
 
 async function answeredAndChecked(found) {
   const env = await start();
@@ -599,7 +604,7 @@ test("quotations that could not be checked are not called problems", async () =>
 test("a check that failed says so", async () => {
   const { env, lines } = await answeredAndChecked(result("failed"));
   assert.deepEqual(lines, ["The quotations in this answer could not be checked.", CASE_LAW]);
-  assert.equal(checks(env)[0].childNodes.at(-1).className, "assistant-note");
+  assert.equal(checks(env)[0].childNodes[0].childNodes.at(-1).className, "assistant-note");
 });
 
 test("an answer that was cut short keeps its words and is checked after them", async () => {
@@ -642,4 +647,163 @@ test("what a check says about markup is text, and makes no element", async () =>
   assert.equal(panel(env).querySelectorAll("img").length, 0);
   assert.deepEqual(lines[1], [`“${evil}” (${evil}) is on ${evil}, not the page given.`, `${evil}: ${evil}`]);
   assert.deepEqual(lines[3], [`“${evil}” (${evil}): ${evil}`]);
+});
+
+// --- looking up a finished answer's citations ---
+// How it could fail: a citation no source has is drawn as fine, or one nobody looked up as found; a result
+// lands under another answer or in the other check's place; "looking up" stays for ever; a source's words,
+// or the assistant's own, become markup, or a link leads somewhere that is not https.
+const LOOKING = "Looking up citations…";
+const NOT_LOOKED_UP = "Citations were not looked up.";
+const LIMITS = "Found means a source holds something at that citation. It does not mean it says what this answer says, " +
+  "that it is still good law, or that a page number is right.";
+const lookup = (state, more = {}) => ({ state, found: 0, problems: 0, unlooked: 0, items: [], more: 0, notes: [],
+  sent: { courtlistener: 0, corpus: 0 }, cut: false, ...more });
+const cite = (group, name, more = {}) => ({ group, kind: "case", cite: name, outcome: "", detail: "", case_file: "", url: "", ...more });
+const citing = (n) => ev(n, "done", { stop_reason: "end_turn", citing: true });
+const both = (n) => ev(n, "done", { stop_reason: "end_turn", checking: true, citing: true });
+
+async function answeredAndLookedUp(found) {
+  const env = await start();
+  await chat(env);
+  await feed(env, [ev(2, "user", { text: "q" }), ev(3, "text", { text: "a" }), citing(4)]);
+  assert.deepEqual(checks(env).map(said), [[LOOKING]]);
+  assert.match(log(env).textContent, /Not checked against your documents\./, "no quotation check follows this one");
+  await feed(env, [ev(5, "cited", found)]);
+  assert.equal(checks(env).length, 1);
+  return { env, block: checks(env)[0], lines: said(checks(env)[0]) };
+}
+
+test("an answer that cites nothing says only that", async () => {
+  const { lines } = await answeredAndLookedUp(lookup("none", { sent: { courtlistener: 1, corpus: 1 } }));
+  assert.deepEqual(lines, ["This answer cites no cases or laws."]);
+});
+
+test("a long answer that cites nothing in its first part does not claim more than was read", async () => {
+  const { lines } = await answeredAndLookedUp(lookup("none", { cut: true }));
+  assert.deepEqual(lines, ["The first part of this answer cites no cases or laws.", "Only the first part of this answer was looked at."]);
+});
+
+test("a found citation with no address at all is plain words", async () => {
+  const one = { group: "found", kind: "case", cite: "1 F.4th 2", outcome: "FOUND", detail: "", case_file: "" };  // no url
+  const { block, lines } = await answeredAndLookedUp(lookup("ok", { found: 1, items: [one] }));
+  assert.deepEqual(lines.slice(0, 2), ["1 citation was found:", ["1 F.4th 2"]]);
+  assert.equal(block.querySelectorAll("a").length, 0);
+});
+
+test("a lookup that failed says only that", async () => {
+  const { lines } = await answeredAndLookedUp(lookup("failed", { sent: {} }));
+  assert.deepEqual(lines, ["The citations in this answer could not be looked up."]);
+});
+
+test("flagged citations come first, then those not looked up, then those found", async () => {
+  const { block, lines } = await answeredAndLookedUp(lookup("problems", { problems: 2, unlooked: 3, found: 2, more: 1, cut: true,
+    notes: ["Citations to cases were not looked up: a note.", "Another note."], sent: { courtlistener: 1, corpus: 2 }, items: [
+      cite("problem", "1 U.S. 1", { outcome: "NOT FOUND", detail: "Nothing there.", case_file: "your case file has it as open" }),
+      cite("problem", "2 U.S. 2", { outcome: "NAME DIFFERS" }),
+      cite("unlooked", "3 U.S. 3", { detail: "not looked up" }),
+      cite("unlooked", "Code § 4", { detail: "not looked up: the search did not finish", case_file: "on file" }),
+      cite("found", "Code § 5", { detail: "Corpus: Invented section" }),
+      cite("found", "6 U.S. 6", { case_file: "on file" })] }));
+  assert.deepEqual(lines, ["2 citations were flagged:",
+    ["NOT FOUND · 1 U.S. 1: Nothing there. (your case file has it as open)", "NAME DIFFERS · 2 U.S. 2"],
+    "3 citations were not looked up:", ["3 U.S. 3", "Code § 4: not looked up: the search did not finish (on file)"],
+    "Citations to cases were not looked up: a note.", "Another note.",
+    "2 citations were found:", ["Code § 5: Corpus: Invented section", "6 U.S. 6 (on file)"],
+    "…and 1 more.", "Only the first part of this answer was looked at.",
+    "Sent the citations alone: 1 request to CourtListener and 2 requests to Corpus.", LIMITS]);
+  const head = block.querySelector(".error");
+  assert.equal(head.textContent, lines[0]);
+  assert.equal(block.querySelectorAll(".error").length, 1);
+});
+
+test("one citation of each sort is counted in the singular, and the counts are the server's", async () => {
+  assert.deepEqual((await answeredAndLookedUp(lookup("problems", { problems: 1, items: [cite("problem", "x", { outcome: "NOT FOUND" })] }))).lines,
+    ["1 citation was flagged:", ["NOT FOUND · x"], LIMITS]);
+  assert.deepEqual((await answeredAndLookedUp(lookup("unlooked", { unlooked: 1, items: [cite("unlooked", "x")] }))).lines,
+    ["1 citation was not looked up:", ["x"], LIMITS]);
+  assert.deepEqual((await answeredAndLookedUp(lookup("ok", { found: 1, items: [cite("found", "x")] }))).lines,
+    ["1 citation was found:", ["x"], LIMITS]);
+  assert.deepEqual((await answeredAndLookedUp(lookup("problems", { problems: 9, found: 4, more: 13 }))).lines,
+    ["9 citations were flagged:", "4 citations were found:", "…and 13 more.", LIMITS]);
+});
+
+test("what was sent is said for each source that was sent something", async () => {
+  for (const [courtlistener, corpus, words] of [[1, 0, "1 request to CourtListener"], [2, 0, "2 requests to CourtListener"],
+    [0, 1, "1 request to Corpus"], [0, 3, "3 requests to Corpus"]]) {
+    const { lines } = await answeredAndLookedUp(lookup("ok", { sent: { courtlistener, corpus } }));
+    assert.deepEqual(lines, [`Sent the citations alone: ${words}.`, LIMITS]);
+  }
+});
+
+test("a found citation with an https address is a link that opens apart", async () => {
+  const url = "https://www.courtlistener.com/opinion/1/x/";
+  const { block, lines } = await answeredAndLookedUp(lookup("problems", { problems: 1, found: 2, items: [
+    cite("problem", "bad", { outcome: "NAME DIFFERS", url }),
+    cite("found", "1 U.S. 1", { detail: "CourtListener: Invented", url }),
+    cite("found", "2 U.S. 2", { url: "http://www.courtlistener.com/x" })] }));
+  const links = block.querySelectorAll("a");
+  assert.equal(links.length, 1);
+  assert.deepEqual(["href", "target", "rel"].map((k) => links[0].getAttribute(k)), [url, "_blank", "noopener noreferrer"]);
+  assert.equal(links[0].textContent, "1 U.S. 1");
+  assert.deepEqual(lines[3], ["1 U.S. 1: CourtListener: Invented", "2 U.S. 2"]);
+});
+
+test("what a lookup says about markup is text, and makes no element", async () => {
+  const evil = "<img src=x onerror=alert(1)>";
+  const all = { outcome: evil, detail: evil, case_file: evil };
+  const { env, lines } = await answeredAndLookedUp(lookup("problems", { problems: 1, unlooked: 1, found: 2, notes: [evil], items: [
+    cite("problem", evil, { ...all, url: evil }), cite("unlooked", evil, { ...all, url: evil }),
+    cite("found", evil, { ...all, url: evil }), cite("found", evil, { ...all, url: "javascript:alert(1)" })] }));
+  assert.equal(panel(env).querySelectorAll("img").length, 0);
+  assert.equal(checks(env)[0].querySelectorAll("a").length, 0);
+  assert.deepEqual(lines[1], [`${evil} · ${evil}: ${evil} (${evil})`]);
+  assert.deepEqual(lines[3], [`${evil}: ${evil} (${evil})`]);
+  assert.equal(lines[4], evil);
+  assert.deepEqual(lines[6], [`${evil}: ${evil} (${evil})`, `${evil}: ${evil} (${evil})`]);
+});
+
+const QUOTES_NONE = "This answer quotes nothing from a named document, so nothing was checked.";
+const CITES_NONE = "This answer cites no cases or laws.";
+
+test("quotations fill the first place and citations the second, whichever arrives first and wherever the block is", async () => {
+  for (const order of [["checked", "cited"], ["cited", "checked"]]) {
+    const env = await start();
+    await chat(env);
+    await feed(env, [ev(2, "user", { text: "first" }), ev(3, "text", { text: "one" }), both(4)]);
+    assert.deepEqual(checks(env).map(said), [[CHECKING, LOOKING]]);
+    await feed(env, [ev(5, "user", { text: "second" })], "answering");
+    const results = { checked: result("none"), cited: lookup("none") };
+    await feed(env, [ev(6, order[0], results[order[0]])], "answering");
+    assert.equal(said(checks(env)[0]).filter((l) => l === CHECKING || l === LOOKING).length, 1);
+    await feed(env, [ev(7, order[1], results[order[1]])], "answering");
+    assert.deepEqual(checks(env).map(said), [[QUOTES_NONE, CITES_NONE]]);
+    const text = log(env).textContent;
+    assert.ok(text.indexOf(CITES_NONE) < text.indexOf("second"), text);
+    assert.doesNotMatch(text, /not checked here/);
+  }
+});
+
+test("a place nothing more can come of says so, and a filled one keeps its result", async () => {
+  for (const [state, last] of [["ended", "ended"], ["ready", null]]) {
+    for (const [arrived, want] of [[null, [UNCHECKED, NOT_LOOKED_UP]], ["checked", [QUOTES_NONE, NOT_LOOKED_UP]],
+      ["cited", [UNCHECKED, CITES_NONE]]]) {
+      const env = await start();
+      await chat(env);
+      await feed(env, [ev(2, "user", { text: "q" }), both(3)]);
+      const held = checks(env)[0];
+      let n = 4;
+      if (arrived) await feed(env, [ev(n++, arrived, arrived === "checked" ? result("none") : lookup("none"))]);
+      if (last) await feed(env, [ev(n, last, { reason: "stopped", message: "The assistant was turned off." })], state);
+      else await answer(env, waiting(env, "GET", EVENTS), { events: [], session: null });
+      assert.deepEqual(said(held), want);
+    }
+  }
+});
+
+test("a result with no place kept for it is drawn at the end", async () => {
+  const env = await start();
+  await chat(env);
+  await feed(env, [ev(2, "checked", result("none")), ev(3, "cited", lookup("none"))]);
+  assert.deepEqual(checks(env).map(said), [[QUOTES_NONE, CASE_LAW], [CITES_NONE]]);
 });

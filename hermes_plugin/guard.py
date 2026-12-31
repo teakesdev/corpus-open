@@ -104,6 +104,8 @@ def _explain(kind: str, reason: str, error: Exception | None = None, has_key: bo
         return f"{_WHAT[kind][0]} were not looked up: " + NO_FOLDER
     if reason == "no_key":
         return NO_KEY
+    if reason == "stopped":  # the plugin never asks a check to stop; said for whoever does
+        return f"{_WHAT[kind][0]} were not looked up: the check was stopped first."
     if reason == "refused":
         return not_allowed(kind, error)
     if kind == "statute":

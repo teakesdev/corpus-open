@@ -4,6 +4,8 @@ A person asks an AI agent about the open case. These tests drive the real app ov
 the scripted fake agents in tests/fixtures. Most of them are about what must not happen: nothing
 starting before the notice is accepted, the agent getting the case folder as its own, its stderr
 or its thoughts reaching the page, one case's conversation showing under another. Invented data only.
+Answers' citations are looked up as shipped, so every test here runs with its own settings folder, no
+key, and CourtListener and Corpus closed off.
 Run: python3 -m unittest tests.test_webui_assistant
 """
 import contextlib
@@ -24,7 +26,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from webui_helpers import KIT, OPERATOR, ServerCase, webui  # noqa: E402
 from test_quotecheck import build_case  # noqa: E402
+from test_hermes_plugin import REPLY, TOKEN, cl_answer, fake_rpc  # noqa: E402
 from matterkit import assistant, replycheck  # noqa: E402
+from matterkit.adapters import corpus_search, courtlistener_citations  # noqa: E402
 
 FAKE = os.path.join(KIT, "tests", "fixtures", "fake_acp_agent.py")
 PANEL_FAKE = os.path.join(KIT, "tests", "fixtures", "fake_acp_agent_panel.py")
@@ -46,6 +50,7 @@ class Base(ServerCase):
 
     def setUp(self):
         super().setUp()
+        self.keep_the_network_out()
         self.made = []  # scratch folders the server made
         real = tempfile.mkdtemp
 
@@ -61,6 +66,26 @@ class Base(ServerCase):
         self.logs = {}
         self.make_assistant()
 
+    def keep_the_network_out(self):
+        """Answers' citations are looked up as shipped. No test may read this machine's saved key or
+        send anything. The lookup swallows what an adapter raises, so what was tried is also kept and
+        looked at when the test ends."""
+        self.reached = []
+
+        def closed(*args, **kwargs):
+            self.reached.append("sent")
+            raise AssertionError("a test reached the network")
+
+        environ = mock.patch.dict(os.environ, {"MATTER_KIT_CONFIG": os.path.join(self.tmp, "config")})
+        environ.start()  # stopping it puts the whole environment back, what is popped below too
+        self.addCleanup(environ.stop)
+        os.environ.pop("COURTLISTENER_TOKEN", None)
+        os.environ.pop("CORPUS_API_KEY", None)
+        for p in (mock.patch.object(courtlistener_citations, "post_form", closed),
+                  mock.patch.object(corpus_search.CorpusSearchAdapter, "_rpc", closed)):
+            p.start()
+            self.addCleanup(p.stop)
+
     def make_assistant(self, **options):
         engines = [self.engine(s, FAKE) for s in SCENARIOS] + [self.engine(s, PANEL_FAKE) for s in PANEL_SCENARIOS]
         engines.append(assistant.Engine("missing", "Missing Agent", PROVIDER, ("/nonexistent/acme-agent",)))
@@ -72,6 +97,7 @@ class Base(ServerCase):
             self.app.assistant.close()
             self.assertEqual(self.app.assistant.live(), 0)
             self.assertEqual([p for p in self.made if os.path.exists(p)], [])
+            self.assertEqual(self.reached, [])
         finally:
             super().tearDown()
 
@@ -184,9 +210,13 @@ class TestConsent(Base):
             "The assistant is a separate AI program on this computer: Hermes. When you ask it something, your "
             "question and whatever it reads from this case to answer are sent to Acme AI. That program may also "
             "keep its own record of the conversation on this computer. Nothing has been sent yet, and nothing is "
-            "sent until you choose Start. Matter Kit checks a quotation against your documents only when the "
-            "answer names the document it comes from. It does not check citations to cases or laws, and it cannot tell "
-            "whether an answer is right, so check every quote and citation yourself. It is not a lawyer, and this is not legal advice."))
+            "sent until you choose Start. After each answer, Matter Kit checks a quotation against your documents "
+            "when the answer names the document it comes from, and looks up the answer's citations. To look one up "
+            "it sends the citation alone, and nothing else from your case: citations to cases go to CourtListener "
+            "when you have saved a CourtListener key, and citations to laws go to Corpus (corpuslaw.us). Case law "
+            "lookups shows how to turn these off for a case. A citation that is found can still be wrong for the "
+            "point it is cited for, and Matter Kit cannot tell whether an answer is right, so check every quote and "
+            "citation yourself. It is not a lawyer, and this is not legal advice."))
 
     def test_an_engine_is_checked_when_made(self):
         for bad in (("Bad Id", ("x",)), ("a" * 33, ("x",)), ("ok", "a command line"), ("ok", ["x"]), ("ok", ())):
@@ -196,7 +226,7 @@ class TestConsent(Base):
 
 class TestConversation(Base):
     def test_ask_and_be_answered_twice(self):
-        self.make_assistant(reply_check=None)  # it counts on nothing following an answer
+        self.make_assistant(reply_check=None, cite_check=None)  # it counts on nothing following an answer
         answer = self.start("stream")
         self.assertEqual((answer["session"]["engine"], answer["session"]["state"]), ("stream", "starting"))
         self.assertEqual(self.until("ready"), [{"n": 1, "type": "ready"}])
@@ -621,7 +651,7 @@ class TestLongPoll(Base):
         self.assertLess(time.monotonic() - began, 5)
 
     def test_only_the_newest_events_are_kept(self):
-        self.make_assistant(reply_check=None)  # it counts on nothing following an answer
+        self.make_assistant(reply_check=None, cite_check=None)  # it counts on nothing following an answer
         with mock.patch.object(assistant, "MAX_EVENTS", 3):
             self.ready("plain")
             self.ask()
@@ -631,7 +661,7 @@ class TestLongPoll(Base):
 
 
     def test_what_is_kept_has_a_size_limit(self):
-        self.make_assistant(reply_check=None)  # it counts on nothing following an answer
+        self.make_assistant(reply_check=None, cite_check=None)  # it counts on nothing following an answer
         with mock.patch.object(assistant, "MAX_KEPT", 120):
             self.ready("plain")
             for n in range(4):
@@ -857,17 +887,8 @@ class TestGettingReady(Base):
         self.assertLess(time.monotonic() - began, 15)
 
 
-class TestReplyChecks(Base):
-    """After an answer, its quotations are checked against the case's documents.
-
-    How it could fail: an invented quotation gets no warning; the check runs on an answer the person
-    stopped, or on the engine's own question before anyone asked anything; a check that breaks or
-    takes long ends the conversation, loses a question, or keeps it from being turned off; the
-    notice still says nothing is checked, or says more than is."""
-
-    EXACT = 'The deputy said he "never saw the warrant before the arrest" (Doc. 16 at 2). '
-    INVENTED = 'He also "forged the warrant himself" (Doc. 16 at 2). '
-    PASSED = {"state": "ok", "exact": 1, "problems": 0, "unchecked": 0, "items": [], "more": 0, "cut": False}
+class Says(Base):
+    """An engine whose answer is chosen by the test."""
 
     def use(self, scenario="say", say="", fake=PANEL_FAKE, check=None, **options):
         """An assistant with one engine, "x", whose answer is `say`. Checking is as shipped unless
@@ -893,6 +914,30 @@ class TestReplyChecks(Base):
 
     def assert_nothing_follows(self, events):
         self.assertEqual(self.events(events[-1]["n"], 1)["events"], [])
+
+    def slow(self, hold=10.0, result=None):
+        """A check or lookup that waits until released, or for `hold` seconds."""
+        entered, release = threading.Event(), threading.Event()
+
+        def check(case, text, *stopped):  # a lookup is also handed a way to ask whether to stop
+            entered.set()
+            release.wait(hold)
+            return result or self.PASSED
+
+        return check, entered, release
+
+
+class TestReplyChecks(Says):
+    """After an answer, its quotations are checked against the case's documents.
+
+    How it could fail: an invented quotation gets no warning; the check runs on an answer the person
+    stopped, or on the engine's own question before anyone asked anything; a check that breaks or
+    takes long ends the conversation, loses a question, or keeps it from being turned off; the
+    notice still says nothing is checked, or says more than is."""
+
+    EXACT = 'The deputy said he "never saw the warrant before the arrest" (Doc. 16 at 2). '
+    INVENTED = 'He also "forged the warrant himself" (Doc. 16 at 2). '
+    PASSED = {"state": "ok", "exact": 1, "problems": 0, "unchecked": 0, "items": [], "more": 0, "cut": False}
 
     def test_an_invented_quotation_is_reported(self):
         build_case(self.alpha)
@@ -952,17 +997,6 @@ class TestReplyChecks(Base):
                 kind = "KeyError" if check is broken else "TypeError"
                 self.assertEqual(err.getvalue(), f"assistant x: {kind} while checking a reply\n" * 2)
                 self.post("/stop")
-
-    def slow(self, hold=10.0):
-        """A check that waits until released, or for `hold` seconds."""
-        entered, release = threading.Event(), threading.Event()
-
-        def check(case, text):
-            entered.set()
-            release.wait(hold)
-            return self.PASSED
-
-        return check, entered, release
 
     def test_a_question_asked_while_checking_waits_its_turn(self):
         check, entered, release = self.slow()
@@ -1050,7 +1084,7 @@ class TestReplyChecks(Base):
         self.assertEqual([(e["stop_reason"], e["checking"]) for e in got if e["type"] == "done"], [("stalled", True)])
 
     def test_checking_turned_off_altogether(self):
-        self.use(say=self.INVENTED, reply_check=None)
+        self.use(say=self.INVENTED, reply_check=None, cite_check=None)
         got = self.answered("done")
         self.assertNotIn("checking", got[-1])
         self.assert_nothing_follows(got)
@@ -1067,7 +1101,7 @@ class TestReplyChecks(Base):
         items = [{"verdict": "not found", "quote": "q" * 300, "cite": "", "found_on": "", "note": ""}]
         result = dict(self.PASSED, state="problems", items=items)
         with mock.patch.object(assistant, "MAX_KEPT", 200):
-            self.use(say="Some words.", reply_check=lambda *a: result)
+            self.use(say="Some words.", reply_check=lambda *a: result, cite_check=None)
             self.answered()
         self.assertEqual([e["type"] for e in self.events()["events"]], ["checked"])
 
@@ -1086,11 +1120,265 @@ class TestReplyChecks(Base):
         self.assertEqual(self.answered()[-1]["problems"], 1)
 
     def test_the_notice_says_what_is_and_is_not_checked(self):
-        self.assertIn("Matter Kit checks a quotation against your documents only when the answer names the "
-                      "document it comes from. It does not check citations to cases or laws, and it cannot tell "
-                      "whether an answer is right, so check every quote and citation yourself. It is not a lawyer",
-                      assistant.NOTICE)
+        self.assertIn("After each answer, Matter Kit checks a quotation against your documents when the answer "
+                      "names the document it comes from, and looks up the answer's citations.", assistant.NOTICE)
+        self.assertIn("so check every quote and citation yourself. It is not a lawyer", assistant.NOTICE)
+        self.assertNotIn("does not check citations", assistant.NOTICE)
         self.assertNotIn("not checked against your documents yet", assistant.NOTICE)
+
+
+class TestCiteLookups(Says):
+    """After an answer, its citations are looked up.
+
+    How it could fail: a citation no source has is not flagged; something is sent for an answer that
+    cites nothing, was stopped, or was the engine's own question; one check breaking or taking long
+    silences the other, ends the conversation or loses a question; turning the assistant off waits
+    for a lookup or starts one; what a lookup returns passes for another event."""
+
+    FAILED = {"state": "failed", "found": 0, "problems": 0, "unlooked": 0, "items": [], "more": 0, "notes": [],
+              "sent": {}, "cut": False}
+    FOUND = {"state": "ok", "found": 1, "problems": 0, "unlooked": 0, "items": [], "more": 0, "notes": [],
+             "sent": {"courtlistener": 1, "corpus": 0}, "cut": False}
+    QUOTED = {"state": "ok", "exact": 1, "problems": 0, "unchecked": 0, "items": [], "more": 0, "cut": False}
+
+    def sources(self):
+        """A saved key, and CourtListener and Corpus standing in. Returns what was sent to them."""
+        sent = []
+        os.environ["COURTLISTENER_TOKEN"] = TOKEN  # the environment is put back after each test
+
+        def post(url, data, token, timeout=None):
+            sent.append(data["text"])
+            return cl_answer(data["text"])
+
+        def rpc(adapter, payload):
+            if payload["method"] != "initialize":
+                sent.append(payload["params"]["arguments"]["query"])
+            return fake_rpc(adapter, payload)
+
+        for p in (mock.patch.object(courtlistener_citations, "post_form", post),
+                  mock.patch.object(corpus_search.CorpusSearchAdapter, "_rpc", rpc)):
+            p.start()
+            self.addCleanup(p.stop)
+        return sent
+
+    def both(self, **options):
+        """One answered question, through the lookup: (done, everything after it)."""
+        self.use(say="Some words.", **options)
+        got = self.answered("cited")
+        at = [e["type"] for e in got].index("done")
+        return got[at], got[at + 1:]
+
+    def test_a_found_case_and_a_missing_one(self):
+        sent = self.sources()
+        self.use(say=REPLY)
+        got = self.answered("cited")
+        self.assertEqual([e["type"] for e in got][-3:], ["done", "checked", "cited"])
+        done, _, cited = got[-3:]
+        self.assertEqual((done["checking"], done["citing"]), (True, True))
+        self.assertEqual((cited["state"], cited["found"], cited["problems"], cited["unlooked"]), ("problems", 2, 2, 0))
+        self.assertEqual(cited["sent"], {"courtlistener": 1, "corpus": 2})
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(self.state(), "ready")
+
+    def test_an_answer_with_no_citations(self):
+        sent = self.sources()
+        self.use(say="The motion is set for hearing.")
+        cited = self.answered("cited")[-1]
+        self.assertEqual((cited["state"], cited["sent"]), ("none", {"courtlistener": 0, "corpus": 0}))
+        self.assertEqual(sent, [])
+
+    def test_a_stopped_answer_is_not_looked_up(self):
+        heard = []
+        self.use("wait_cancel", fake=FAKE, cite_check=lambda *a: heard.append(a))
+        self.ask()
+        self.until("text", after=1)
+        self.post("/cancel")
+        got = self.until("done", after=1)
+        self.assertEqual(got[-1]["stop_reason"], "cancelled")
+        self.assertNotIn("checking", got[-1])
+        self.assertNotIn("citing", got[-1])
+        self.assert_nothing_follows(got)
+        self.assertEqual(heard, [])
+
+    def test_a_blank_answer_is_not_looked_up(self):
+        heard = []
+        self.use(say="  \n ", cite_check=lambda *a: heard.append(a))
+        got = self.answered("done")
+        self.assertNotIn("citing", got[-1])
+        self.assert_nothing_follows(got)
+        self.assertEqual(heard, [])
+
+    def test_the_lookup_is_given_the_case_and_the_whole_answer(self):
+        heard = []
+        self.use(say="Some words. " * 3, cite_check=lambda case, text, stopped: heard.append((case, text)) or self.FOUND)
+        self.answered("cited")
+        (case, text), = heard
+        self.assertEqual((os.path.realpath(case), text), (os.path.realpath(self.alpha), "Some words. " * 3))
+
+    def test_either_check_can_be_off(self):
+        self.use(say="Some words.", cite_check=None)
+        got = self.answered()
+        done = got[-2]
+        self.assertEqual((done["type"], done["checking"]), ("done", True))
+        self.assertNotIn("citing", done)
+        self.assert_nothing_follows(got)
+        self.post("/stop")
+        self.use(say="Some words.", reply_check=None)
+        got = self.answered("cited")
+        done, cited = got[-2:]
+        self.assertEqual((done["type"], done["citing"], cited["type"]), ("done", True, "cited"))
+        self.assertNotIn("checking", done)
+        self.assert_nothing_follows(got)
+
+    def test_a_lookup_that_breaks_is_said_and_the_conversation_goes_on(self):
+        def broken(case, text, stopped):
+            raise KeyError("a secret path")
+
+        for check in (broken, lambda case, text, stopped: None):  # one that answers nonsense, too
+            with self.subTest(check=check):
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.use(say="Some words.", cite_check=check)
+                    got = self.answered("cited")
+                    again = self.answered("cited", after=got[-1]["n"])
+                self.assertEqual(got[-1], dict(self.FAILED, n=got[-1]["n"], type="cited"))
+                self.assertEqual(again[-1]["state"], "failed")
+                kind = "KeyError" if check is broken else "TypeError"
+                self.assertEqual(err.getvalue(), f"assistant x: {kind} while looking up citations\n" * 2)
+                self.post("/stop")
+
+    def test_one_check_breaking_does_not_stop_the_other(self):
+        def broken(case, text, *stopped):
+            raise KeyError("a secret path")
+
+        for options, states, words in (
+                ({"reply_check": broken, "cite_check": lambda *a: self.FOUND}, ["failed", "ok"], "checking a reply"),
+                ({"reply_check": lambda *a: self.QUOTED, "cite_check": broken}, ["ok", "failed"],
+                 "looking up citations")):
+            with self.subTest(words=words):
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    _, after = self.both(**options)
+                self.assertEqual([(e["type"], e["state"]) for e in after], list(zip(("checked", "cited"), states)))
+                self.assertEqual(err.getvalue(), f"assistant x: KeyError while {words}\n")
+                self.post("/stop")
+
+    def test_a_lookup_that_takes_too_long_is_given_up(self):
+        lookup, entered, release = self.slow(30.0, self.FOUND)
+        self.addCleanup(release.set)
+        with mock.patch.object(assistant, "CITE_SECONDS", 0.5), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.use(say="Some words.", cite_check=lookup)
+            began = time.monotonic()
+            got = self.answered("cited")
+            self.assertLess(time.monotonic() - began, 10)
+            self.assertEqual(got[-1], dict(self.FAILED, n=got[-1]["n"], type="cited"))
+            self.assertEqual(self.state(), "ready")
+            self.ask("And then?")
+            self.assertEqual(self.until("done", after=got[-1]["n"])[-1]["type"], "done")
+        self.assertEqual(err.getvalue().splitlines()[0], "assistant x: looking up citations took too long")
+
+    def test_turning_off_does_not_wait_for_a_lookup(self):
+        lookup, entered, release = self.slow(30.0, self.FOUND)
+        self.addCleanup(release.set)
+        self.use(say="Some words.", cite_check=lookup)
+        self.answered()
+        self.assertTrue(entered.wait(10))
+        began = time.monotonic()
+        self.assertEqual(self.post("/stop")["session"]["state"], "ended")
+        self.assertLess(time.monotonic() - began, 2.0)
+        events = self.events()["events"]
+        self.assertEqual((events[-1]["type"], events[-1]["reason"]), ("ended", "stopped"))
+        self.assertNotIn("cited", [e["type"] for e in events])
+        self.assertEqual(self.app.assistant.live(), 0)
+        self.assertEqual([p for p in self.made if os.path.exists(p)], [])
+
+    def told(self):
+        """A lookup that keeps what it was handed to ask whether to stop, and waits until released."""
+        heard, entered, release = [], threading.Event(), threading.Event()
+
+        def lookup(case, text, stopped):
+            heard.append(stopped)
+            entered.set()
+            release.wait(30.0)
+            return self.FOUND
+
+        self.addCleanup(release.set)
+        return lookup, heard, entered
+
+    def test_a_lookup_is_told_when_the_assistant_is_turned_off(self):
+        """A lookup can be several requests. The ones not yet sent must not go out after "off"."""
+        lookup, heard, entered = self.told()
+        self.use(say="Some words.", cite_check=lookup)
+        self.answered()
+        self.assertTrue(entered.wait(10))
+        self.assertFalse(heard[0]())
+        self.assertEqual(self.post("/stop")["session"]["state"], "ended")
+        self.assertTrue(heard[0]())
+
+    def test_a_lookup_is_told_when_it_was_given_up(self):
+        lookup, heard, entered = self.told()
+        with mock.patch.object(assistant, "CITE_SECONDS", 0.5), contextlib.redirect_stderr(io.StringIO()):
+            self.use(say="Some words.", cite_check=lookup)
+            got = self.answered("cited")
+        self.assertEqual(got[-1]["state"], "failed")
+        self.assertTrue(heard[0]())
+
+    def test_turned_off_during_the_quotation_check_starts_no_lookup(self):
+        check, entered, release = self.slow(30.0)
+        self.addCleanup(release.set)
+        heard = []
+        self.use(say="Some words.", reply_check=check, cite_check=lambda *a: heard.append(a) or self.FOUND)
+        self.answered("done")
+        self.assertTrue(entered.wait(10))
+        self.assertEqual(self.post("/stop")["session"]["state"], "ended")
+        time.sleep(0.3)
+        self.assertEqual(heard, [])
+        self.assertEqual(self.events()["events"][-1]["type"], "ended")
+
+    def test_a_question_asked_during_a_lookup_waits_its_turn(self):
+        lookup, entered, release = self.slow(10.0, self.FOUND)
+        self.use(say="Some words.", cite_check=lookup)
+        first = self.answered()
+        self.assertTrue(entered.wait(10))
+        self.ask("And then?")
+        self.assertEqual([e["type"] for e in self.events(first[-1]["n"], 1)["events"]], ["user"])
+        release.set()
+        got = self.until("done", after=first[-1]["n"])
+        self.assertEqual([e["type"] for e in got][:2], ["user", "cited"])
+        second = self.until("cited", after=got[-1]["n"])
+        self.assertEqual([e["type"] for e in second], ["checked", "cited"])
+
+    def test_a_lookup_says_only_what_a_lookup_may_say(self):
+        said = dict(self.FOUND, type="ended", n=99, reason="stopped", message="x", extra="y")
+        _, after = self.both(cite_check=lambda case, text, stopped: said)
+        self.assertEqual(after[-1], dict(self.FOUND, n=after[-1]["n"], type="cited"))
+        self.post("/stop")
+        _, after = self.both(cite_check=lambda case, text, stopped: {"state": "ok"})  # what is missing is filled in
+        self.assertEqual(after[-1], dict(self.FAILED, state="ok", n=after[-1]["n"], type="cited"))
+
+    def test_the_engines_own_question_is_not_looked_up(self):
+        heard = []
+        self.use(say="Some words.", check=lambda ask, info: ask("Which tools?"),
+                 cite_check=lambda case, text, stopped: heard.append(text) or self.FOUND)
+        self.assertEqual(heard, [])
+        self.answered("cited")
+        self.assertEqual(heard, ["Some words."])
+
+    def test_the_app_looks_answers_up_as_shipped(self):
+        sent = self.sources()
+        path = os.path.join(self.tmp, "shipped.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(REPLY)
+        engine = assistant.Engine("x", "Fake X", PROVIDER,
+                                  (sys.executable, "-u", PANEL_FAKE, "say", os.path.join(self.tmp, "shipped.jsonl")),
+                                  env=dict(os.environ, FAKE_AGENT_SAY=path))
+        server, app, _ = webui.make(self.ws, OPERATOR, engines=(engine,))
+        server.server_close()
+        self.app.assistant = app.assistant
+        self.begin(engine)
+        got = self.answered("cited")
+        self.assertEqual([e["type"] for e in got][-2:], ["checked", "cited"])
+        self.assertEqual(got[-1]["problems"], 2)
+        self.assertEqual(len(sent), 3)
 
 
 class TestEnginesAsAFunction(ServerCase):

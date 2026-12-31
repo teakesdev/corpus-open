@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 
-from test_hermes_plugin import REPLY, TOKEN, cl_answer, fake_rpc, guard, no_network, PKG  # noqa: E402
+from test_hermes_plugin import REPLY, TOKEN, cl_answer, clc, corpus, fake_rpc, guard, no_network, PKG  # noqa: E402
 from webui_helpers import tree_snapshot  # noqa: E402
 from matterkit import caselaw, cases, citecheck, citelookup, consent, statutelookup, store  # noqa: E402
 from matterkit.adapters import corpus_search, courtlistener_citations  # noqa: E402
@@ -43,9 +43,13 @@ class Base(unittest.TestCase):
             self.posted.append((url, data, token))
             return cl_answer(data["text"])
 
+        # The plugin's package holds its own copy of each adapter module, so those are shut too: a
+        # check made through the plugin with a key must fail here, not reach CourtListener.
         for p in (mock.patch("urllib.request.urlopen", no_network),
                   mock.patch.object(corpus_search.CorpusSearchAdapter, "_rpc", fake_rpc),
                   mock.patch.object(courtlistener_citations, "post_form", post),
+                  mock.patch.object(corpus.CorpusSearchAdapter, "_rpc", no_network),
+                  mock.patch.object(clc, "post_form", no_network),
                   mock.patch.dict(os.environ, env, clear=True)):
             p.start()
             self.addCleanup(p.stop)
@@ -173,6 +177,41 @@ class TestWords(Base):
 
         check = citecheck.check_text(REPLY, matter_dir=self.dir, lookup=False, explain=explain)
         self.assertEqual((check.notes, said), (["case: local", "statute: local"], [("case", "local"), ("statute", "local")]))
+
+
+class TestStopped(Base):
+    """How it could fail: a person turns the assistant off while an answer's citations are being
+    looked up, and the ones not yet sent still go out."""
+
+    def test_nothing_is_sent_once_stopped(self):
+        check = citecheck.check_text(REPLY, matter_dir=self.dir, courtlistener_token=TOKEN, halt=lambda: True)
+        self.assertEqual((self.posted, check.sent), ([], {}))
+        self.assertEqual({r.outcome for r in check.rows}, {citelookup.NOT_LOOKED_UP})
+        self.assertEqual(check.notes, ["Citations to cases were not looked up: the check was stopped first.",
+                                       "Citations to laws were not looked up: the check was stopped first."])
+        self.assertFalse(os.path.exists(consent.egress_path(self.dir)))
+
+    def test_a_stop_between_two_lookups_is_heeded(self):
+        searched = []
+
+        def rpc(adapter, payload):
+            if payload["method"] != "initialize":
+                searched.append(payload["params"]["arguments"]["query"])
+            return fake_rpc(adapter, payload)
+
+        with mock.patch.object(corpus_search.CorpusSearchAdapter, "_rpc", rpc):
+            check = citecheck.check_text(REPLY, matter_dir=self.dir, courtlistener_token=TOKEN,
+                                         halt=lambda: bool(searched))
+        self.assertEqual(searched, ["Miss. Code Ann. § 89-7-27"])
+        self.assertEqual(check.sent, {"courtlistener": 1, "corpus": 1})
+        self.assertEqual([(r.cite, r.outcome) for r in check.rows if r.kind == "statute"],
+                         [("Miss. Code Ann. § 89-7-27", citecheck.IN_CORPUS),
+                          ("Miss. Code Ann. § 89-8-99", citelookup.NOT_LOOKED_UP)])
+        self.assertEqual(check.notes, ["Citations to laws were not looked up: the check was stopped first."])
+
+    def test_the_plugin_has_words_for_it_too(self):
+        check = guard.check_text(ONE_CASE, matter_dir=self.dir, courtlistener_token=TOKEN, halt=lambda: True)
+        self.assertEqual(check.notes, ["Case cites were not looked up: the check was stopped first."])
 
 
 class TestReadOnly(Base):

@@ -11,9 +11,11 @@ and a TLS proxy:
 Sign-in, TLS, real per-case grants and hosting are that phase's work; none of it is here.
 
 Every API call needs the per-launch token in the X-Matter-Token header. Pages set text with
-textContent under a strict CSP. Nothing here sends, files or contacts anyone. The Case law lookups
-panel is where a person turns CourtListener lookups on for a case and saves their key; the
-lookups themselves run from the CLI and the MCP server, never from this server.
+textContent under a strict CSP. Nothing here files or contacts anyone, and nothing is sent until a
+person starts the assistant. The Case law lookups panel is where a person turns CourtListener lookups
+on for a case and saves their key. This server makes a lookup itself in one place only: after an
+answer of the assistant, the citations in that answer (matterkit.replycheck), under the case's own
+grants like every other lookup.
 
 The assistant routes start an AI agent program, only after the person accepts a notice naming who
 receives what is sent (matterkit.assistant). With no engines configured, nothing is ever started.

@@ -41,9 +41,9 @@ _LEAD = {"case": "Citations to cases were not looked up: ", "statute": "Citation
 def explain(kind: str, reason: str, error: Exception | None = None, has_key: bool = False) -> str:
     """Why the cites of one kind were not looked up, for a person at Matter Kit's own browser UI.
     kind is "case" or "statute". reason is "local" (lookups are off for this check), "no_folder",
-    "no_key" (CourtListener needs one), "refused" (the case's consent file said no; `error` is the
-    ConsentError) or "failed" (`error` is what went wrong; has_key says whether a Corpus key was in
-    use). A refusal's own text names providers, endpoints and payload types, which help nobody, so
+    "no_key" (CourtListener needs one), "stopped" (the caller said stop before this was sent),
+    "refused" (the case's consent file said no; `error` is the ConsentError) or "failed" (`error` is
+    what went wrong; has_key says whether a Corpus key was in use). A refusal's own text names providers, endpoints and payload types, which help nobody, so
     the known ones are said plainly. A host with its own way to turn a lookup on, such as the Hermes
     plugin's /matter grant, passes its own function to check_text."""
     lead = _LEAD[kind]
@@ -53,6 +53,8 @@ def explain(kind: str, reason: str, error: Exception | None = None, has_key: boo
         return lead + "there is no case folder."
     if reason == "no_key":
         return lead + "there is no CourtListener key yet. The key is free: add one under Case law lookups."
+    if reason == "stopped":
+        return lead + "the check was stopped first."
     text = str(error)
     if reason == "refused":
         if "turned off for this case by a person" in text:
@@ -250,14 +252,16 @@ def check_text(*args, **kwargs) -> Check:
 def _check_text(text: str, *, matter_dir: str | None = None, caller_id: str = "matter-kit",
                 lookup: bool = True, courtlistener_token: str | None = None,
                 corpus_api_key: str | None = None, max_statutes: int = 5,
-                cl_factory=None, corpus_factory=None, explain=None, connect=None, _holder=None) -> Check:
+                cl_factory=None, corpus_factory=None, explain=None, connect=None, halt=None,
+                _holder=None) -> Check:
     """
     `cl_factory(matter_dir, caller_id, token)` and `corpus_factory(matter_dir, api_key)` build the
     adapters; tests pass fakes. Nothing here raises for a refused grant or a failed request: the
     affected cites come back NOT LOOKED UP with a note. `explain` words those notes (see explain
     below). `connect(matter_dir)` opens the case's store for its authority ledger: store.connect
     unless given, which creates and migrates a store; a caller that must not write passes
-    store.connect_readonly.
+    store.connect_readonly. `halt()` is asked before each request: once it says yes, nothing more
+    is sent, and what was not looked up says so. A request already on its way is not interrupted.
     """
     explain = explain or _kit_words
     result = Check()
@@ -283,6 +287,8 @@ def _check_text(text: str, *, matter_dir: str | None = None, caller_id: str = "m
             why = explain("case", "no_folder")
         elif not courtlistener_token:
             why = explain("case", "no_key")
+        elif halt is not None and halt():
+            why = explain("case", "stopped")
         else:
             try:
                 if cl_factory is None:
@@ -365,6 +371,8 @@ def _check_text(text: str, *, matter_dir: str | None = None, caller_id: str = "m
                     row.detail = f"not looked up: {unsent}"
                     result.rows.append(row)
                     continue
+            if adapter is not None and why is None and halt is not None and halt():
+                why = explain("statute", "stopped")
             if adapter is not None and why is None and tried < max(0, int(max_statutes)):
                 tried += 1
                 try:
