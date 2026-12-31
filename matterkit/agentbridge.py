@@ -31,6 +31,7 @@ caller). All protocol logic runs on the thread that called start(), new_session(
 Only cancel() and close() are meant to be called from another thread. Only the agent process itself
 is terminated; processes the agent started are its own.
 """
+import copy
 import json
 import os
 import queue
@@ -141,6 +142,7 @@ class AgentBridge:
         self._next_id = 0
         self._dead = None                    # (returncode, stderr_tail) once the agent is gone
         self._ignored = 0
+        self._sessions = {}                  # id -> what session/new returned
 
     # ----- public -----
 
@@ -192,12 +194,18 @@ class AgentBridge:
         self._acquire()
         try:
             self._check_usable()
-            session_id = self._request("session/new", {"cwd": cwd, "mcpServers": servers}).get("sessionId")
+            result = self._request("session/new", {"cwd": cwd, "mcpServers": servers})
+            session_id = result.get("sessionId")
             if not (isinstance(session_id, str) and session_id):
                 raise ProtocolError("the agent gave no session id")
+            self._sessions[session_id] = result
             return session_id
         finally:
             self._busy.release()
+
+    def session_info(self, session_id) -> dict:
+        """A copy of what the agent returned when it made this session; {} for any other id."""
+        return copy.deepcopy(self._sessions.get(session_id, {}))
 
     def prompt(self, session_id, text):
         """Send one question and yield events until {"type": "done", "stop_reason": ...}.

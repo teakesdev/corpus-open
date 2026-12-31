@@ -313,7 +313,7 @@ def h_session(app, req, case):
             # form asks for one only when there is none.
             "courtlistener_key": credentials.courtlistener_token_source(),
             "courtlistener_key_url": caselaw.KEY_URL,
-            "assistant": bool(app.assistant.engines())}
+            "assistant": app.assistant.offered()}
 
 
 def h_cases(app, req, case):
@@ -1040,8 +1040,8 @@ def make(workspace, operator, port=0, policy=allow_local_operator, engines=()):
     return server, app, f"http://127.0.0.1:{server.server_port}/#t={token}"
 
 
-def serve(workspace, operator, port=0, open_browser=True):
-    server, app, url = make(workspace, operator, port)
+def serve(workspace, operator, port=0, open_browser=True, engines=()):
+    server, app, url = make(workspace, operator, port, engines=engines)
     print(f"Matter Kit is open at {url}", flush=True)
     print("Keep this window open while you work. Press Ctrl+C to stop.", flush=True)
     if open_browser:
