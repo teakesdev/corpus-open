@@ -10,14 +10,15 @@
 </head>
 <body>
 <a class="skip" href="#main" id="skip">Skip to the case</a>
-<div class="shell">
+<div class="shell" id="shell">
   <aside class="side" aria-label="Cases">
     <div class="brand" id="brand">Matter Kit</div>
     <nav aria-label="Cases in this workspace" id="cases"></nav>
     <div id="new-case"></div>
-    <p class="disclaimer">Not legal advice. Matter Kit organizes your case. It doesn't file anything, and sends nothing unless you turn on case law lookups.</p>
+    <p class="disclaimer" id="disclaimer">Not legal advice. Matter Kit organizes your case. It doesn't file anything, and sends nothing unless you turn on case law lookups.</p>
   </aside>
   <main id="main" tabindex="-1"></main>
+  <aside class="assistant" id="assistant" aria-label="Assistant" hidden></aside>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
 </body>

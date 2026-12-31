@@ -405,6 +405,13 @@ class TestMcp(Base):
         listed, called = (json.loads(l) for l in out.stdout.strip().splitlines())
         return [t["name"] for t in listed["result"]["tools"]], called["result"]
 
+    def test_rules_check_tool(self):
+        names, res = self.call("matter.rules_check", {"cite": "Fed. R. Civ. P. 12(b)(6)"})
+        self.assertIn("matter.rules_check", names)
+        self.assertTrue(json.loads(res["content"][0]["text"])["matched"])
+        _, res = self.call("matter.rules_check", {"cite": "Rule 12"})
+        self.assertTrue(res.get("isError"))
+
     def test_rules_show_tool(self):
         self.attach(self.local)
         names, res = self.call("matter.rules_show", {"cite": "L.U.Civ.R. 7(b)(4)"})

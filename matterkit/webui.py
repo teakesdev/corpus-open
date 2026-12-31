@@ -14,6 +14,9 @@ Every API call needs the per-launch token in the X-Matter-Token header. Pages se
 textContent under a strict CSP. Nothing here sends, files or contacts anyone. The Case law lookups
 panel is where a person turns CourtListener lookups on for a case and saves their key; the
 lookups themselves run from the CLI and the MCP server, never from this server.
+
+The assistant routes start an AI agent program, only after the person accepts a notice naming who
+receives what is sent (matterkit.assistant). With no engines configured, nothing is ever started.
 """
 import hashlib
 import hmac
@@ -32,7 +35,7 @@ from socketserver import TCPServer, ThreadingMixIn
 from urllib.parse import parse_qs
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
-from . import amendments, caselaw, cases, conduct, credentials, deadlines, facts, ingest, order_review, passage, store, subcase, witnesses
+from . import amendments, assistant as assistants, caselaw, cases, conduct, credentials, deadlines, facts, ingest, order_review, passage, store, subcase, witnesses
 from . import packet as pk
 
 API = "/api/v0"
@@ -147,7 +150,7 @@ class App:
     never a header a browser can send. The app keeps no per-request state of its own."""
 
     def __init__(self, workspace, operator, token, hosts=(), origins=None, policy=allow_local_operator,
-                 identify=None, max_upload=MAX_UPLOAD):
+                 identify=None, max_upload=MAX_UPLOAD, assistant=None):
         self.workspace = os.path.abspath(workspace)
         self.operator = Identity(check_operator(operator))
         self.token = token
@@ -156,6 +159,7 @@ class App:
         self.policy = policy
         self.identify = identify or (lambda environ: self.operator)
         self.max_upload = max_upload
+        self.assistant = assistants.Assistant() if assistant is None else assistant
         self.routes = [(method, re.compile(pattern), action, fn) for method, pattern, action, fn in ROUTES]
 
     def set_port(self, port):
@@ -212,7 +216,10 @@ class App:
             if not self.policy(req.identity, case_id, action):
                 raise HttpError(403, "not allowed")
             case = self.case(case_id) if case_id else None
-            return _json(200, fn(self, req, case))
+            try:
+                return _json(200, fn(self, req, case))
+            except assistants.AssistantError as e:
+                raise HttpError(e.status, e.message) from None
         if allowed:
             raise HttpError(405, "method not allowed")
         raise HttpError(404, "not found")
@@ -305,7 +312,8 @@ def h_session(app, req, case):
             # Whether this computer has a CourtListener key (where from, never the key): the new-case
             # form asks for one only when there is none.
             "courtlistener_key": credentials.courtlistener_token_source(),
-            "courtlistener_key_url": caselaw.KEY_URL}
+            "courtlistener_key_url": caselaw.KEY_URL,
+            "assistant": bool(app.assistant.engines())}
 
 
 def h_cases(app, req, case):
@@ -568,6 +576,33 @@ def h_passage(app, req, case):
         pin.check()
         return {**data, "path": src["rel_path"], "locator": src["locator"], "quote": src["quote"],
                 "fact": src["text"], "status": src["status"]}
+
+
+def h_issues(app, req, case):
+    from . import issues
+    with _store(app, case) as (conn, pin):
+        try:
+            return {"issues": issues.map_(conn)}
+        except ValueError as e:
+            raise HttpError(400, str(e)) from None
+
+
+def h_issue_update(app, req, case):
+    from . import issues
+    body = req.json()
+    action = body.get("action")
+    if action not in ("add", "link", "unlink"):
+        raise HttpError(400, "Choose add, link or unlink.")
+    with _store(app, case, write=True) as (conn, pin):
+        try:
+            by = store.attribution(req.identity.author)
+            if action == "add":
+                return {"id": issues.add(conn, body.get("label"), body.get("elements"), by)}
+            issues.link(conn, body.get("issue_id"), body.get("element"), body.get("fact_id"), by,
+                        remove=action == "unlink")
+            return {"ok": True}
+        except ValueError as e:
+            raise HttpError(400, str(e)) from None
 
 
 def h_facts(app, req, case):
@@ -872,6 +907,55 @@ def h_courtlistener_key(app, req, case):
     return {"key": credentials.courtlistener_token_source()}
 
 
+def _talk(req, case):
+    """Whose conversation this is: one person's about one case folder. A case's id comes from where
+    its folder is, so the folder itself is part of the key: another folder later put in its place
+    gets no part of an earlier conversation."""
+    try:
+        st = os.stat(case["path"])
+    except OSError:
+        raise HttpError(409, CHANGED) from None
+    return req.identity.name, case["id"], st.st_dev, st.st_ino
+
+
+def _number(req, name, pattern):
+    value = req.query.get(name, "0")
+    if not re.fullmatch(pattern, value):
+        raise HttpError(400, f"{name} must be a number, 0 or more")
+    return value
+
+
+def h_assistant(app, req, case):
+    return {"engines": app.assistant.engines(), "session": app.assistant.session(_talk(req, case))}
+
+
+def h_assistant_start(app, req, case):
+    body = req.json()
+    with _pin(app, case) as pin:
+        pin.check()
+        return {"session": app.assistant.start(_talk(req, case), pin.path, body.get("engine"), body.get("agreed"))}
+
+
+def h_assistant_ask(app, req, case):
+    return {"session": app.assistant.ask(_talk(req, case), req.json().get("text"))}
+
+
+def h_assistant_events(app, req, case):
+    after = int(_number(req, "after", r"[0-9]{1,18}"))
+    wait = float(_number(req, "wait", r"[0-9]{1,18}(\.[0-9]{1,18})?"))
+    return app.assistant.events(_talk(req, case), after, wait)
+
+
+def h_assistant_cancel(app, req, case):
+    req.json()  # a JSON POST, like every other change
+    return {"session": app.assistant.cancel(_talk(req, case))}
+
+
+def h_assistant_stop(app, req, case):
+    req.json()
+    return {"session": app.assistant.stop(_talk(req, case))}
+
+
 CASE = r"/cases/(?P<case>[0-9a-f]{16})"
 ORDER_PAGE = CASE + r"/orders/(?P<digest>[0-9a-f]{64})/(?P<page>[1-9][0-9]{0,6})"
 PASSAGE = CASE + r"/timeline/(?P<fact>a_[0-9a-f]{12})/(?P<ref>[0-9a-f]{64})"
@@ -894,6 +978,8 @@ ROUTES = [
     ("GET", CASE + r"/deadlines", "read", h_deadlines),
     ("GET", CASE + r"/timeline", "read", h_timeline),
     ("GET", PASSAGE, "read", h_passage),
+    ("GET", CASE + r"/issues", "read", h_issues),
+    ("POST", CASE + r"/issues", "write", h_issue_update),
     ("GET", CASE + r"/facts", "read", h_facts),
     ("POST", CASE + r"/facts", "write", h_fact_add),
     ("GET", CASE + r"/amendments", "read", h_amendments),
@@ -914,6 +1000,12 @@ ROUTES = [
     ("GET", CASE + r"/caselaw", "read", h_caselaw),
     ("POST", CASE + r"/caselaw", "write", h_caselaw_set),
     ("POST", r"/courtlistener-key", "account", h_courtlistener_key),
+    ("GET", CASE + r"/assistant", "assistant", h_assistant),
+    ("POST", CASE + r"/assistant/start", "assistant", h_assistant_start),
+    ("POST", CASE + r"/assistant/ask", "assistant", h_assistant_ask),
+    ("GET", CASE + r"/assistant/events", "assistant", h_assistant_events),
+    ("POST", CASE + r"/assistant/cancel", "assistant", h_assistant_cancel),
+    ("POST", CASE + r"/assistant/stop", "assistant", h_assistant_stop),
 ]
 
 
@@ -937,12 +1029,12 @@ class QuietHandler(WSGIRequestHandler):
         sys.stderr.write(f"  {self.command} {self.path.split('?')[0]} -> {args[1] if len(args) > 1 else ''}\n")
 
 
-def make(workspace, operator, port=0, policy=allow_local_operator):
+def make(workspace, operator, port=0, policy=allow_local_operator, engines=()):
     """Bind 127.0.0.1 (never another address) and return (server, app, url)."""
     if not os.path.isdir(workspace):
         raise ValueError(f"not a folder: {workspace}")
     token = secrets.token_urlsafe(32)
-    app = App(workspace, operator, token, policy=policy)
+    app = App(workspace, operator, token, policy=policy, assistant=assistants.Assistant(engines))
     server = make_server("127.0.0.1", port, app, server_class=ThreadingWSGIServer, handler_class=QuietHandler)
     app.set_port(server.server_port)
     return server, app, f"http://127.0.0.1:{server.server_port}/#t={token}"
@@ -961,3 +1053,4 @@ def serve(workspace, operator, port=0, open_browser=True):
         pass
     finally:
         server.server_close()
+        app.assistant.close()  # stop any agent still running
