@@ -785,7 +785,8 @@ the same way: its default grant carries search words (`query_text`) and nothing
 else, and sends only with a CourtListener key. The browser UI's Case law lookups
 switch and `courtlistener on` grant every caller on the case (`kind: "human"`);
 `consent activate --caller` writes a narrower grant naming its callers. Agent-authored
-grants are inert proposals. Each request is logged hash-only to
+grants are inert proposals. If `.matter/consent.json` is damaged, every lookup stays off and the refusal
+says so, until a person turns it on again; the damaged file is kept beside the new one. Each request is logged hash-only to
 `.matter/egress.jsonl`. All outbound code lives in `matterkit/adapters/`;
 everything else, including `verify`, makes no outbound calls.
 See `rfcs/0001-provider-neutral-search-adapters.md`.

@@ -47,15 +47,27 @@ before search was on by default, when `courtlistener off` turned search and case
 cite checking off together but could record only the case cites. Reading such a
 file carries that off over to search (_carry_old_off), so upgrading the kit never
 turns on a search a person turned off.
+
+A consent.json that is there but cannot be read may have held a person's off, so it is not a case nobody
+has chosen for: every lookup stays off, `ensure_defaults` writes nothing, and the refusal says the file is
+damaged. Turning something on or off afterwards keeps a copy of the damaged file, and records every default
+the person did not just choose as off (activated_via DAMAGED_VIA).
 """
 import datetime as _dt
 import json
 import os
+import secrets
+import shutil
 
 SENSITIVITY = {"citation_strings": 0, "query_text": 1, "passage_text": 2, "document_text": 3}
 ANY_CALLER = "*"
 DEFAULT, DECLINED = "default", "declined"  # grant kinds besides "human" and "agent"
 DEFAULT_ISSUER, DEFAULT_VIA = "matter-kit default", "case-default"
+DAMAGED_VIA = "damaged-file"  # a declined record the kit wrote because the file with the choices was damaged
+DAMAGED = ("this case's lookup choices (.matter/consent.json) are damaged and cannot be read, so lookups are off "
+           "until a person turns them on again")
+DAMAGED_OFF = ("off since this case's lookup choices (.matter/consent.json) were found damaged, until a person "
+               "turns it on again")
 # What a case gets until a person turns it off: provider -> (endpoints, daily budget, payload types).
 # The two bare-citation checks carry citation_strings and nothing else; CourtListener case law search
 # carries query_text (search words, which can describe the facts) and nothing else. matterkit.citelookup,
@@ -91,20 +103,30 @@ def egress_path(matter_dir: str) -> str:
     return os.path.join(matter_dir, ".matter", "egress.jsonl")
 
 
+def _read_file(matter_dir: str) -> dict | None:
+    """consent.json's contents; None when it cannot be read or is not the shape the kit writes."""
+    try:
+        with open(consent_path(matter_dir), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("grants"), list):
+        return None
+    return data if all(isinstance(g, dict) for g in data["grants"]) else None
+
+
+def damaged(matter_dir: str) -> bool:
+    """consent.json is there but cannot be read, so a person's choices in it are unknown."""
+    return os.path.lexists(consent_path(matter_dir)) and _read_file(matter_dir) is None
+
+
 def load_grants(matter_dir: str) -> list[dict]:
     """Read grants. An absent, corrupt, or wrongly-shaped file means ZERO
-    grants — fail closed, never partially trusted."""
-    try:
-        with open(consent_path(matter_dir)) as f:
-            data = json.load(f)
-    except (OSError, ValueError):
+    grants — fail closed, never partially trusted. `damaged` tells the two apart."""
+    data = _read_file(matter_dir)
+    if data is None:
         return []
-    if not isinstance(data, dict):
-        return []
-    grants = data.get("grants", [])
-    if not isinstance(grants, list):
-        return []
-    grants = [g for g in grants if isinstance(g, dict)]
+    grants = data["grants"]
     version = data.get("version")
     if not isinstance(version, int) or isinstance(version, bool) or version < FILE_VERSION:
         grants = _carry_old_off(grants)
@@ -182,6 +204,9 @@ def authorize(matter_dir: str, provider: str, endpoint: str, payload_type: str,
     (a paid provider, which no case turns on by default)."""
     if payload_type not in SENSITIVITY:
         raise ConsentError(f"unknown payload type {payload_type!r}")
+    if damaged(matter_dir):
+        raise ConsentError(f"no valid grant for {provider}/{endpoint}/{payload_type} "
+                           f"(caller {caller_id!r}) — {DAMAGED}. {hint or TURN_ON_HINT}")
     refusals: list[str] = []
     grants = load_grants(matter_dir)
     turned_off = any(g.get("provider") == provider and g.get("kind") == DECLINED for g in grants)
@@ -224,7 +249,8 @@ def authorize(matter_dir: str, provider: str, endpoint: str, payload_type: str,
             continue  # another human grant for this provider may still allow it
         return g
     if turned_off:
-        refusals.insert(0, "turned off for this case by a person")
+        refusals.insert(0, DAMAGED_OFF if off_since_damage(matter_dir, provider)
+                        else "turned off for this case by a person")
     detail = "; ".join(dict.fromkeys(refusals)) if refusals else "no matching grant"
     raise ConsentError(
         f"no valid grant for {provider}/{endpoint}/{payload_type} "
@@ -240,18 +266,47 @@ def require_escalation(matter_dir: str, provider: str, endpoint: str,
 
 
 def save_grants(matter_dir: str, grants: list[dict]) -> None:
-    path = consent_path(matter_dir)
+    """Replace consent.json in one step, so a crash or a full disk leaves the old file whole. A damaged
+    file is copied beside it first."""
+    path = os.path.realpath(consent_path(matter_dir))
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump({"version": FILE_VERSION, "grants": grants}, f, indent=2)
-        f.write("\n")
+    stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+    if damaged(matter_dir) and os.path.isfile(path):
+        shutil.copy2(path, f"{path}.damaged-{stamp}")
+    tmp = f"{path}.tmp-{stamp}"
+    try:
+        with open(tmp, "x", encoding="utf-8") as f:
+            json.dump({"version": FILE_VERSION, "grants": grants}, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def _grants_to_change(matter_dir: str) -> list[dict]:
+    """The grants a person's choice is added to. After damage: each case default as off, since the lost
+    file may have turned it off."""
+    if not damaged(matter_dir):
+        return load_grants(matter_dir)
+    from .citations import now_iso
+    return [{"provider": p, "kind": DECLINED, "created_by": "matter-kit", "created_at": now_iso(),
+             "activated_via": DAMAGED_VIA} for p in CASE_DEFAULTS]
 
 
 def stage_proposal(matter_dir: str, provider: str, endpoints: list[str],
                    payload_types: list[str], created_by: str,
                    daily_budget: int = 20) -> dict:
-    """Agent-callable: write an INERT kind=agent proposal. Authorizes no one."""
+    """Agent-callable: write an INERT kind=agent proposal. Authorizes no one. Refused while the file is
+    damaged: what to do about a person's lost choices is theirs to say."""
     from .citations import now_iso
+    if damaged(matter_dir):
+        raise ConsentError(f"no proposal written: {DAMAGED}")
     g = {
         "provider": provider,
         "endpoints": list(endpoints),
@@ -317,7 +372,7 @@ def write_human_grant(matter_dir: str, provider: str, endpoints: list[str],
         "activated_via": activated_via,
         "status": "active",
     }
-    grants = [x for x in load_grants(matter_dir) if x.get("provider") != provider
+    grants = [x for x in _grants_to_change(matter_dir) if x.get("provider") != provider
               or not ((x.get("kind") == "agent" and x.get("status") == "proposal")
                       or x.get("kind") in ("human", DEFAULT, DECLINED))]
     grants.append(g)
@@ -340,6 +395,13 @@ def declined(matter_dir: str, provider: str) -> bool:
     return any(g.get("provider") == provider and g.get("kind") == DECLINED for g in load_grants(matter_dir))
 
 
+def off_since_damage(matter_dir: str, provider: str) -> bool:
+    """The provider is off because the file holding a person's choices is, or was, damaged."""
+    return damaged(matter_dir) or any(
+        g.get("provider") == provider and g.get("kind") == DECLINED and g.get("activated_via") == DAMAGED_VIA
+        for g in load_grants(matter_dir))
+
+
 def chosen(matter_dir: str, provider: str) -> bool:
     """Someone has decided about this provider for the case: a person's grant, a person's off, or the
     default already written. An agent's inert proposal decides nothing."""
@@ -350,23 +412,32 @@ def chosen(matter_dir: str, provider: str) -> bool:
 def write_declined(matter_dir: str, provider: str, by: str, via: str) -> dict:
     """Record that a person turned this provider off for the case, and drop its grants. The caller
     acts for the person (a command they ran, a button they pressed). Turning off twice leaves one record."""
+    return write_all_declined(matter_dir, [provider], by, via)[0][0]
+
+
+def write_all_declined(matter_dir: str, providers: list[str], by: str, via: str) -> tuple:
+    """`write_declined` for several providers in one save, so there is no moment when one of them has
+    neither a grant nor an off. Returns (the records, how many grants were dropped)."""
     from .citations import now_iso
-    rec = {"provider": provider, "kind": DECLINED, "created_by": by, "created_at": now_iso(),
-           "activated_via": via}
-    grants = [g for g in load_grants(matter_dir) if g.get("provider") != provider]
-    grants.append(rec)
-    save_grants(matter_dir, grants)
-    return rec
+    recs = [{"provider": p, "kind": DECLINED, "created_by": by, "created_at": now_iso(),
+             "activated_via": via} for p in providers]
+    grants = _grants_to_change(matter_dir)
+    dropped = sum(g.get("provider") in providers and g.get("kind") != DECLINED for g in grants)
+    save_grants(matter_dir, [g for g in grants if g.get("provider") not in providers] + recs)
+    return recs, dropped
 
 
 def ensure_defaults(matter_dir: str, providers=None, note: bool = True) -> list[dict]:
     """Give each CASE_DEFAULTS provider nobody has chosen for its default grant, once. Returns what
-    was written. Never touches a provider a person has granted or declined. With `note`, each
+    was written. Never touches a provider a person has granted or declined, and writes nothing while
+    consent.json is damaged: it may have held a person's off. With `note`, each
     grant written gets a line in the egress log (an "event" line, which no daily limit counts):
     an existing case is put on its default on first use, and the log says when."""
     from .citations import now_iso
     if not os.path.isdir(os.path.join(matter_dir, ".matter")):
         return []  # not a case folder: never make one here
+    if damaged(matter_dir):
+        return []
     grants = load_grants(matter_dir)
     written = []
     for provider in (CASE_DEFAULTS if providers is None else providers):

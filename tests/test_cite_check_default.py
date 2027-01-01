@@ -160,6 +160,90 @@ class TestExistingCase(IsolatedConfig):
         self.assertEqual(records(self.dir, caselaw.SEARCH_PROVIDER), [])
 
 
+class TestDamagedConsentFile(IsolatedConfig):
+    """consent.json is there but unreadable: a person's off may have been in it, so lookups stay off."""
+
+    DAMAGE = {
+        "empty": lambda text: "",
+        "cut short": lambda text: text[:len(text) // 2],
+        "conflict": lambda text: "<<<<<<< ours\n" + text + "=======\n>>>>>>> theirs\n",
+        "not an object": lambda text: "[]",
+        "no grants": lambda text: "{}",
+        "a grant that is not an object": lambda text: '{"version": 2, "grants": ["x"]}',
+    }
+
+    def damage(self, how):
+        path = consent.consent_path(self.dir)
+        consent.ensure_defaults(self.dir)
+        caselaw.turn_off(self.dir, by="ty")
+        with open(path, encoding="utf-8") as f:
+            text = self.DAMAGE[how](f.read())
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return text
+
+    def refusal(self, scope=("courtlistener-free", "www.courtlistener.com", "query_text")):
+        with self.assertRaises(consent.ConsentError) as cm:
+            consent.authorize(self.dir, *scope, "agent")
+        return str(cm.exception)
+
+    def copies(self):
+        folder = os.path.join(self.dir, ".matter")
+        return [os.path.join(folder, n) for n in os.listdir(folder) if n.startswith("consent.json.")]
+
+    def test_off_holds_and_the_refusal_says_damaged(self):
+        for how in self.DAMAGE:
+            with self.subTest(how):
+                text = self.damage(how)
+                self.assertEqual(consent.ensure_defaults(self.dir), [])
+                self.assertIn("damaged", self.refusal())
+                with open(consent.consent_path(self.dir), encoding="utf-8") as f:
+                    self.assertEqual(f.read(), text)  # left for the person to look at
+                self.assertEqual(caselaw.check_state(self.dir, caselaw.SEARCH_PROVIDER), "damaged")
+                self.assertFalse(caselaw.search_on(self.dir) or caselaw.cite_check_on(self.dir))
+                self.assertIn("Case law search: off since this case's lookup choices", caselaw.describe(self.dir))
+
+    def test_an_agent_proposal_does_not_replace_a_damaged_file(self):
+        self.damage("empty")
+        with self.assertRaises(consent.ConsentError):
+            consent.stage_proposal(self.dir, "corpus-search", ["corpuslaw.us"], ["query_text"], "agent")
+        self.assertEqual(os.path.getsize(consent.consent_path(self.dir)), 0)
+
+    def test_turning_one_on_keeps_the_others_off_and_a_copy(self):
+        text = self.damage("cut short")
+        consent.write_human_grant(self.dir, *caselaw.STATUTE_SCOPE[:3], "ty", "tty",
+                                  authorized_callers=[consent.ANY_CALLER])
+        self.assertTrue(caselaw.statute_check_on(self.dir))
+        self.assertEqual(consent.ensure_defaults(self.dir), [])
+        self.assertIn("damaged", self.refusal())
+        (copy,) = self.copies()
+        with open(copy, encoding="utf-8") as f:
+            self.assertEqual(f.read(), text)
+        caselaw.turn_on(self.dir, "ty", "tty")
+        self.assertTrue(caselaw.search_on(self.dir))
+        self.assertEqual(len(self.copies()), 1)
+
+    def test_turning_off_after_damage_is_the_persons_own_off(self):
+        self.damage("empty")
+        caselaw.turn_off(self.dir, by="ty")
+        self.assertEqual(caselaw.check_state(self.dir, caselaw.SEARCH_PROVIDER), "declined")
+        self.assertEqual(caselaw.check_state(self.dir, caselaw.STATUTE_SCOPE[0]), "damaged")
+
+    def test_a_failed_save_leaves_the_old_file_whole(self):
+        consent.ensure_defaults(self.dir)
+        before = consent.load_grants(self.dir)
+        with mock.patch.object(consent.os, "fsync", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            caselaw.turn_off(self.dir)
+        self.assertEqual(consent.load_grants(self.dir), before)
+        self.assertEqual(self.copies(), [])
+
+    def test_turning_off_is_one_save(self):
+        consent.ensure_defaults(self.dir)
+        with mock.patch.object(consent, "save_grants", wraps=consent.save_grants) as save:
+            self.assertEqual(caselaw.turn_off(self.dir), 2)
+        self.assertEqual(save.call_count, 1)
+
+
 class TestOffSticks(IsolatedConfig):
     def test_courtlistener_off_writes_a_declined_record_that_holds(self):
         consent.ensure_defaults(self.dir)

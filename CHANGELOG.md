@@ -108,6 +108,10 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Fixed
 
+- **A damaged consent file keeps lookups off.** When `.matter/consent.json` was empty, cut short or held a
+  merge conflict, the next lookup treated the case as new and turned the defaults back on, even if a
+  person had turned them off. Lookups now stay off, the message says the file is damaged, and a copy
+  is kept when a person chooses again. The file is replaced in one step, so a crash no longer cuts it short.
 - **Filing privacy check finds more of what it looked past.** It now reads a label in the table cell to the
   left, or alone on the line before, for birth dates, Social Security, tax and account numbers, and
   a label cell for a minor's name. It also finds children's names with accents, inner capitals or all

@@ -2016,6 +2016,7 @@ async function viewBrief(panel, c) {
 const SCOPE_NAMES = { "cite-lookup": "Case cites, to CourtListener", "statutes": "Statute and code cites, to Corpus (corpuslaw.us)",
   "search": "Case law search, to CourtListener" };
 const checkWords = (s) => (s.state === "declined" ? "off for this case (a person turned it off)"
+  : s.state === "damaged" ? "off (this case's saved lookup choices are damaged; turn it on again if you want it)"
   : !s.on ? "off" : s.by_default ? "on by default" : "on");
 
 async function viewCaselaw(panel, c, alive) {

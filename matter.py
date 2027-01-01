@@ -1285,8 +1285,11 @@ def cmd_consent(args):
               f"on again (`matter.py consent activate {args.case_dir} --scope {args.scope}`).")
         return
     if args.sub == "propose":
-        g = consent.stage_proposal(
-            args.case_dir, provider, endpoints, payloads, args.as_user, daily_budget=budget)
+        try:
+            g = consent.stage_proposal(
+                args.case_dir, provider, endpoints, payloads, args.as_user, daily_budget=budget)
+        except consent.ConsentError as e:
+            sys.exit(f"refused: {e}")
         print(f"staged INERT proposal for {provider} by {g['created_by']!r} "
               "(authorizes no one until human TTY activate)")
     elif args.sub == "activate":

@@ -102,7 +102,8 @@ def _papers(conn) -> Step:
     return Step("papers", "Papers", True, f"{n} registered, each with a fingerprint")
 
 
-_CITE_WORDS = {"on": "on", "default": "on", "declined": "turned off by a person", "off": "not on"}
+_CITE_WORDS = {"on": "on", "default": "on", "declined": "turned off by a person", "off": "not on",
+               "damaged": "off (the saved choices are damaged)"}
 
 
 def _cites(matter_dir: str, guard_mode: str) -> Step:
@@ -112,7 +113,7 @@ def _cites(matter_dir: str, guard_mode: str) -> Step:
         return Step("cites", "Cite checks", True, "off in this plugin's settings")
     case = caselaw.check_state(matter_dir, citelookup.PROVIDER)
     statute = caselaw.check_state(matter_dir, statutelookup.PROVIDER)
-    done = "off" not in (case, statute)
+    done = not {"off", "damaged"} & {case, statute}
     if _CITE_WORDS[case] == _CITE_WORDS[statute]:
         detail = f"{_CITE_WORDS[case]} for case cites and statutes"
     else:

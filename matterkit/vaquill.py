@@ -270,6 +270,9 @@ def describe(matter_dir: str) -> str:
             + (" (every caller)" if consent.ANY_CALLER in (g.get("authorized_callers") or []) else "")
         return (f"Vaquill search: on for this case, turned on by a person; may be used by {who}. {used} used today, "
                 f"{cap if isinstance(cap, int) else 'no'} a day allowed. {COST[0].upper() + COST[1:]}.")
+    if consent.damaged(matter_dir):
+        return (f"Vaquill search: {consent.DAMAGED}: `python3 matter.py consent activate <case folder> --scope vaquill` "
+                "(it asks you to type ACTIVATE).")
     if consent.declined(matter_dir, PROVIDER):
         return ("Vaquill search: turned off for this case by a person. To turn it on again: "
                 "`python3 matter.py consent activate <case folder> --scope vaquill` (it asks you to type ACTIVATE).")
