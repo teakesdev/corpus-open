@@ -552,6 +552,8 @@ The `matter.research_*` tools never reach the network: `research_log` and
 `research_save` append one line to the case's `.matter/caselaw/research.jsonl`
 (an agent saves leads; marking one revisited or dropped is for a person), and the
 rest read it and the dated "where else to look" survey.
+When `MATTER_DIR` is not a case, tools that read or add to the case return an error and create nothing.
+In a folder with no case yet, `matter.status` and `matter.verify` say so, and `matter.ingest_path` starts one.
 `matter.ingest_path` refuses paths that escape `MATTER_DIR`. `matter.verify`
 prints absolute `root=` and ok/changed/missing; it does not send network.
 `matter.hold_render` takes a `notice_id` and returns a filtered custodian packet.

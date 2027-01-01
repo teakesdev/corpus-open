@@ -193,7 +193,18 @@ def cmd_init(args):
         caselaw.first_run(ask_key=ask_key)
 
 
+def _open_case(case_dir):
+    """The store of a case that already exists; exits with an error, creating nothing, when there is none."""
+    try:
+        return store.open_case(case_dir)
+    except store.NoCase as e:
+        sys.exit(f"error: {e}. `matter.py init <case folder>` starts a new case")
+
+
 def cmd_ingest(args):
+    if not os.path.isdir(args.case_dir):
+        sys.exit(f"error: no such folder: {os.path.abspath(args.case_dir)}. "
+                 "`matter.py init <case folder>` starts a new case")
     conn = store.connect(args.case_dir)
     paths = args.paths or [args.case_dir]
     added, skipped, excluded = ing.ingest_paths(conn, args.case_dir, paths, exclude=args.exclude)
@@ -206,7 +217,7 @@ def cmd_verify(args):
     if not os.path.isdir(abs_matter):
         print(f"error: case_dir is not a directory: {args.case_dir}", file=sys.stderr)
         sys.exit(1)
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     ok, bad, missing, failures = ing.verify_integrity(conn, args.case_dir)
     print(f"integrity: {ok} ok · {bad} changed · {missing} missing")
     for kind, path in failures:
@@ -216,7 +227,7 @@ def cmd_verify(args):
 
 
 def cmd_status(args):
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     print(pk.status_report(conn, args.case_dir))
 
 
@@ -243,7 +254,7 @@ def cmd_issue(args):
 
 def cmd_fact(args):
     from matterkit import facts, timeline
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     if args.sub == "add":
         from matterkit import subcase
         try:
@@ -336,7 +347,7 @@ def cmd_amend(args):
             conn.close()
         print("\n\n".join(_amend_line(i) for i in items) if items else "No changes queued.")
         return
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     try:
         by = store.attribution(args.author, args.directed_by)
     except ValueError as e:
@@ -429,7 +440,7 @@ def cmd_witness(args):
         finally:
             conn.close()
         return
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     try:
         by = store.attribution(args.author, args.directed_by)
     except ValueError as e:
@@ -552,7 +563,7 @@ def cmd_deadline(args):
         print(f"wrote {count} deadline{'' if count == 1 else 's'} to {os.path.abspath(args.out)} "
               "(reminders 7, 3 and 1 days before; deadlines waiting on an event are left out)")
         return
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     if args.sub == "list":
         try:
             rows = dl.select(conn, include_closed=args.all, owner=args.owner)
@@ -606,7 +617,7 @@ def cmd_watch(args):
 
 def cmd_trigger(args):
     from matterkit import triggers
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     if args.sub == "list":
         for r in triggers.select(conn, include_closed=args.all, owner=args.owner):
             print(triggers.list_line(r))
@@ -648,7 +659,7 @@ def cmd_trigger(args):
 
 def cmd_holiday(args):
     from matterkit import triggers
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     try:
         if args.sub == "list":
             if args.year is None:
@@ -685,7 +696,7 @@ def cmd_subcase(args):
 def cmd_party(args):
     if not os.path.isdir(args.case_dir):
         sys.exit(f"error: case_dir is not a directory: {args.case_dir}")
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     if args.sub == "list":
         print(json.dumps([dict(r) for r in conn.execute("SELECT * FROM parties ORDER BY name")], indent=2))
         return
@@ -702,7 +713,7 @@ def cmd_correspondence(args):
     from matterkit import correspondence as co
     if not os.path.isdir(args.case_dir):
         sys.exit(f"error: case_dir is not a directory: {args.case_dir}")
-    with store.connect(args.case_dir) as conn:
+    with _open_case(args.case_dir) as conn:
         try:
             if args.sub == "add":
                 print(co.create_notice(conn, args.case_dir, kind=args.kind, addressee=args.addressee,
@@ -742,7 +753,7 @@ def cmd_authority(args):
         rules = briefcheck.rule_prefixes(briefcheck.load_docket(case_dir)[0])
     except ValueError as e:
         sys.exit(f"refused: {e}")
-    conn = store.connect_readonly(case_dir) if sub == "import" and not args.apply else store.connect(case_dir)
+    conn = store.connect_readonly(case_dir) if sub == "import" and not args.apply else _open_case(case_dir)
     if sub == "add":
         from matterkit.store import new_id
         conn.execute("INSERT INTO authorities (id,citation,status,checked_via,note) VALUES (?,?,?,?,?)",
@@ -776,7 +787,7 @@ def citations_error():
 
 def cmd_timeline(args):
     from matterkit import timeline
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     try:
         data = timeline.build(conn, args.case_dir, since=getattr(args, "from"), until=args.to,
                               use_pdftotext=not args.no_pdftotext, label=args.label, doc=args.doc,
@@ -794,7 +805,7 @@ def cmd_timeline(args):
 
 
 def cmd_packet(args):
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     text = pk.packet(conn, args.case_dir, layer=args.layer)
     if args.out:
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
@@ -1014,7 +1025,7 @@ def cmd_capture(args):
         # never let a typo'd path become a fresh store that a fetch then lands in
         sys.exit(f"error: case_dir is not a directory: {case_dir}")
     if listing:
-        print(cap.render_list(store.connect(case_dir)))
+        print(cap.render_list(_open_case(case_dir)))
         return
     from matterkit.adapters.capture_fetch import make_fetch
     try:
@@ -1054,7 +1065,7 @@ def cmd_cite(args):
         ("--directed-by", args.directed_by), ("--fresh", args.fresh)) if value is not None and value is not False]  # 0 is given too
     if lookup_only:
         sys.exit(f"{', '.join(lookup_only)} applies to cite lookup, not cite {args.sub}")
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     from matterkit import citations
     if args.sub == "extract":
         args.path = existing_draft(args.case_dir, args.path)
@@ -1123,7 +1134,7 @@ def cmd_cite_lookup(args):
         sys.exit(f"refused: {e}")
     code = report.exit_code
     if args.record:
-        report.recorded = citelookup.record(store.connect(args.case_dir), report.results, by)
+        report.recorded = citelookup.record(_open_case(args.case_dir), report.results, by)
         unwritten = sum(action.startswith("not written") for _, action in report.recorded)
         if unwritten:
             print(f"{unwritten} found cite(s) could not be recorded; the report says why", file=sys.stderr)
@@ -1172,7 +1183,7 @@ def cmd_pages(args):
     """Index physical PDF pages, text files and structural DOCX blocks."""
     import sqlite3
     from matterkit import extract, ingest
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     files = {r["rel_path"]: r["sha256"] for r in conn.execute("SELECT rel_path, sha256 FROM documents")
              if not r["rel_path"].startswith("parent:")}
     if args.path:
@@ -1248,7 +1259,7 @@ def cmd_pages(args):
 
 def cmd_auth_stage(args):
     """Stage-validated authority status change (RFC 0001 §2.2c)."""
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     from matterkit import citations
     try:
         citations.transition_authority(
@@ -1277,9 +1288,9 @@ def cmd_consent(args):
     scopes["corpus-search"] = ("corpus-search", ["corpuslaw.us"], ["query_text"], 50)
     scopes["vaquill"] = vaquill.SCOPE
     provider, endpoints, payloads, budget = scopes[args.scope]
+    if not os.path.isdir(os.path.join(args.case_dir, ".matter")):
+        sys.exit(f"refused: {args.case_dir} is not a case folder (no .matter/)")
     if args.sub == "decline":
-        if not os.path.isdir(os.path.join(args.case_dir, ".matter")):
-            sys.exit(f"refused: {args.case_dir} is not a case folder (no .matter/)")
         caselaw.decline(args.case_dir, provider, args.issuer or getpass.getuser(), "cli")
         print(f"{args.scope} is off for this case and stays off, whatever the default, until a person turns it "
               f"on again (`matter.py consent activate {args.case_dir} --scope {args.scope}`).")
@@ -1484,7 +1495,7 @@ def cmd_search(args):
         if r.snippet:
             print(f"    {r.snippet[:160]}")
     if args.record_resolved and rows:
-        conn = store.connect(args.case_dir)
+        conn = _open_case(args.case_dir)
         from matterkit.store import new_id
         from matterkit.citations import now_iso
         for r in rows:
@@ -1565,7 +1576,7 @@ def cmd_ui(args):
 
 def cmd_outreach(args):
     from matterkit import outreach as ou
-    conn = store.connect(args.case_dir)
+    conn = _open_case(args.case_dir)
     if args.sub == "seed-demo":
         ids = ou.seed_synthetic(conn)
         print(f"seeded {len(ids)} SYNTHETIC recipients (example.org — not real attorneys)")

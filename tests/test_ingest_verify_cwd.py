@@ -262,5 +262,82 @@ class TestMcpIngestVerify(unittest.TestCase):
         self.assertEqual(n, 0)
 
 
+class TestWrongCasePath(unittest.TestCase):
+    """A path that is not a case is an error and stays as it was: never a new, empty case with no deadlines."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.missing = os.path.join(tmp.name, "moved case")
+        self.plain = os.path.join(tmp.name, "plain folder")
+        os.makedirs(self.plain)
+        with open(os.path.join(self.plain, "note.md"), "w") as f:
+            f.write("synthetic\n")
+
+    def mcp(self, case_dir, name, args=None):
+        req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args or {}}}
+        p = subprocess.run([sys.executable, MATTER_MCP], input=json.dumps(req) + "\n", capture_output=True,
+                           text=True, env=dict(os.environ, MATTER_DIR=case_dir), check=True)
+        res = json.loads(p.stdout.strip().splitlines()[-1])["result"]
+        return bool(res.get("isError")), res["content"][0]["text"]
+
+    def assertUntouched(self):
+        self.assertFalse(os.path.exists(self.missing))
+        self.assertEqual(os.listdir(self.plain), ["note.md"])
+
+    def test_cli_refuses_and_creates_nothing(self):
+        for case_dir in (self.missing, self.plain):
+            for cmd in (["status"], ["verify"], ["deadline", "list"], ["trigger", "list"], ["fact", "list"], ["party", "list"],
+                        ["timeline"], ["packet"]):
+                with self.subTest(cmd=cmd, case_dir=case_dir):
+                    p = subprocess.run([sys.executable, MATTER_PY, *cmd, case_dir], capture_output=True, text=True)
+                    self.assertEqual(p.returncode, 1, p.stdout)
+                    self.assertIn("error: ", p.stderr)
+                    self.assertNotIn("Traceback", p.stderr)
+                    self.assertUntouched()
+        p = subprocess.run([sys.executable, MATTER_PY, "ingest", self.missing], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertUntouched()
+
+    def test_consent_refuses_and_creates_nothing(self):
+        for case_dir in (self.missing, self.plain):
+            for sub in ("propose", "activate", "decline"):
+                with self.subTest(sub=sub, case_dir=case_dir):
+                    p = subprocess.run([sys.executable, MATTER_PY, "consent", sub, "--scope", "search", case_dir],
+                                       capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                    self.assertEqual(p.returncode, 1, p.stdout)
+                    self.assertIn("is not a case folder", p.stderr)
+                    self.assertUntouched()
+
+    def test_mcp_refuses_and_creates_nothing(self):
+        for case_dir in (self.missing, self.plain):
+            for name, args in (("matter.deadline_list", {}), ("matter.fact_list", {}),
+                               ("matter.fact_add", {"text": "x", "status": "ALLEGATION"})):
+                with self.subTest(name=name, case_dir=case_dir):
+                    error, text = self.mcp(case_dir, name, args)
+                    self.assertTrue(error, text)
+                    self.assertIn(f"no case at {case_dir}", text)
+                    self.assertUntouched()
+        for name, args in (("matter.status", {}), ("matter.ingest_path", {"path": "."})):
+            error, text = self.mcp(self.missing, name, args)
+            self.assertTrue(error, text)
+            self.assertUntouched()
+        self.assertIn("not a directory", self.mcp(self.missing, "matter.verify")[1])
+
+    def test_mcp_names_a_folder_with_no_case_yet_and_ingest_starts_one(self):
+        """The setup guide's order for a new folder: which folder is connected, then register files."""
+        for name in ("matter.verify", "matter.status"):
+            error, text = self.mcp(self.plain, name)
+            self.assertFalse(error, text)
+            self.assertIn(self.plain, text)
+            self.assertIn("No case here yet", text)
+            self.assertNotIn("Open deadlines", text)
+            self.assertUntouched()
+        error, text = self.mcp(self.plain, "matter.ingest_path", {"path": "note.md"})
+        self.assertFalse(error, text)
+        self.assertEqual(json.loads(text)["added"], 1)
+        self.assertEqual(self.mcp(self.plain, "matter.deadline_list"), (False, "[]"))
+
+
 if __name__ == "__main__":
     unittest.main()

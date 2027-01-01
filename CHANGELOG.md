@@ -108,6 +108,9 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Fixed
 
+- **A wrong case path is an error, not an empty case.** With a mistyped, moved or renamed case folder, the
+  CLI and the MCP server made a new empty case there and reported no deadlines. They now say there is
+  no case at that path and create nothing. `matter.py init`, and `ingest` in a folder that exists, still start one.
 - **A damaged consent file keeps lookups off.** When `.matter/consent.json` was empty, cut short or held a
   merge conflict, the next lookup treated the case as new and turned the defaults back on, even if a
   person had turned them off. Lookups now stay off, the message says the file is damaged, and a copy
