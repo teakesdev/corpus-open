@@ -21,7 +21,7 @@ MATTER_PY = os.path.join(KIT, "matter.py")
 MATTER_MCP = os.path.join(KIT, "matter-mcp.py")
 
 
-class TestIngestVerifyCwd(unittest.TestCase):
+class CaseBase(unittest.TestCase):
     def setUp(self):
         self._matter = tempfile.TemporaryDirectory()
         self._foreign = tempfile.TemporaryDirectory()
@@ -49,6 +49,8 @@ class TestIngestVerifyCwd(unittest.TestCase):
         return [r["rel_path"] for r in conn.execute(
             "SELECT rel_path FROM documents ORDER BY rel_path")]
 
+
+class TestIngestVerifyCwd(CaseBase):
     def test_ingest_from_three_cwds_identical_rel_path(self):
         saved = os.getcwd()
         rels = []
@@ -260,6 +262,51 @@ class TestMcpIngestVerify(unittest.TestCase):
         self.addCleanup(conn.close)
         n = conn.execute("SELECT COUNT(*) c FROM documents").fetchone()["c"]
         self.assertEqual(n, 0)
+
+
+class TestChangedOrMovedFile(CaseBase):
+    def ingest(self):
+        p = self._cli(["ingest", self.dir], self.foreign)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_a_changed_file_is_reported_and_its_record_kept(self):
+        self.ingest()
+        with open(self.foo, "w") as f:
+            f.write("a corrected version\n")
+        out = self.ingest()
+        self.assertIn("+0 new", out)
+        self.assertIn("changed since it was registered", out)
+        self.assertIn(os.path.join("Research", "foo.md"), out)
+        # the advice works: new version under a new name, earlier one back in place
+        os.rename(self.foo, os.path.join(self.dir, "Research", "foo-v2.md"))
+        with open(self.foo, "w") as f:
+            f.write("hello week0\n")
+        self.assertIn("+1 new", self.ingest())
+        self.assertEqual(self._cli(["verify", self.dir], self.foreign).returncode, 0)
+
+    def test_a_moved_file_is_reported_with_its_old_place(self):
+        self.ingest()
+        os.rename(self.foo, os.path.join(self.dir, "foo.md"))
+        out = self.ingest()
+        self.assertIn(f"moved from {os.path.join('Research', 'foo.md')}", out)
+        self.assertEqual(self._rel_paths(), [os.path.join("Research", "foo.md")])
+
+    def test_an_unchanged_file_or_a_second_copy_gets_no_note(self):
+        self.ingest()
+        with open(os.path.join(self.dir, "copy.md"), "w") as f:
+            f.write("hello week0\n")
+        out = self.ingest()
+        self.assertIn("2 already registered", out)
+        self.assertNotIn("  ! ", out)
+
+    def test_a_copy_of_a_file_cited_from_the_parent_case_has_not_moved(self):
+        conn = store.connect(self.dir)
+        self.addCleanup(conn.close)
+        conn.execute("INSERT INTO documents (id, sha256, rel_path, bytes, mtime, kind) VALUES (?,?,?,?,?,?)",
+                     (new_id("d_"), ingest.sha256_file(self.foo), "parent:foo.md", 1, 0.0, "other"))
+        conn.commit()
+        self.assertNotIn("moved from", self.ingest())
 
 
 class TestWrongCasePath(unittest.TestCase):

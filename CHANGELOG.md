@@ -108,6 +108,9 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Fixed
 
+- **Ingest says when a registered file changed or moved** instead of only counting it as already
+  registered, and says what to do. The record itself is still never rewritten. The source guard now
+  says to save a new version under a new name; its earlier advice did nothing.
 - **A wrong case path is an error, not an empty case.** With a mistyped, moved or renamed case folder, the
   CLI and the MCP server made a new empty case there and reported no deadlines. They now say there is
   no case at that path and create nothing. `matter.py init`, and `ingest` in a folder that exists, still start one.

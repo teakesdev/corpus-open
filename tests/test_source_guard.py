@@ -261,6 +261,10 @@ class Identity(Base):
         if names:
             self.assertIn(names, d["message"])
 
+    def test_the_advice_for_a_changed_source_is_a_new_name(self):
+        self.assertBlocks("write_file", {"path": "Evidence/lease.txt", "content": "x"}, "under a new name",
+                          matter_dir=self.case)
+
     def test_case_variants_of_a_source_are_blocked(self):
         for rel in ("evidence/lease.txt", "EVIDENCE/LEASE.TXT", "Evidence/Lease.txt"):
             self.assertBlocks("write_file", {"path": rel, "content": "CHANGED"}, "Evidence/lease.txt",

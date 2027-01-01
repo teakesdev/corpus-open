@@ -324,7 +324,8 @@ def _check_paths(raws: list, matter_dir: str | None) -> dict | None:
                 f"corpus-open source guard: {rel} is a registered source document in the case at {root} "
                 f"(sha256 {sha[:12]}…). Sources are never changed, so every fact that cites them stays "
                 "checkable. Write your changes to a new file (for example Drafts/<name>). If the source "
-                "itself really changed, a person adds the new version with `matter.py ingest`.")}
+                "itself really changed, a person saves the new version under a new name in the case folder and runs "
+                "`matter.py ingest`; ingesting the same name again keeps the earlier record.")}
     return pending
 
 
