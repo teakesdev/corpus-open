@@ -108,6 +108,8 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Fixed
 
+- **Brief check and the quote guard read a straight-quoted quotation that wraps over a line.** They
+  skipped it without saying so, so an invented quotation could pass. Curly quotes were not affected.
 - **Ingest says when a registered file changed or moved** instead of only counting it as already
   registered, and says what to do. The record itself is still never rewritten. The source guard now
   says to save a new version under a new name; its earlier advice did nothing.

@@ -205,6 +205,15 @@ class TestQuotes(Base):
         self.assertEqual(r.rows[0].quotes[0].status, "found")
 
 
+class TestWrappedStraightQuotes(Base):
+    def test_an_invented_quotation_blocks_however_it_is_wrapped(self):
+        for text in ('"the deputy beat him with a flashlight." Doc. 16 at 2.',
+                     '"the deputy beat him\nwith a flashlight." Doc. 16 at 2.',
+                     '\u201cthe deputy beat him\nwith a flashlight.\u201d Doc. 16 at 2.'):
+            r = self.m.check(f"# Facts\n\nThe motion says {text}\n")
+            self.assertIn("quote-not-found", codes(r, "BLOCK"), text)
+
+
 class TestPleadingCites(Base):
     def test_paragraph_present_ok_and_quote_checked_within_it(self):
         r = self.m.check('The clerk said "the file is closed." Compl. ¶ 3.')

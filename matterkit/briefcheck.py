@@ -257,7 +257,11 @@ PLEADING_RE = re.compile(
 ID_RE = re.compile(rf"(?<![\w.])[Ii]d\.(?:\s*(?:at\s+(?P<pin>{_PINS})|(?P<sym>¶¶?)\s*(?P<paras>\d{{1,4}}(?:\s*[-–—]\s*\d{{1,4}})?)))?")
 FACT_TAG_RE = re.compile(r"<!--\s*fact:(?P<a>[\w-]+)\s*-->|\{fact:(?P<b>[\w-]+)\}")
 COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
-QUOTE_RE = re.compile(r"“([^”]{1,1500})”|\"([^\"\n]{1,1500})\"")
+# Straight quotes look the same open and closed, so a pair across line breaks (never a blank line) counts only
+# when the first mark opens a word and the last one closes one: 6' 2" on one line does not open a quotation. A
+# footnote number may follow the last mark.
+QUOTE_RE = re.compile(r"“([^”]{1,1500})”|\"([^\"\n]{1,1500})\""
+                      r"|(?<![^\s(\[—–*_>])\"(?=[^\s\"])((?:[^\"\n]|\n(?!\s*\n)){1,1500})(?<!\s)\"(?![^\W\d])")
 SIGNALS = {"see", "also", "cf", "cf.", "e.g.", "e.g.,", "accord", "compare", "but", "contra", "citing",
            "quoting", "and", "with", "see,", "generally"}
 NONFACT_HEADING = re.compile(r"\b(?:argument|standard|discussion|analysis|conclusion|law|legal|relief|prayer|"
@@ -1772,7 +1776,7 @@ class _Checker:
     def quotes(self, u: Unit, cites, line) -> list[Quote]:
         out = []
         for m in QUOTE_RE.finditer(u.text):
-            qtext = m.group(1) or m.group(2)
+            qtext = m.group(1) or m.group(2) or m.group(3)
             frags = _fragments(qtext)
             if not frags:
                 continue

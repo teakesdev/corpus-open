@@ -125,6 +125,23 @@ class Verdicts(Base):
         self.assertEqual(r.found_on, "p. 2")
         self.assertIn("Doc. 16", r.cite)
 
+    def test_a_straight_quotation_wrapped_over_lines_is_checked(self):
+        for text in ('The record says "the deputy beat him\nwith a flashlight." Doc. 16 at 2.\n',
+                     'The record says\n"the deputy\nbeat him with a\nflashlight." Doc. 16 at 2.\n',
+                     'The record says "the deputy beat him\nwith a flashlight."1 Doc. 16 at 2.\n'):
+            self.assertEqual(self.one(text).verdict, quotecheck.NOT_FOUND, text)
+        r = self.one('The deputy admitted he "never saw the\nwarrant before the arrest." Doc. 16 at 2.\n')
+        self.assertEqual(r.verdict, quotecheck.EXACT)
+
+    def test_a_stray_straight_quote_does_not_hide_or_change_the_next_quotation(self):
+        real = [(quotecheck.EXACT, "never saw the warrant")]
+        for text in ('The deputy is 6\' 2" tall and\nsaid he "never saw the warrant" (Doc. 16).\n',
+                     'A stray " mark is here and\nhe "never saw the warrant" (Doc. 16).\n',
+                     '"This paragraph never closes its quotation.\n\nHe "never saw the warrant" (Doc. 16).\n'):
+            self.assertEqual(self.verdicts(text), real, text)
+        two = 'He "never saw the warrant" and\nlater "never saw the\nwarrant" (Doc. 16).\n'
+        self.assertEqual([v for v, _q in self.verdicts(two)], [quotecheck.EXACT] * 2)
+
     def test_quote_with_no_page_is_exact_when_anywhere_in_the_document(self):
         self.assertEqual(self.one('He "never saw the warrant" (Doc. 16).\n').verdict, quotecheck.EXACT)
 
