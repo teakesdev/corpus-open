@@ -108,6 +108,11 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Fixed
 
+- **Filing privacy check finds more of what it looked past.** It now reads a label in the table cell to the
+  left, or alone on the line before, for birth dates, Social Security, tax and account numbers, and
+  a label cell for a minor's name. It also finds children's names with accents, inner capitals or all
+  capitals, Social Security numbers written with dots or no-break spaces, and account numbers with a
+  letter prefix. A clean scan is still not proof.
 - **Efforts to obtain counsel says only what the log shows.** Replies no longer count as your
   attempts, and an office that only wrote to you is not one you contacted. Each kind of answer has
   its own wording, "after a follow-up" needs one on a later day, and a logged retainer always blocks

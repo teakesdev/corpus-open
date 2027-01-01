@@ -15,7 +15,8 @@ filing (Markdown, text, Word .docx, PDF; one file or a folder) and lists what lo
 It is pattern matching, so it both misses things and flags things that are fine. A birth date and an
 account number are only flagged near words that say what they are ("born", "DOB", "account"), a minor's
 name only near words that say the person is a minor or a child, and a nine-digit number only when the text
-calls it a Social Security or tax number. A clean scan is not proof that a filing complies with the rule.
+calls it a Social Security or tax number. Those words can also be a short label in the table cell to the left,
+or on the line before; a name in capitals counts only right beside the words. A clean scan is not proof that a filing complies with the rule.
 
 Three promises:
 - Nothing is changed or written: the scanned files are read once, in memory. No network.
@@ -184,6 +185,9 @@ def _row(f: FileResult, x: Finding) -> str:
 # --------------------------------------------------------------------------------------------------
 _SEP = r"[ \-‐-–]"
 _SSN = re.compile(rf"(?<![\w\-/.])(\d{{3}}){_SEP}(\d{{2}}){_SEP}(\d{{4}})(?![\w\-/]|\.\d)")
+# Dots, no-break and thin spaces between the groups: only beside words that say it is a Social Security number.
+_SSN_LOOSE = re.compile(r"(?<![\w\-/.])(\d{3})[ \-‐-–.\u00a0\u2007\u2009\u202f]{1,2}(\d{2})"
+                        r"[ \-‐-–.\u00a0\u2007\u2009\u202f]{1,2}(\d{4})(?![\w\-/]|\.\d)")
 _NINE = re.compile(r"(?<![\w\-/.$,])\d{9}(?![\w\-/]|[.,]\d)")
 _EIN = re.compile(rf"(?<![\w\-/.])\d{{2}}{_SEP}\d{{7}}(?![\w\-/]|\.\d)")
 _TAX_WORDS = re.compile(r"\b(?:ssn|s\.s\.n\.?|ss\s*#|soc(?:ial)?\.?\s+sec(?:urity)?\.?|tin|itin|ein|taxpayer|"
@@ -194,6 +198,17 @@ _DIGITS = re.compile(r"(?<![\w$.,/\-])\d(?:[ \-]?\d){4,22}(?![\w/]|[.,]\d)")
 _CARD = re.compile(r"(?<![\w$.,/\-])\d(?:[ \-]?\d){12,18}(?![\w/]|[.,]\d)")
 _ACCOUNT_WORDS = re.compile(r"\b(?:account|acct|a/c|card|loan|iban|checking|savings|deposit|policy|"
                             r"member(?:ship)?\s+(?:no|number|#)|customer\s+(?:no|number|#))", re.I)
+# "Account No. X12345678": a short letter prefix counts only right after the account words, since Bates numbers
+# ("DEF000123") look the same.
+_PREFIXED = re.compile(r"(?<![\w$.,/\-])[A-Z]{1,3}[ \-]?\d(?:[ \-]?\d){4,22}(?![\w/]|[.,]\d)")
+_PREFIXED_BEFORE = re.compile(r"\b(?:account|acct\.?|a/c|loan|iban|policy|member(?:ship)?|customer)\s*"
+                              r"(?:(?:no|num|number)\b\.?|#)?\s*(?:is\s+|was\s+|[:#]\s*)?$", re.I)
+# A label alone in the cell or line before a number. Money and dates sit in tables too ("Loan amount", "Deposit"),
+# so the label must name an account or a card, or a number of one, and not an amount.
+_ACCOUNT_LABEL = re.compile(r"\b(?:account|acct|a/c|iban|card)\b|\b(?:loan|policy|checking|savings|member(?:ship)?|"
+                            r"customer)\b.*(?:\b(?:no|num|number)\b|#)", re.I)
+_NOT_ACCOUNT_LABEL = re.compile(r"\b(?:amount|balance|total|fees?|payments?|paid|owed|due|dates?|opened|closed|limit|"
+                                r"routing|aba|case|docket|claim|invoice|order|tracking|reference|bates|zip)\b", re.I)
 _NOT_ACCOUNT = re.compile(r"\b(?:routing|aba|case|docket|claim|invoice|order|tracking|reference|bates)\b"
                           r"[\w\s.#:]{0,12}$", re.I)
 
@@ -210,6 +225,9 @@ _DATE = re.compile(
 _BIRTH_WORDS = re.compile(r"\b(?:born|birth\s*date|date\s+of\s+birth|birth\s*day|d\.?\s?o\.?\s?b\.?|"
                           r"b\.?\s?d\.?|birth)(?![a-z])", re.I)
 
+# In the cell or line before: "Birth certificate issued" labels another date
+_BIRTH_LABEL = re.compile(rf"^(?!.*\b(?:certificate|issued|place|recorded|weight)\b).*{_BIRTH_WORDS.pattern}", re.I)
+
 _PHONE = re.compile(r"(?<![\w\-/.])(?:\+?1[ .\-]?)?(?:\(\d{3}\)\s?|\d{3}[ .\-])\d{3}[ .\-]\d{4}(?![\w\-/]|\.\d)")
 _STREET = (r"Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|Place|Pl|Terrace|Ter|"
            r"Circle|Cir|Parkway|Pkwy|Highway|Hwy|Trail|Trl|Square|Sq|Loop|Alley|Row|Pike|Cove|Run")
@@ -225,8 +243,25 @@ _MINOR = re.compile(
     r"(?:minor\s+)?(?:son|daughter|child|children|kids?|grandson|granddaughter|grandchild(?:ren)?|"
     r"stepson|stepdaughter|stepchild)|"
     r"(?:age[ds]?|aged)\s+(?:[1-9]|1[0-7])(?!\d)|(?<!\d)(?:[1-9]|1[0-7])[ \-](?:year|yr)s?[ \-]old)\b", re.I)
-_NAME_WORD = r"[A-Z][a-z]+(?:['\-][A-Z]?[a-z]+)?"
-_NAMES = re.compile(rf"(?<![\w.]){_NAME_WORD}(?:\s+(?:[A-Z]\.\s+)?{_NAME_WORD}){{0,2}}(?![\w])")
+# Latin letters with and without accents, and combining accents (a name typed as "e" plus an accent mark).
+_LATIN = [chr(c) for c in (*range(0x41, 0x250), *range(0x1e00, 0x1f00))]
+_UP = "".join(c for c in _LATIN if c.isupper())
+_LOW = "".join(c for c in _LATIN if c.islower()) + "\u0300-\u036f"
+# Jacob, José, DeShawn, McDonald, O'Brien, Example-Lane
+_NAME_WORD = (rf"(?:[{_UP}]['’](?=[{_UP}]))?[{_UP}][{_LOW}]+(?:[{_UP}][{_LOW}]+)*"
+              rf"(?:['’\-][{_UP}]?[{_LOW}]+(?:[{_UP}][{_LOW}]+)*)?")
+_NAMES = re.compile(rf"(?<![\w.]){_NAME_WORD}(?:\s+(?:[{_UP}]\.\s+)?{_NAME_WORD}){{0,2}}(?![\w])")
+# JACOB SMITH: two or more all-caps words, read as a name only right beside the minor words
+_CAPS_WORD = rf"[{_UP}][{_UP}\u0300-\u036f]*(?:['’\-][{_UP}\u0300-\u036f]+)*"
+_CAPS_RUN = re.compile(rf"(?<![\w.]){_CAPS_WORD}(?:\s+(?:[{_UP}]\.\s+)?{_CAPS_WORD})+(?![\w])")
+_BESIDE = re.compile(r"[\s,:\-\u2013\u2014(]*(?:(?:named|called|an?)\s+)?", re.I)
+# A table cell that labels the next one as a minor's name, and a cell that holds nothing but a name
+_MINOR_LABEL = re.compile(
+    r"(?:(?:full\s+|legal\s+)?names?\s+of\s+)?(?:(?:the|my|our|his|her|their|plaintiff's|defendant's)\s+)?"
+    r"(?:minor(?:\s+(?:child(?:ren)?|son|daughter))?|juvenile|child(?:ren)?|son|daughter|grandson|granddaughter|"
+    r"grandchild(?:ren)?|stepson|stepdaughter|stepchild(?:ren)?)s?(?:['’]s?)?(?:\s*\#?\d{1,2})?"
+    r"(?:\s+\(?(?:full\s+|legal\s+)?names?\)?)?\s*:?", re.I)
+_NAME_CELL = re.compile(rf"(?:{_NAME_WORD}|{_CAPS_WORD})(?:,?\s+(?:[{_UP}]\.\s+)?(?:{_NAME_WORD}|{_CAPS_WORD})){{1,3}}")
 _STOP = set("""
 A About After Again Against All Also Although An And Any Apr April Are As At Aug August Avenue Be Because Before
 Being Both But By Can Child Children Circuit City Civ Clerk Complaint Count County Court Dec December Defendant
@@ -240,6 +275,20 @@ Who Why Will With Without Yes You Your Grandson Granddaughter Grandchild Stepson
 Aged Years Year Old Ann Code Stat Tex Cal Miss Fla Ga Respondent Respondents Petitioner Petitioners Appellant
 Appellee Movant Debtor Officer Attorney Counsel Guardian Ad Litem Elementary Middle High Academy College University
 See Cf Id Accord Compare Contra Also Hospital Church Center Department Police Sheriff Services Agency Office Board Company Inc Corp LLC Bank Park
+""".split())
+# Words that are not names when all capitals: headings, and words typed in capitals for weight ("my son NEVER
+# RECEIVED it"). Compared in upper case, with _STOP.
+_CAPS_STOP = {w.upper() for w in _STOP} | set("""
+ABUSE ACTION ADDRESS ADMITTED ALLEGED ALWAYS AMENDED ANSWER APPEAL APPLICABLE APPOINTED APPOINTMENT ARGUMENT ARRESTED
+ATTACHED BACKGROUND BEEN BEST BIRTH BRIEF CANNOT CARE CASE CAUSE CAUSES CERTIFICATE CLAIM CLAIMS CONCLUSION COULD CUSTODY
+DATE DECLARATION DENIED DISCHARGED DURING EMERGENCY ENTIRE EVEN EVER EVERY EXPARTE FACTS FAILED FILED FILING FINAL FULL
+GRANTED HARMED HEALTH HEARING HURT IMMEDIATE INFORMATION INJURED INJURY INTEREST INTERESTS INTO INTRODUCTION JOINT JURISDICTION
+JURY LAW LEFT LEGAL LIST LOST MEDICAL MEMORANDUM MIGHT MOTION MUST NAME NAMES NEEDS NEGLECT NEVER NEXT NONE NOT NOTICE
+ONLY OTHER OUT OVER PARENTAL PARENTING PARTIES PENDING PETITION PHYSICAL PLAN PRELIMINARY PRIVACY PROTECTION PROTECTIVE
+PROVIDED RECEIVED RECORD RECORDS REDACTED REFUSED RELIEF REMOVED REQUEST RESIDES RESPONSE REVIEW RIGHTS SAFETY SEALED
+SEPARATED SERVED SETTLEMENT SHALL SHARED SHOULD SOLE STANDARD STATEMENT STATUS STILL SUBJECT SUBMITTED SUFFERED SUPPORT
+SUPPORTING SUPPRESS TAKEN TEMPORARY TERMINATION TESTIMONY THROUGH TIME TOLD TRANSFER TRIAL UNABLE UNKNOWN UNLAWFUL URGENT
+VERIFIED VERSUS VERY VISITATION WELFARE WITHIN WITNESS WITNESSES WOULD
 """.split())
 _TITLES = re.compile(r"(?:\b(?:Mr|Mrs|Ms|Dr|Judge|Officer|Attorney|Counsel|Respondent|Petitioner|Defendant|Plaintiff|"
                      r"Appellant|Appellee|Debtor|Sgt|Det|Hon)\.?|\b(?:mother|father|parent|guardian|grandmother|"
@@ -321,6 +370,55 @@ def _near(text: str, start: int, end: int, pattern: re.Pattern, before: int, aft
     return bool(pattern.search(window))
 
 
+def _whole_line(text: str, start: int, end: int) -> bool:
+    """Nothing but white space and closing punctuation shares the line with text[start:end]."""
+    ls = text.rfind("\n", 0, start) + 1
+    le = text.find("\n", end)
+    return not (text[ls:start] + text[end:len(text) if le < 0 else le]).strip(" \t\r.,;:|")
+
+
+def _label_before(text: str, start: int, end: int, cells: dict) -> str:
+    """The label in the table cell to the left of text[start:end], or outside a table on the line before, when the
+    value fills its own line and the label is a few words without digits; else "". A longer line is prose, and
+    what it says about a date or number on the next line is a guess."""
+    if not _whole_line(text, start, end):
+        return ""
+    line = text.count("\n", 0, start) + 1
+    if line in cells:
+        label = cells[line]
+    else:
+        label = text[:text.rfind("\n", 0, start) + 1].rstrip().rsplit("\n", 1)[-1]
+    label = label.strip()
+    return label if len(label) <= 40 and len(label.split()) <= 5 and not re.search(r"\d", label) else ""
+
+
+def _caps_names(text: str, a: re.Match, cs: int, ce: int):
+    """(start, end) of an all-caps name right beside the minor words `a`. In an all-caps line the words after
+    "MINOR CHILD" are as likely a heading, so there a comma, colon, dash or parenthesis must come between."""
+    shouted = a.group(0).isupper()
+    for run in _CAPS_RUN.finditer(text, cs, ce):
+        if re.search(r"\sVS?\.?\s", run.group(0)):
+            continue  # a case name
+        # the anchor can sit inside the run ("MINOR CHILD JACOB SMITH"): read the words on each side of it
+        words = [w for w in re.finditer(r"\S+", run.group(0))]
+        spans = [(run.start() + w.start(), run.start() + w.end(), w.group(0)) for w in words]
+        after = [w for w in spans if w[0] >= a.end()]
+        before = [w for w in spans if w[1] <= a.start()]
+        for group, step in ((after, 1), (before, -1)):
+            name = []
+            for w in group[::step]:
+                if re.sub(r"['’]S$", "", w[2]) in _CAPS_STOP:
+                    break
+                name.append(w)
+            name = name[::step]
+            if sum(len(w[2].rstrip(".")) > 1 for w in name) < 2 or len(name) > 4:
+                continue
+            s, e = name[0][0], name[-1][1]
+            gap = text[a.end():s] if step == 1 else text[e:a.start()]
+            if _BESIDE.fullmatch(gap) and not (shouted and not re.search(r"[,:\-\u2013\u2014(]", gap)):
+                yield s, e
+
+
 def _clause(text: str, pos: int) -> tuple:
     """(start, end) of the sentence or clause around pos."""
     start = 0
@@ -330,25 +428,33 @@ def _clause(text: str, pos: int) -> tuple:
     return start, (m.start() if m else len(text))
 
 
-def scan_text(text: str) -> list:
-    """Findings for one text, in order, each masked. Overlaps keep the restricted finding."""
+def scan_text(text: str, cells: dict | None = None) -> list:
+    """Findings for one text, in order, each masked. Overlaps keep the restricted finding. `cells`: for each
+    1-based line that is in a table, the text of the cell to its left ("" for the first cell)."""
     raw: list = []  # (start, end, kind, level, masked)
+    cells = cells or {}
+
+    def near(m, pattern, before, after):
+        return (_near(text, m.start(), m.end(), pattern, before, after)
+                or bool(pattern.search(_label_before(text, m.start(), m.end(), cells))))
 
     for m in _SSN.finditer(text):
         area, group, serial = m.group(1), m.group(2), m.group(3)
         if area == "000" or group == "00" or serial == "0000":
             continue  # never issued: a placeholder, not a number
-        if _near(text, m.start(), m.end(), _PHONE_CONTEXT, 20, 0) and not _near(
-                text, m.start(), m.end(), _TAX_WORDS, 40, 10):
+        if _near(text, m.start(), m.end(), _PHONE_CONTEXT, 20, 0) and not near(m, _TAX_WORDS, 40, 10):
             continue
-        kind = TIN if (area.startswith("9") and not _near(text, m.start(), m.end(), _SSN_WORDS, 40, 10)) else SSN
+        kind = TIN if (area.startswith("9") and not near(m, _SSN_WORDS, 40, 10)) else SSN
         raw.append((m.start(), m.end(), kind, RESTRICTED, _keep_last4(m.group(0))))
+    for m in _SSN_LOOSE.finditer(text):
+        if not (m.group(1) == "000" or m.group(2) == "00" or m.group(3) == "0000") and near(m, _SSN_WORDS, 40, 10):
+            raw.append((m.start(), m.end(), SSN, RESTRICTED, _keep_last4(m.group(0))))
     for m in _NINE.finditer(text):
-        if _near(text, m.start(), m.end(), _TAX_WORDS, 40, 10):
-            kind = SSN if _near(text, m.start(), m.end(), _SSN_WORDS, 40, 10) else TIN
+        if near(m, _TAX_WORDS, 40, 10):
+            kind = SSN if near(m, _SSN_WORDS, 40, 10) else TIN
             raw.append((m.start(), m.end(), kind, RESTRICTED, _keep_last4(m.group(0))))
     for m in _EIN.finditer(text):
-        if _near(text, m.start(), m.end(), _TAX_WORDS, 40, 10):
+        if near(m, _TAX_WORDS, 40, 10):
             raw.append((m.start(), m.end(), TIN, RESTRICTED, _keep_last4(m.group(0))))
 
     for m in _CARD.finditer(text):
@@ -360,17 +466,28 @@ def scan_text(text: str) -> list:
         if len(digits) < 5:
             continue
         if not _near(text, m.start(), m.end(), _ACCOUNT_WORDS, 40, 0):
-            continue
+            label = _label_before(text, m.start(), m.end(), cells)
+            if not _ACCOUNT_LABEL.search(label) or _NOT_ACCOUNT_LABEL.search(label) or _DATE.fullmatch(m.group(0)):
+                continue
         ls = text.rfind("\n", 0, m.start()) + 1
         if _NOT_ACCOUNT.search(text[max(ls, m.start() - 30):m.start()]):
             continue
         raw.append((m.start(), m.end(), ACCOUNT, RESTRICTED, _keep_last4(m.group(0))))
 
+    for m in _PREFIXED.finditer(text):
+        ls = text.rfind("\n", 0, m.start()) + 1
+        label = _label_before(text, m.start(), m.end(), cells)
+        if _PREFIXED_BEFORE.search(text[max(ls, m.start() - 40):m.start()]) or (
+                _PREFIXED_BEFORE.search(label) and not _NOT_ACCOUNT_LABEL.search(label)):
+            raw.append((m.start(), m.end(), ACCOUNT, RESTRICTED,
+                        re.sub(r"[A-Z]", "*", _keep_last4(m.group(0)))))
+
     for m in _DATE.finditer(text):
         if m.group("m_y") is None and m.group("n") is None and m.group("iso") is None \
                 and not re.search(r"\d", m.group(0)):
             continue
-        if _near(text, m.start(), m.end(), _BIRTH_WORDS, 45, 15):
+        if (_near(text, m.start(), m.end(), _BIRTH_WORDS, 45, 15)
+                or _BIRTH_LABEL.search(_label_before(text, m.start(), m.end(), cells))):
             raw.append((m.start(), m.end(), BIRTH, RESTRICTED, _year_only(m)))
 
     for a in _MINOR.finditer(text):
@@ -379,7 +496,7 @@ def scan_text(text: str) -> list:
             if n.start() < a.end() and a.start() < n.end():
                 continue  # the anchor's own words ("Plaintiff's son")
             words = [w for w in re.split(r"\s+", n.group(0)) if not re.fullmatch(r"[A-Z]\.", w)]
-            kept_words = [w for w in words if re.sub(r"'s$", "", w) not in _STOP]
+            kept_words = [w for w in words if re.sub(r"['’]s$", "", w) not in _STOP]
             if not kept_words:
                 continue
             if kept_words != words:
@@ -401,6 +518,20 @@ def scan_text(text: str) -> list:
                 if not re.fullmatch(r"[\s,:\-\u2013\u2014(]*(?:named\s+|called\s+)?", gap):
                     continue
             raw.append((s, e, MINOR, RESTRICTED, _initials(name)))
+        for s, e in _caps_names(text, a, cs, ce):
+            if (re.match(r"\s*v\.?\s", text[e:e + 4], re.I) or re.search(r"\bv\.?\s+$", text[max(cs, s - 4):s], re.I)
+                    or _TITLES.search(text[max(cs, s - 25):s])):
+                continue  # a party in a case name, or an adult named by role
+            raw.append((s, e, MINOR, RESTRICTED, _initials(text[s:e])))
+    pos = 0
+    for n, line in enumerate(text.split("\n"), 1):
+        value = line.strip()
+        if _MINOR_LABEL.fullmatch(cells.get(n, "").strip()) and _NAME_CELL.fullmatch(value):
+            words = [w.strip(",").upper() for w in value.split()]
+            if words[0] not in _CAPS_STOP and not any(w in _CAPS_STOP and w.capitalize() not in _STOP for w in words):
+                s = pos + line.index(value)
+                raw.append((s, s + len(value), MINOR, RESTRICTED, _initials(value)))
+        pos += len(line) + 1
 
     for m in _PHONE.finditer(text):
         raw.append((m.start(), m.end(), PHONE, ADVISORY, _mask_all_but(m.group(0), 2)))
@@ -436,6 +567,7 @@ _PHONE_CONTEXT = re.compile(r"\b(?:phone|tel|telephone|cell|mobile|fax|call)\b",
 class _Segment:
     text: str
     where: object  # callable: line in this segment -> location string ("" = say "line N")
+    cells: dict = field(default_factory=dict)  # line in a table -> the text of the cell to its left
 
 
 @dataclass
@@ -509,10 +641,25 @@ def _read_pdf(raw: bytes, use_pdftotext: bool) -> _Source:
 _PART_LABEL = re.compile(r"word/(header|footer)(\d*)\.xml", re.I)
 
 
+_CELL = re.compile(r"(.*\btable \d+, row \d+, cell )(\d+)")
+
+
+def _left_cells(draft) -> dict:
+    """For each line of a Word draft that is in a table: the text of the cell to its left, "" for a first cell."""
+    at, text_of = {}, {}
+    for n, line in enumerate(draft.text.split("\n"), 1):
+        label = draft.where(n)
+        m = _CELL.match(label[label.find("table "):]) if "table " in label else None
+        if m and line.strip():
+            at[n] = (m.group(1), int(m.group(2)))
+            text_of[at[n]] = " ".join(filter(None, [text_of.get(at[n]), line.strip()]))
+    return {n: text_of.get((row, c - 1), "") for n, (row, c) in at.items()}
+
+
 def _docx_source(raw: bytes, draft) -> _Source:
     """Body, footnotes and endnotes as brief check reads them, plus what it does not read: headers, footers,
     comments and text boxes, each paragraph located by its part."""
-    segments = [_Segment(draft.text, draft.where)]
+    segments = [_Segment(draft.text, draft.where, _left_cells(draft))]
     pkg = draftdocs._Package(raw)
     extra, notes = [], []  # extra: (label, paragraph text)
     for name in sorted(pkg.has(r"word/(header|footer)\d*\.xml")) + ["word/comments.xml"]:
@@ -630,7 +777,7 @@ def check(paths, case_dir: str | None = None, use_pdftotext: bool = True, shown=
                 continue
             result = FileResult(path=show(path), reader=source.reader, notes=source.notes)
             for seg in source.segments:
-                for x in scan_text(seg.text):
+                for x in scan_text(seg.text, seg.cells):
                     x.where = seg.where(x.line)
                     result.findings.append(x)
             report.files.append(result)
