@@ -17,7 +17,7 @@ import sqlite3
 import sys
 from datetime import date
 
-from . import deadlines, store
+from . import deadlines, outreach_watch, store
 
 REMIND_DAYS = (0, 1, 3, 7)
 EGRESS_PROVIDER = "hermes-cron"
@@ -48,6 +48,10 @@ def report(matter_dir: str, today: date | None = None, remind_days=REMIND_DAYS) 
             waiting = 0
         with contextlib.redirect_stdout(io.StringIO()):
             _ok, changed, missing, _failures = ing.verify_integrity(conn, matter_dir)
+        try:
+            outreach = outreach_watch.summary(conn, today, rows)
+        except sqlite3.OperationalError:  # an outreach table from an older kit; the deadlines still go out
+            outreach = None
     finally:
         conn.close()
     overdue, upcoming, unreadable = [], [], 0
@@ -65,12 +69,13 @@ def report(matter_dir: str, today: date | None = None, remind_days=REMIND_DAYS) 
             upcoming.append(item)
     return {"case": os.path.basename(os.path.abspath(matter_dir)), "today": today.isoformat(),
             "overdue": overdue, "upcoming": upcoming, "waiting": waiting, "unreadable": unreadable,
-            "changed": changed, "missing": missing}
+            "changed": changed, "missing": missing, "outreach": outreach}
 
 
 def has_news(r: dict) -> bool:
     """Waiting triggers alone are standing state, not news: they ride along with real news only."""
-    return bool(r["overdue"] or r["upcoming"] or r["unreadable"] or r["changed"] or r["missing"])
+    return bool(r["overdue"] or r["upcoming"] or r["unreadable"] or r["changed"] or r["missing"]
+                or outreach_watch.has_news(r.get("outreach")))
 
 
 def _when(days: int) -> str:
@@ -108,6 +113,7 @@ def render(r: dict) -> str:
     if r["waiting"]:
         lines.append(_n(r["waiting"], "deadline waits", "deadlines wait")
                      + " on an event that hasn't been recorded yet.")
+    lines += outreach_watch.lines(r.get("outreach"))
     if any(not i["confirmed"] for i in r["overdue"] + r["upcoming"]):
         lines.append("Dates marked working estimate or unverified are not confirmed. "
                      "Check them against the rules and the court's orders.")

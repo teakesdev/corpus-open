@@ -58,6 +58,8 @@ export class Element extends Node {
     this._checked = false;
     this.files = [];
   }
+  get id() { return this.attrs.get("id") ?? ""; }  // a label's `for` is built from it
+  set id(v) { this.attrs.set("id", String(v)); }
   get className() { return this.attrs.get("class") ?? ""; }
   set className(v) { this.attrs.set("class", String(v)); }
   get classList() {
@@ -87,6 +89,8 @@ export class Element extends Node {
     return this.attrs.get("value") ?? "";
   }
   set value(v) { this._value = String(v); }
+  get defaultValue() { return this.tagName === "TEXTAREA" ? this.textContent : this.attrs.get("value") ?? ""; }
+  reset() { for (const t of ["input", "select", "textarea"]) for (const n of this.querySelectorAll(t)) { n._value = undefined; n._checked = n.hasAttribute("checked"); } }
 
   get textContent() { return this.childNodes.map((k) => k.textContent).join(""); }
   set textContent(v) {
