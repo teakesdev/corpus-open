@@ -552,6 +552,8 @@ The `matter.research_*` tools never reach the network: `research_log` and
 `research_save` append one line to the case's `.matter/caselaw/research.jsonl`
 (an agent saves leads; marking one revisited or dropped is for a person), and the
 rest read it and the dated "where else to look" survey.
+When `MATTER_DIR` is not a case, tools that read or add to the case return an error and create nothing.
+In a folder with no case yet, `matter.status` and `matter.verify` say so, and `matter.ingest_path` starts one.
 `matter.ingest_path` refuses paths that escape `MATTER_DIR`. `matter.verify`
 prints absolute `root=` and ok/changed/missing; it does not send network.
 `matter.hold_render` takes a `notice_id` and returns a filtered custodian packet.
@@ -785,7 +787,8 @@ the same way: its default grant carries search words (`query_text`) and nothing
 else, and sends only with a CourtListener key. The browser UI's Case law lookups
 switch and `courtlistener on` grant every caller on the case (`kind: "human"`);
 `consent activate --caller` writes a narrower grant naming its callers. Agent-authored
-grants are inert proposals. Each request is logged hash-only to
+grants are inert proposals. If `.matter/consent.json` is damaged, every lookup stays off and the refusal
+says so, until a person turns it on again; the damaged file is kept beside the new one. Each request is logged hash-only to
 `.matter/egress.jsonl`. All outbound code lives in `matterkit/adapters/`;
 everything else, including `verify`, makes no outbound calls.
 See `rfcs/0001-provider-neutral-search-adapters.md`.

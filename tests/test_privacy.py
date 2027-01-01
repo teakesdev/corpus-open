@@ -109,6 +109,63 @@ class TestScanText(unittest.TestCase):
         self.assertEqual(kinds("Plaintiff's son, A.B., is 12 years old."), [])
         self.assertEqual(kinds("Mark Example signed the lease."), [])
 
+    def test_a_label_on_the_line_before_names_the_number(self):
+        for text, want in (("Date of Birth\n01/02/1990", (pv.BIRTH, "[month and day hidden] 1990")),
+                           ("Account number:\n\n4417123456", (pv.ACCOUNT, "******3456")),
+                           ("SSN\n987654329", (pv.SSN, "*****4329")),
+                           ("Policy No.\n  4417123456.", (pv.ACCOUNT, "******3456"))):
+            self.assertEqual(kinds(text), [want], text)
+
+    def test_a_line_before_that_is_prose_or_another_label_names_nothing(self):
+        for text in ("She told the clerk that her date of birth was wrong on the form.\n01/02/2025",
+                     "Date of birth\n01/02/2025 was the day the landlord changed the locks.",
+                     "Birth certificate issued\n01/02/2025", "Loan amount\n12500", "Account balance\n12500",
+                     "Account opened\n2019-05-01", "Savings\n12500", "Deposit\n15000",
+                     "Routing number\n123456789", "Case number\n12345678", "Date of filing\n01/02/2025",
+                     "Claim number\n987654329", "Account\n$12,500.00", "See account 5\n12500"):
+            self.assertEqual(kinds(text), [], text)
+
+    def test_social_security_numbers_with_dots_or_no_break_spaces_need_the_words(self):
+        self.assertEqual(kinds("SSN: 987.65.4329"), [(pv.SSN, "***.**.4329")])
+        self.assertEqual(kinds("Social Security number 987\u00a065\u00a04329"), [(pv.SSN, "***\u00a0**\u00a04329")])
+        for text in ("Version 987.65.4329 of the form.", "Part 987\u00a065\u00a04329", "SSN 000.12.3456",
+                     "Miss. Code Ann. 123.45.6789"):
+            self.assertEqual(kinds(text), [], text)
+
+    def test_account_numbers_with_a_letter_prefix_need_the_words_right_before(self):
+        self.assertEqual(kinds("Account No. X12345678"), [(pv.ACCOUNT, "*****5678")])
+        self.assertEqual(kinds("policy number: AB-1234567"), [(pv.ACCOUNT, "**-***4567")])
+        self.assertEqual(kinds("Account number\nX12345678"), [(pv.ACCOUNT, "*****5678")])
+        for text in ("See the account statement, DEF0001234.", "Bates DEF0001234", "card, Ex. A12345", "Form AB12345",
+                     "He opened an account. PL0001234 shows it."):
+            self.assertEqual(kinds(text), [], text)
+
+    def test_minor_names_with_accents_inner_capitals_or_all_capitals(self):
+        for text, masked in (("My son, José García, age 9, was hurt.", "J. G."), ("My daughter, Zoë, is home.", "Z."),
+                             ("My son, Jose\u0301 Garci\u0301a, age 9", "J. G."),
+                             ("My son, DeShawn McDonald, age 9.", "D. M."), ("My son, Liam O'Brien, age 9.", "L. O."),
+                             ("my minor son JACOB SMITH", "J. S."), ("JACOB SMITH, age 9, attends school.", "J. S."),
+                             ("my daughter ZOË GARCÍA was hurt", "Z. G."), ("JACOB SMITH, a minor, sues.", "J. S."),
+                             ("MINOR CHILD: JACOB Q. SMITH", "J. Q. S.")):
+            self.assertEqual(kinds(text), [(pv.MINOR, masked)], text)
+
+    def test_capitals_that_are_not_a_minors_name(self):
+        for text in ("MOTION FOR CUSTODY OF MINOR CHILD AND SUPPORTING MEMORANDUM", "MINOR CHILD SUPPORT ORDER",
+                     "THE MINOR CHILD RESIDES WITH RESPONDENT MARK EXAMPLE", "EXAMPLE PUBLIC SCHOOL DISTRICT",
+                     "IN THE INTEREST OF A.B., A MINOR CHILD", "MINOR CHILDREN: LEGAL STANDARD",
+                     "My son NEVER RECEIVED the notice.", "The child WAS NOT THERE when the officer came.",
+                     "The child, by order of the EXAMPLE COUNTY YOUTH COURT, went home.",
+                     "MARK EXAMPLE signed the lease.", "EXAMPLE V. SAMPLE, a minor settlement case",
+                     "The minor child's mother, ANN EXAMPLE, filed.",
+                     "APPOINTMENT OF GUARDIAN AD LITEM FOR MINOR CHILDREN UNDER STATE LAW"):
+            self.assertEqual(kinds(text), [], text)
+
+    def test_a_possessive_role_word_is_not_a_minors_name_with_either_apostrophe(self):
+        for role in ("Defendant", "Plaintiff", "Respondent"):
+            for mark in ("'", "\u2019"):
+                text = f"The child, {role}{mark}s nephew, was there."
+                self.assertEqual(kinds(text), [], text)
+
     def test_line_numbers(self):
         lines = {f.kind: f.line for f in pv.scan_text(LEAKY)}
         self.assertEqual(lines[pv.SSN], 1)
@@ -233,6 +290,35 @@ class TestFiles(FilesBase):
         self.assertEqual(where[pv.PHONE], "header 1, para. 1")
         self.assertEqual(where[pv.BIRTH], "comment, para. 1")
         self.assertNotIn("text boxes", out)
+
+    def table_docx(self, *rows):
+        return db.docx(db.para("Case information") + db.table([[[db.para(c)] for c in row] for row in rows])
+                       + db.para("End."))
+
+    def test_docx_table_cells_are_read_with_the_label_to_their_left(self):
+        self.write("sheet.docx", self.table_docx(
+            ("Date of Birth", "03/14/1988"), ("Account number", "001234567890"), ("SSN", "987654329"),
+            ("Minor child", "José García"), ("Child's name", "JACOB SMITH"), ("SSN", SSN)))
+        report = pv.check([self.drafts], case_dir=self.dir)
+        got = [(x.kind, x.masked) for _f, x in report.restricted]
+        self.assertEqual(got, [(pv.BIRTH, "[month and day hidden] 1988"), (pv.ACCOUNT, "********7890"),
+                               (pv.SSN, "*****4329"), (pv.MINOR, "J. G."), (pv.MINOR, "J. S."),
+                               (pv.SSN, "***-**-4329")])
+        self.assertIn("row 4, cell 2", report.restricted[3][1].location())
+        self.assertNoLeak(report.render())
+        self.assertNotIn("García", report.render())
+
+    def test_ordinary_docx_tables_are_not_flagged(self):
+        self.write("sheet.docx", self.table_docx(
+            ("Case number", "12345678"), ("Date filed", "01/02/2025"), ("Loan amount", "12500"),
+            ("Minor child", "Not Applicable"), ("Minor children", "See Attached"), ("Child", "Joint Custody"),
+            ("Child", "J.G."), ("Plaintiff", "Mark Example"), ("Rent account", "Paid"),
+            ("Exhibit", "Account number"), ("12345678", "Minor child"), ("Ann Example", "Mother")))
+        report = pv.check([self.drafts], case_dir=self.dir)
+        self.assertEqual([(x.kind, x.masked) for _f, x in report.restricted], [])
+        # a heading is not a label: the next paragraph is not its cell
+        self.write("sheet.docx", db.docx(db.para("Minor Children") + db.para("Legal Argument") + db.para("Ann Example")))
+        self.assertEqual(pv.check([self.drafts], case_dir=self.dir).restricted, [])
 
     def test_docx_with_tracked_changes_is_not_scanned_and_says_why(self):
         ins = f'<w:ins w:id="1" w:author="x">{db.run("added")}</w:ins>'

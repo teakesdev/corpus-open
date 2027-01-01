@@ -120,7 +120,8 @@ KEY_IN_HERMES = (f"The key is free: get one at {_guard.KEY_URL}, then add it in 
                  "Hermes keeps it in your profile's .env file. If cites still say there is no key, restart "
                  "Hermes.")
 _STATE_WORDS = {"default": "on (the default)", "on": "on (a person turned it on)",
-                "declined": "turned off for this case by a person", "off": "off"}
+                "declined": "turned off for this case by a person", "off": "off",
+                "damaged": "off (this case's saved lookup choices, .matter/consent.json, are damaged)"}
 GUARD_MODES = ("lookup", "local", "off")
 DEFAULTS = {
     "matter_dir": "",

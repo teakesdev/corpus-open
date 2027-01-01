@@ -108,6 +108,23 @@ Pull request numbers link to https://github.com/teakesdev/corpus-open/pulls. Com
 
 ### Fixed
 
+- **Brief check and the quote guard read a straight-quoted quotation that wraps over a line.** They
+  skipped it without saying so, so an invented quotation could pass. Curly quotes were not affected.
+- **Ingest says when a registered file changed or moved** instead of only counting it as already
+  registered, and says what to do. The record itself is still never rewritten. The source guard now
+  says to save a new version under a new name; its earlier advice did nothing.
+- **A wrong case path is an error, not an empty case.** With a mistyped, moved or renamed case folder, the
+  CLI and the MCP server made a new empty case there and reported no deadlines. They now say there is
+  no case at that path and create nothing. `matter.py init`, and `ingest` in a folder that exists, still start one.
+- **A damaged consent file keeps lookups off.** When `.matter/consent.json` was empty, cut short or held a
+  merge conflict, the next lookup treated the case as new and turned the defaults back on, even if a
+  person had turned them off. Lookups now stay off, the message says the file is damaged, and a copy
+  is kept when a person chooses again. The file is replaced in one step, so a crash no longer cuts it short.
+- **Filing privacy check finds more of what it looked past.** It now reads a label in the table cell to the
+  left, or alone on the line before, for birth dates, Social Security, tax and account numbers, and
+  a label cell for a minor's name. It also finds children's names with accents, inner capitals or all
+  capitals, Social Security numbers written with dots or no-break spaces, and account numbers with a
+  letter prefix. A clean scan is still not proof.
 - **Efforts to obtain counsel says only what the log shows.** Replies no longer count as your
   attempts, and an office that only wrote to you is not one you contacted. Each kind of answer has
   its own wording, "after a follow-up" needs one on a later day, and a logged retainer always blocks

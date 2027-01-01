@@ -99,10 +99,13 @@ def _active_open_grant(matter_dir: str, provider: str) -> dict | None:
 
 def check_state(matter_dir: str, provider: str) -> str:
     """"on" (a grant every caller may use), "default" (nobody has chosen: the case default is written on
-    first use), "declined" (a person turned it off for this case) or "off" (never turned on, or a
-    person's grant limited to named callers or run out)."""
+    first use), "declined" (a person turned it off for this case), "damaged" (off because consent.json,
+    which held the person's choice, is or was damaged) or "off" (never turned on, or a person's grant
+    limited to named callers or run out)."""
     if _active_open_grant(matter_dir, provider):
         return "on"
+    if consent.off_since_damage(matter_dir, provider):
+        return "damaged"
     if consent.declined(matter_dir, provider):
         return "declined"
     if provider in consent.CASE_DEFAULTS and not consent.chosen(matter_dir, provider):
@@ -154,10 +157,7 @@ def turn_off(matter_dir: str, by: str = "a person", via: str = "cli") -> int:
     if not os.path.isdir(os.path.join(matter_dir, ".matter")):
         raise ValueError(f"{matter_dir} is not a case folder (no .matter/)")
     providers = [p for p, *_ in SCOPES.values()]
-    n = consent.revoke(matter_dir, providers)
-    for provider in providers:
-        consent.write_declined(matter_dir, provider, by, via)
-    return n
+    return consent.write_all_declined(matter_dir, providers, by, via)[1]
 
 
 def decline(matter_dir: str, provider: str, by: str = "a person", via: str = "cli") -> dict:
@@ -203,6 +203,10 @@ def _city_note(matter_dir: str) -> str:
     return f" (this case's city: {municipal.label(code)})" if code else " (no city set: `matter.py city`)"
 
 
+def _why_off(state_: str) -> str:
+    return {"declined": "turned off for this case by a person", "damaged": consent.DAMAGED_OFF}.get(state_, "off")
+
+
 def describe(matter_dir: str) -> str:
     """state() as a few lines a person or an agent can read."""
     st = state(matter_dir)
@@ -213,22 +217,20 @@ def describe(matter_dir: str) -> str:
                      f"such as \"550 U.S. 544\" go to CourtListener, once a key is set; {_use(cite)}. "
                      f"To turn it off for this case: {CASE_OFF}.")
     else:
-        why = "turned off for this case by a person" if cite["state"] == "declined" else "off"
-        lines.append(f"- Case cite checking: {why}. To turn it back on: {CASE_BACK_ON}.")
+        lines.append(f"- Case cite checking: {_why_off(cite['state'])}. To turn it back on: {CASE_BACK_ON}.")
     if law["on"]:
         lines.append(f"- Statute and code cite checking: on{' (the default)' if law['by_default'] else ''}. Bare "
                      f"statute and code cites such as \"42 U.S.C. § 2000e-3(a)\" go to Corpus (corpuslaw.us), and "
                      f"city code cites with the city's Corpus code when the cite or the case names the city"
                      f"{_city_note(matter_dir)}; {_use(law)}. To turn it off for this case: {STATUTE_OFF}.")
     else:
-        why = "turned off for this case by a person" if law["state"] == "declined" else "off"
-        lines.append(f"- Statute and code cite checking: {why}. To turn it back on: {STATUTE_BACK_ON}.")
+        lines.append(f"- Statute and code cite checking: {_why_off(law['state'])}. To turn it back on: {STATUTE_BACK_ON}.")
     if search_["on"]:
         lines.append(f"- Case law search: on{' (the default)' if search_['by_default'] else ''}; {_use(search_)}. "
                      f"Search words go to CourtListener, once a key is set, and can describe your facts. "
                      f"To turn it off for this case: {CASE_OFF} (this turns case cite checking off too).")
-    elif search_["state"] == "declined":
-        lines.append(f"- Case law search: turned off for this case by a person. To turn it back on: {CASE_BACK_ON}.")
+    elif search_["state"] in ("declined", "damaged"):
+        lines.append(f"- Case law search: {_why_off(search_['state'])}. To turn it back on: {CASE_BACK_ON}.")
     else:
         lines.append("- Case law search: off for most callers (a person's grant for this case names only some "
                      "callers, or has run out). " + HOW_TO_TURN_ON)

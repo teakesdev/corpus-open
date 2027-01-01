@@ -214,6 +214,21 @@ def resolve_document_path(matter_dir: str, rel_path: str):
     return resolved
 
 
+def _kept_record_note(rows, abs_matter: str, rel_path: str, digest: str) -> str | None:
+    """Why a file that is not added again is more than "already registered": its record holds other bytes, or
+    names a place the file is no longer in. The record is kept either way, since facts cite it."""
+    if any(r["rel_path"] == rel_path and r["sha256"] != digest for r in rows):
+        return (f"changed since it was registered, and the record keeps the earlier version: {rel_path} (to register "
+                "the new version, save it under a new name, put the earlier one back, and ingest the new name)")
+    if any(r["rel_path"] == rel_path for r in rows):
+        return None
+    old = rows[0]["rel_path"]  # the same bytes under another name; sha256 is unique, so there is one
+    resolved = None if old.startswith(PARENT_PREFIX) else resolve_document_path(abs_matter, old)
+    if resolved is None or os.path.lexists(resolved):
+        return None  # a reference to the parent case, or a second copy of a file still in its place
+    return f"moved from {old}, and the record still names that place: {rel_path} (move it back so verify can find it)"
+
+
 def ingest_paths(conn, matter_dir: str, paths, exclude=()):
     """Register files under the given paths. Returns (added, skipped_dup, excluded) counts.
 
@@ -264,6 +279,11 @@ def ingest_paths(conn, matter_dir: str, paths, exclude=()):
                 "SELECT id FROM documents WHERE sha256=? OR rel_path=?", (digest, rel_path)
             ).fetchone()
             if row:
+                rows = conn.execute("SELECT rel_path, sha256 FROM documents WHERE sha256=? OR rel_path=?",
+                                    (digest, rel_path)).fetchall()
+                note = _kept_record_note(rows, abs_matter, rel_path, digest)
+                if note:
+                    print(f"  ! {note}")
                 skipped += 1
                 continue
             st = os.stat(fp)

@@ -440,6 +440,20 @@ def connect_existing(matter_dir: str, timeout: float = 5.0) -> sqlite3.Connectio
     return conn
 
 
+class NoCase(ValueError):
+    """The folder named is not a case: it is missing, or nothing was ever registered in it."""
+
+
+def open_case(matter_dir: str) -> sqlite3.Connection:
+    """`connect_existing` with a plain refusal. For everything that reads or adds to a case: a mistyped or
+    moved folder must not become an empty case with no deadlines."""
+    if not os.path.isfile(db_path(matter_dir)):
+        where = os.path.abspath(matter_dir)
+        why = "it has no .matter/matter.db" if os.path.isdir(where) else "there is no such folder"
+        raise NoCase(f"no case at {where}: {why}. If the case folder was moved or renamed, use its new path")
+    return connect_existing(matter_dir)
+
+
 def connect_readonly(matter_dir: str) -> sqlite3.Connection:
     """Open an existing store without creating, migrating or writing anything.
 

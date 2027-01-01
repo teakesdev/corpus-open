@@ -21,6 +21,9 @@ from matterkit import ingest as ing, store, packet as pk, timeline  # noqa: E402
 VERSION = "0.9.0"  # the plugin version; tests/test_release.py keeps it equal to plugin.yaml
 
 MATTER_DIR = os.environ.get("MATTER_DIR", os.getcwd())
+NOT_STARTED = ("No case here yet: this folder has no .matter/matter.db, so no documents, facts or deadlines are recorded "
+               "in it. If you expected a case, MATTER_DIR may name the wrong folder. Registering files with "
+               "matter.ingest_path starts a case here.")
 
 TOOLS = [
     {"name": "matter.status", "description": "Counts of documents by kind, assertions by label, open deadlines, unverified authorities.",
@@ -343,7 +346,7 @@ def _outreach(name: str, args: dict):
     if key not in ot.WRITERS:
         raise ValueError(f"unknown tool: {name}")
     by = ot.agent_by(args.get("created_by"), args.get("directed_by"), "agent:mcp")  # raises -> isError
-    result = ot.WRITERS[key](store.connect(MATTER_DIR), args, by)  # raises -> isError, nothing written
+    result = ot.WRITERS[key](store.open_case(MATTER_DIR), args, by)  # raises -> isError, nothing written
     return json.dumps(result, indent=1)
 
 
@@ -367,7 +370,9 @@ def call(name: str, args: dict):
         abs_matter = os.path.abspath(MATTER_DIR)
         if not os.path.isdir(abs_matter):
             return f"root={abs_matter}\nerror: MATTER_DIR is not a directory"
-        conn = store.connect(MATTER_DIR)
+        if not os.path.isfile(store.db_path(MATTER_DIR)):
+            return f"root={abs_matter}\n{NOT_STARTED}"
+        conn = store.open_case(MATTER_DIR)
         ok, bad, missing, failures = ing.verify_integrity(conn, MATTER_DIR)
         lines = [f"root={abs_matter}",
                  f"integrity: {ok} ok · {bad} changed · {missing} missing"]
@@ -375,6 +380,9 @@ def call(name: str, args: dict):
             lines.append(f"  {kind}: {path}")
         return "\n".join(lines)
     if name == "matter.ingest_path":
+        if not os.path.isdir(MATTER_DIR):  # registering files starts a case, but only in a folder that is there
+            raise store.NoCase(f"no folder at {os.path.abspath(MATTER_DIR)} (MATTER_DIR). If the case folder was "
+                               "moved or renamed, put its new path in this app's settings")
         candidate = _resolve_in_matter(args.get("path", ""))
         conn = store.connect(MATTER_DIR)
         said = io.StringIO()
@@ -461,7 +469,7 @@ def call(name: str, args: dict):
         except ConsentError as e:
             return _off_reply(e, caselaw.cite_check_on)
         if args.get("record"):
-            report.recorded = citelookup.record(store.connect(MATTER_DIR), report.results, by)
+            report.recorded = citelookup.record(store.open_case(MATTER_DIR), report.results, by)
         return f"exit={report.exit_code} · {report.summary()}\n\n{report.render()}"
     if name in ("matter.conduct_list", "matter.conduct_export"):
         from matterkit import conduct
@@ -475,7 +483,9 @@ def call(name: str, args: dict):
         finally:
             ro.close()
         return json.dumps({"notice": conduct.NOTICE, "entries": entries}, indent=1)
-    conn = store.connect(MATTER_DIR)
+    if name == "matter.status" and os.path.isdir(MATTER_DIR) and not os.path.isfile(store.db_path(MATTER_DIR)):
+        return f"# Matter status — {os.path.abspath(MATTER_DIR)}\n\n{NOT_STARTED}"
+    conn = store.open_case(MATTER_DIR)
     if name == "matter.status":
         return pk.status_report(conn, MATTER_DIR)
     if name == "matter.fact_add":
